@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto';
 import { join, resolve } from 'node:path';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { createRequire, syncBuiltinESMExports } from 'node:module';
-import { digest } from '../packages/h2a/src/runtime/handover/wire.js';
+import { digest } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/wire';
 import { buildManagedLauncher } from './build-managed-launcher.mjs';
 const worktree = resolve(fileURLToPath(new URL('../', import.meta.url))), source = fs.realpathSync(process.argv[2]);
 assert.ok(hasFixturePrefix(source, "mh-l3-qualification-")); assert.ok(process.versions.node.startsWith('22.'));

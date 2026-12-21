@@ -8,11 +8,11 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { BoundedLocalMessagingStore } from '@sentropic/cluster-mesh';
 import { createClusterMeshMessaging, createLocalStore, writePresence } from '../dist/index.js';
-import { handleDiscoverSessions, handleSend } from '../dist/runtime/mcp/handlers.js';
-import { SessionRegistry } from '../dist/runtime/mcp/sessions.js';
-import { deletePresence, listPresence, readPresence, reapAllDeadPresence } from '../dist/runtime/local-files/presence.js';
+import { handleDiscoverSessions, handleSend } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/handlers';
+import { SessionRegistry } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/sessions';
+import { deletePresence, listPresence, readPresence, reapAllDeadPresence } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/presence';
 import { H2A_SESSION_DEFAULT_EXPIRY_MS } from '../dist/session.js';
-import { presenceFile } from '../dist/runtime/local-files/paths.js';
+import { presenceFile } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/paths';
 
 async function fixture(t, recipientName) {
   const root = mkdtempSync(join(tmpdir(), 'h2a-live-admission-'));

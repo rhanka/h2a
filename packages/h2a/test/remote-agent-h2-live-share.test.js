@@ -3,12 +3,12 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { runRemoteSessionVerb } from "../dist/cli.js";
-import { observeLocks } from "../dist/runtime/local-files/locks.js";
-import { createCatalogueProjector } from "../dist/runtime/remote-agent/catalogue-watch.js";
-import { enableRemoteControlServing } from "../dist/runtime/remote-agent/serving-state.js";
-import { runRemoteControlVerbAsync } from "../dist/runtime/remote-agent/service.js";
-import { readShareOptIn, resolveShareAllowlistFilePath, setShareOptIn } from "../dist/runtime/remote-agent/share-allowlist.js";
-import { nativeCatalogueSid } from "../dist/runtime/remote-agent/wire-ids.js";
+import { observeLocks } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/locks";
+import { createCatalogueProjector } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/catalogue-watch";
+import { enableRemoteControlServing } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/serving-state";
+import { runRemoteControlVerbAsync } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/service";
+import { readShareOptIn, resolveShareAllowlistFilePath, setShareOptIn } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/share-allowlist";
+import { nativeCatalogueSid } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/wire-ids";
 
 async function fixture(t) {
   const root = mkdtempSync(join(process.env.TMPDIR, "remote-h2-"));

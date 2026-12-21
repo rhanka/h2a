@@ -3,18 +3,18 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { UpgradeStore } from '../dist/runtime/upgrade/h4-store.js';
-import { openBootstrapSession } from '../dist/runtime/upgrade/bootstrap-session.js';
-import { prefixLayout } from '../src/runtime/handover/authority.js';
-import { createManifest } from '../src/runtime/handover/image.js';
-import { digest } from '../src/runtime/handover/wire.js';
-import { publishState } from '../src/runtime/handover/state.js';
+import { UpgradeStore } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/upgrade/h4-store';
+import { openBootstrapSession } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/upgrade/bootstrap-session';
+import { prefixLayout } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/authority';
+import { createManifest } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/image';
+import { digest } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/wire';
+import { publishState } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/state';
 
 const test = (name, body) => {
   if (!process.env.MH_L6_CASE || process.env.MH_L6_CASE === name) nodeTest(name, body);
 };
 async function api() {
-  const module = await import('../dist/runtime/upgrade/upgrade-run.js').catch(error => {
+  const module = await import('@sentropic/cluster-mesh/workstation/local/h2a/runtime/upgrade/upgrade-run').catch(error => {
     if (error.code !== 'ERR_MODULE_NOT_FOUND') throw error; return {};
   });
   assert.equal(typeof module?.runUpgradeOnce, 'function', 'upgrade once runner required');

@@ -20,12 +20,12 @@ import { PassThrough } from "node:stream";
 import test from "node:test";
 
 import { conductorLaunchCheck, listPresence } from "../dist/index.js";
-import { readLegacyClaimCutoff } from "../dist/runtime/governance/index.js";
-import { startCentralMcpServer } from "../dist/runtime/mcp-central.js";
-import { bridgeCentralMcpStdio } from "../dist/runtime/mcp-central-client.js";
-import { captureCentralAttachment } from "../dist/runtime/mcp-central-context.js";
-import { centralOperator } from "../dist/runtime/mcp-central-operator.js";
-import { durableWorkspaceId } from "../dist/runtime/identity/workspace-id.js";
+import { readLegacyClaimCutoff } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/governance/index";
+import { startCentralMcpServer } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central";
+import { bridgeCentralMcpStdio } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central-client";
+import { captureCentralAttachment } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central-context";
+import { centralOperator } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central-operator";
+import { durableWorkspaceId } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/identity/workspace-id";
 import { qualificationRoot } from "./helpers/qual-env.js";
 import { fixtureCommit } from "./helpers/claim-history.js";
 

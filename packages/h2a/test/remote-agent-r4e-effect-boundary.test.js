@@ -8,7 +8,7 @@ import {
   createTerminalInput,
   nativeCatalogueSid,
   writeCatalogueIdsIndex
-} from "../dist/runtime/remote-agent/index.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/index";
 
 // H2A-RA r4 (BRIEF §8 "For `term.in`, `term.resize` and `term.stop`,
 // additionally require … a valid controller lease", §7 "Timers accelerate

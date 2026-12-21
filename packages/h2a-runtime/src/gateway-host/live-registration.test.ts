@@ -51,7 +51,7 @@ import * as liveRegistrationModule from "./live-registration.js";
 // Data-pure core DTOs are mirrored (not imported) by the runtime per the
 // core/runtime boundary; this cross-check pins the two derivations together
 // so they cannot drift while the neutral engram contract is still moving.
-import * as coreLiveContracts from "../../../h2a/src/runtime/live/contracts.js";
+import * as coreLiveContracts from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/live/contracts";
 
 // ---------------------------------------------------------------------------
 // Temp-only fixtures

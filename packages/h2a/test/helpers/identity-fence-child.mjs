@@ -1,5 +1,5 @@
 import fs from 'node:fs';
-import { withIdentityFence } from '../../dist/runtime/local-files/identity-fence.js';
+import { withIdentityFence } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/identity-fence';
 const [lock,marker,timeoutArg,holdArg]=process.argv.slice(2);
 const timeoutMs = timeoutArg === undefined ? 2000 : Number(timeoutArg);
 const holdMs = holdArg === undefined ? 100 : Number(holdArg);

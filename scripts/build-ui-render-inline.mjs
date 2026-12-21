@@ -3,7 +3,7 @@ import { build } from "esbuild";
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { loadUiRenderAssetsSync } from "../packages/h2a/dist/runtime/mcp/ui-render/assets.js";
+import { loadUiRenderAssetsSync } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/ui-render/assets";
 
 const assets = loadUiRenderAssetsSync();
 const browser = new URL("dist/browser/", assets.vendorDir);

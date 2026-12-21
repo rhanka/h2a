@@ -7,11 +7,11 @@ import { join } from "node:path";
 import test from "node:test";
 
 import { conductorFor, createLocalStore, listConductorClaims, runCli, writePresence } from "../dist/index.js";
-import { handleConductorClaim } from "../dist/runtime/mcp/handlers.js";
-import { observeProcess } from "../dist/runtime/handover/admission.js";
-import { readProcessFrame } from "../dist/runtime/handover/proc-identity.js";
-import { durableWorkspaceId } from "../dist/runtime/identity/workspace-id.js";
-import { reconcileDeadConductorClaim } from "../dist/runtime/governance/reconcile.js";
+import { handleConductorClaim } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/handlers";
+import { observeProcess } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/admission";
+import { readProcessFrame } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/proc-identity";
+import { durableWorkspaceId } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/identity/workspace-id";
+import { reconcileDeadConductorClaim } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/governance/reconcile";
 import { fixtureCommit } from "./helpers/claim-history.js";
 
 // Well-formed v1 proof values (claimJournal validates formats strictly):

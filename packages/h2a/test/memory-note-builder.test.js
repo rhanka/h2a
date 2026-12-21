@@ -14,7 +14,7 @@ import {
   buildMemoryNote,
   foldTaxonomyToMemoryKind,
   isHumanMemorySubject
-} from "../dist/runtime/memory/note-builder.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/memory/note-builder";
 
 function baseEvent(overrides = {}) {
   return {

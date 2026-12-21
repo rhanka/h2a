@@ -91,7 +91,11 @@ const remaining = [...longProtocols, ...files.filter(file => !standalone.include
 async function* execute(group, workers = concurrency) {
   if (!group.length) return;
   yield* run({ files: group, isolation: 'process', concurrency: workers,
-    execArgv: ['--import', fileURLToPath(new URL('../packages/h2a/test/helpers/native-isolation.js', import.meta.url))] });
+    // P9: after the isolation guard, register the cluster-mesh host seams
+    // in every test child — suites import the copied runtime directly,
+    // without passing through an h2a entry that registers them at startup.
+    execArgv: ['--import', fileURLToPath(new URL('../packages/h2a/test/helpers/native-isolation.js', import.meta.url)),
+      '--import', fileURLToPath(new URL('../packages/h2a/dist/cm-injections.js', import.meta.url))] });
 }
 async function* merge(sources) {
   // Node's spec reporter tracks open test:start frames on a single LIFO stack

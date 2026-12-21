@@ -14,7 +14,7 @@
 import { strict as assert } from "node:assert";
 import test from "node:test";
 
-import { groupAgentWorkNotesBySubject, recallMemory } from "../dist/runtime/memory/recall-client.js";
+import { groupAgentWorkNotesBySubject, recallMemory } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/memory/recall-client";
 
 const CTX = { principal_owner: "claude:h2a-memory:abc123" };
 const QUERY = { asOf: 5000 };

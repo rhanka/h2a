@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
-import { OwnershipRegistry } from '../src/runtime/handover/ownership.js';
-import { NotificationDispatcher } from '../dist/runtime/mcp/notifications.js';
+import { OwnershipRegistry } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/ownership';
+import { NotificationDispatcher } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/notifications';
 import {identity,marker} from './helpers/mh-l0-fixtures.js';
 
 test('should preserve notification dedup and separate production, delivery and CLI acknowledgement', () => {

@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { listDrumbeat } from '../dist/runtime/drumbeat/index.js';
+import { listDrumbeat } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/drumbeat/index';
 export function ownedRecordSnapshot(root, instance) {
   const records = listDrumbeat(root);
   return { own: records.find(r => r.instance === instance), others: records.filter(r => r.instance !== instance) };

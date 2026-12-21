@@ -12,7 +12,7 @@ import {
   runRemoteControlVerbAsync,
   setShareOptIn,
   writeCatalogueIdsIndex
-} from "../dist/runtime/remote-agent/index.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/index";
 
 // R4-g (BRIEF r4 §6.3, §6.4): when the local cleanup acknowledgement never
 // arrives, the deny is still committed -- but the workstation must stop
@@ -133,7 +133,7 @@ test("R4-g off: a confirmed acknowledgement keeps the runner serving", async () 
     // A fictitious agent: it watches for the signal file and answers the
     // acknowledgement for whatever sequence the verb wrote.
     const { resolveShareRevocationAckPath, resolveShareRevocationSignalPath } = await import(
-      "../dist/runtime/remote-agent/index.js"
+      "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/index"
     );
     const ackPath = resolveShareRevocationAckPath({ root: fx.root, scope: "default" });
     const signalPath = resolveShareRevocationSignalPath({ root: fx.root });

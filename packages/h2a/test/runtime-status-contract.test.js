@@ -861,7 +861,7 @@ test("Angle B 1-7: readNativeStatusBarSnapshot enforces real H2ASession schema, 
 });
 
 test("Angle B 3: H2A_NATIVE_PTY_SESSION is injected for native sessions and takes precedence over inherited TMUX_PANE", async () => {
-  const { currentTmuxSessionForSidecar } = await import("../dist/runtime/mcp/stdio.js");
+  const { currentTmuxSessionForSidecar } = await import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/stdio");
   // Even when TMUX_PANE is set in the inherited environment, H2A_NATIVE_PTY_SESSION must win
   const resolved = currentTmuxSessionForSidecar({
     TMUX: "/tmp/tmux-1000/default,1234,0",

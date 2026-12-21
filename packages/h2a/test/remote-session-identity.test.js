@@ -22,13 +22,13 @@ import {
   verifyCanonical,
 } from "@sentropic/h2a";
 import { createLocalStore } from "../dist/index.js";
-import { consentPairId, projectConsent } from "../dist/runtime/drive/consent.js";
-import { negotiationJournalFile } from "../dist/runtime/local-files/paths.js";
+import { consentPairId, projectConsent } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/drive/consent";
+import { negotiationJournalFile } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/paths";
 import {
   H2A_AGENT_SESSION_ID,
   authorizeAgentLaunch,
   spawnOnAuthorizedLaunch,
-} from "../dist/runtime/governance/agent-launch-seam.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/governance/agent-launch-seam";
 import {
   BLOCKED_EXTERNAL,
   buildCaptureFacts,
@@ -40,12 +40,12 @@ import {
   resolveSession,
   signDriveConsentAck,
   verifyRecordShape,
-} from "../dist/runtime/governance/authority-native.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/governance/authority-native";
 import {
   assertConsentPair,
   checkBindingRevision,
   openSourceConsentFence,
-} from "../dist/runtime/drive/consent-fence.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/drive/consent-fence";
 
 // RC2 B4 `feat/rc2-authority-native` — AUTHORITY-NATIVE + CONSENT-PAIR.
 // Fail-closed native authority: no route, no transport, §5 gates stay closed.
@@ -1736,9 +1736,9 @@ test("AUTHORITY-NATIVE: bilateral route interface pins (no handler implemented)"
       `${port} must carry an ACCEPT_SHAPE positive`,
     );
   }
-  const seam = await import("../dist/runtime/governance/agent-launch-seam.js");
-  const native = await import("../dist/runtime/governance/authority-native.js");
-  const fence = await import("../dist/runtime/drive/consent-fence.js");
+  const seam = await import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/governance/agent-launch-seam");
+  const native = await import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/governance/authority-native");
+  const fence = await import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/drive/consent-fence");
   for (const mod of [seam, native, fence]) {
     const routed = Object.keys(mod).filter((k) =>
       /^(handle|serve|route|listen|fetch|connect|tunnel|socket)/i.test(k),

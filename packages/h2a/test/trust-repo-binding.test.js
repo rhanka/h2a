@@ -20,31 +20,31 @@ import {
   activeConductorClaims,
   foldActiveClaims,
   reassertHeldConductorClaim,
-} from "../dist/runtime/governance/claims.js";
-import { conductorFor } from "../dist/runtime/governance/conductor.js";
-import { ensureDurableDirectory } from "../dist/runtime/identity/durable.js";
-import { identityKeyPaths } from "../dist/runtime/identity/live.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/governance/claims";
+import { conductorFor } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/governance/conductor";
+import { ensureDurableDirectory } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/identity/durable";
+import { identityKeyPaths } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/identity/live";
 import {
   durableWorkspaceId,
   resolveLocalRepoBinding,
   resolveLocalWorkspace,
-} from "../dist/runtime/identity/workspace-id.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/identity/workspace-id";
 import {
   deriveTrustWorkspaceId,
   resolveLocalRepoBinding as resolveLocalRepoBindingCore,
   runScrubbedGitSync,
-} from "../dist/runtime/onboarding-core.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/onboarding-core";
 import {
   authorizeHarnessOperation,
   operationDigest,
   readGrants,
   subcontractorPaths,
   writeHarnessGrant,
-} from "../dist/runtime/subcontractors/grants.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/subcontractors/grants";
 import {
   runSubcontractorOperation,
   validateReserve,
-} from "../dist/runtime/subcontractors/service.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/subcontractors/service";
 import {
   checkConductorTargetScopeSync,
   resolveConductorTrustContextSync,
@@ -565,7 +565,7 @@ test("validateReserve, caps resolution, and grants.ts: two-clone isolation and l
   assert.ok(bindWt);
   assert.equal(bindWt.localCloneKey, bindA.localCloneKey);
 
-  const { readGrants } = await import("../dist/runtime/subcontractors/grants.js");
+  const { readGrants } = await import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/subcontractors/grants");
   const allGrants = readGrants(paths);
   const authA = authorizeHarnessOperation(
     store,

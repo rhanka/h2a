@@ -9,15 +9,15 @@ import { createInterface } from 'node:readline';
 import http from 'node:http';
 import { syncBuiltinESMExports } from 'node:module';
 import { fixture, json } from './helpers/mh-l3-network.js';
-import { startCentralMcpServer } from '../dist/runtime/mcp-central.js';
-import { captureCentralAttachment } from '../dist/runtime/mcp-central-context.js';
-import { bridgeCentralMcpStdio } from '../dist/runtime/mcp-central-client.js';
-import { authenticatedHttpRequest } from '../src/runtime/handover/authenticated-http.js';
-import { prepareAuthority } from '../src/runtime/handover/admission.js';
-import { readState } from '../src/runtime/handover/state.js';
-import { describeCatalogue } from '../src/runtime/handover/catalogue.js';
-import { embeddedTools } from '../dist/runtime/mcp-central-descriptor.js';
-import { H2A_CLI_MCP_TOOL_DESCRIPTORS } from '../dist/runtime/mcp/tools.js';
+import { startCentralMcpServer } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central';
+import { captureCentralAttachment } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central-context';
+import { bridgeCentralMcpStdio } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central-client';
+import { authenticatedHttpRequest } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/authenticated-http';
+import { prepareAuthority } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/admission';
+import { readState } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/state';
+import { describeCatalogue } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/catalogue';
+import { embeddedTools } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central-descriptor';
+import { H2A_CLI_MCP_TOOL_DESCRIPTORS } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/tools';
 
 const until = async predicate => {
   for (let i = 0; i < 200; i++) { if (predicate()) return; await new Promise(r => setTimeout(r, 5)); }
@@ -164,7 +164,7 @@ test('real central should register the retained shim catalogue as inventory with
 });
 
 test('authority should admit 0775 UPG physical prefixes while rejecting shared groups and 0777', async () => {
-  const { isExclusiveUserPrivateGroup } = await import('../src/runtime/handover/upg-trust.js');
+  const { isExclusiveUserPrivateGroup } = await import('@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/upg-trust');
   const dir = fs.mkdtempSync(join(tmpdir(), 'mh-l3-argon-prefix-')), mask = process.umask(0o002);
   try {
     const physicalPrefix = join(dir, 'worktree'), directory = join(dir, 'runtime'), root = join(dir, 'store');

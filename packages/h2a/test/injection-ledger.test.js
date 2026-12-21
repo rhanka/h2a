@@ -23,7 +23,7 @@ import {
   resolveInjectionLedgerDir as coreResolveDir,
   resolveInjectionLedgerPath as coreResolvePath,
   sessionKeyFileName as coreFileName,
-} from "../dist/runtime/drumbeat/injection-ledger.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/drumbeat/injection-ledger";
 import { tmuxSendSubmit } from "../dist/index.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));

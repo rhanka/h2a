@@ -3,15 +3,15 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { digest } from '../src/runtime/handover/wire.js';
-import { publishState, readState, replaceState } from '../src/runtime/handover/state.js';
-import { authenticatedHttpRequest } from '../src/runtime/handover/authenticated-http.js';
-import { currentIdentity } from '../src/runtime/handover/admission.js';
+import { digest } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/wire';
+import { publishState, readState, replaceState } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/state';
+import { authenticatedHttpRequest } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/authenticated-http';
+import { currentIdentity } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/admission';
 
 test('nominal image should precheck in isolation, cold-stop G0 and start one reserved successor', async () => {
   const { buildPackagingPrototype } = await import('../../../scripts/mh-l1-package-prototype.mjs');
-  const { launchCentral } = await import('../src/runtime/handover/launch.js');
-  const { runIsolatedPrecheck } = await import('../src/runtime/handover/precheck.js');
+  const { launchCentral } = await import('@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/launch');
+  const { runIsolatedPrecheck } = await import('@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/precheck');
   const dir = fs.mkdtempSync(join(tmpdir(), 'mh-l2-image-'));
   let source, successor;
   const children = [];

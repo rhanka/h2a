@@ -1,8 +1,8 @@
 // Test executable only. Credentials arrive by IPC, never argv/environment/output.
 import fs from 'node:fs';
-import { UpgradeStore } from '../../dist/runtime/upgrade/h4-store.js';
-import { currentIdentity } from '../../src/runtime/handover/admission.js';
-import { acquirePrefixLock } from '../../dist/runtime/local-files/succession-lock.js';
+import { UpgradeStore } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/upgrade/h4-store';
+import { currentIdentity } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/admission';
+import { acquirePrefixLock } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/succession-lock';
 process.send({ identity: currentIdentity() });
 let lease;
 process.on('message', message => {

@@ -12,7 +12,7 @@ import {
   resolveShareAllowlistFilePath,
   setShareOptIn,
   writeCatalogueIdsIndex
-} from "../dist/runtime/remote-agent/index.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/index";
 
 // R4-b (BRIEF r4 §5.3, §5.6, §10): every successful opt-in mints a fresh
 // 128-bit base64url `shareRevision`. The catalogue row carries it, the gate

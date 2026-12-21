@@ -7,11 +7,11 @@ import {generateKeyPairSync} from 'node:crypto';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {fileURLToPath} from 'node:url';
-import {OwnershipRegistry,OperationLedger} from '../src/runtime/handover/ownership.js';
-import {currentIdentity} from '../src/runtime/handover/admission.js';
-import {WakeJournal} from '../src/runtime/handover/wake.js';
-import {readState} from '../src/runtime/handover/state.js';
-import {createInboxWakeHandler} from '../dist/runtime/drive/inbox-wake.js';
+import {OwnershipRegistry,OperationLedger} from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/ownership';
+import {currentIdentity} from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/admission';
+import {WakeJournal} from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/wake';
+import {readState} from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/state';
+import {createInboxWakeHandler} from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/drive/inbox-wake';
 import {identity,marker} from './helpers/mh-l0-fixtures.js';
 const envelope=id=>({protocol:'sentropic.h2a',version:'0.1',id,type:'event',actor:{instance:'peer',role:'AGENTS',scope:'scope:default'},body:{kind:'message',topic:'MESSAGE',text:'hello'},createdAt:new Date().toISOString()});
 

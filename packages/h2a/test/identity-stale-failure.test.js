@@ -3,8 +3,8 @@ import test from 'node:test';
 import { mkdtempSync, mkdirSync, writeFileSync, unlinkSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createIdentityController } from '../dist/runtime/mcp/identity-state.js';
-import { createMcpServer } from '../dist/runtime/mcp/server.js';
+import { createIdentityController } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/identity-state';
+import { createMcpServer } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/server';
 
 for (const change of ['lock-vanished', 'succ-vanished', 'succ-replaced', 'succ-corrupted', 'unknown-generation-vanished']) {
   for (const tool of ['h2a_identity_status', 'h2a_send']) {

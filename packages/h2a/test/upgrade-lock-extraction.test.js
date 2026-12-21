@@ -4,8 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-import * as lock from "../dist/runtime/local-files/succession-lock.js";
-import * as upgrade from "../dist/runtime/upgrade/index.js";
+import * as lock from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/succession-lock";
+import * as upgrade from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/upgrade/index";
 
 const publicLockExports = [
   "STALE_LOCK_ALERT_MS", "PREFIX_LOCK_MAX_ROUNDS", "PREFIX_LOCK_MAX_CHAIN",

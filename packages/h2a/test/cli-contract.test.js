@@ -25,7 +25,7 @@ import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { PassThrough } from "node:stream";
 import test from "node:test";
-import { H2A_CLI_MCP_TOOL_DESCRIPTORS } from "../dist/runtime/mcp/tools.js";
+import { H2A_CLI_MCP_TOOL_DESCRIPTORS } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/tools";
 
 import {
   H2A_CLI_VERB_CONTRACTS,
@@ -48,7 +48,7 @@ import {
   runLoopEngineCli,
   runSysmlVerify
 } from "../dist/cli.js";
-import { runFocusServeCli } from "../dist/runtime/focus/serve.js";
+import { runFocusServeCli } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/focus/serve";
 
 function captureStreams(cwd) {
   let stdout = "";
@@ -1566,8 +1566,8 @@ async function happyDrumbeatRelanceInbox() {
 
 async function happySubcontractor() {
   const { fixtureIdentity } = await import("./helpers/identity-proof-fixture.mjs");
-  const { deriveTrustWorkspaceId } = await import("../dist/runtime/onboarding-core.js");
-  const { subcontractorPaths, writeHarnessGrant } = await import("../dist/runtime/subcontractors/grants.js");
+  const { deriveTrustWorkspaceId } = await import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/onboarding-core");
+  const { subcontractorPaths, writeHarnessGrant } = await import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/subcontractors/grants");
   const base = mkdtempSync(join(tmpdir(), "subcontractor-contract-"));
   const workspace = join(base, "workspace");
   try {

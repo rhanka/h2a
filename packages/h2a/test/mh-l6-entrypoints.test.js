@@ -12,9 +12,9 @@ import { pathToFileURL } from 'node:url';
 import { spawnSync, execFileSync } from 'node:child_process';
 import { after } from 'node:test';
 import { managedImage } from './helpers/mh-l5-image.js';
-import { createManifest } from '../src/runtime/handover/image.js';
-import { digest } from '../src/runtime/handover/wire.js';
-import { readState, replaceState } from '../src/runtime/handover/state.js';
+import { createManifest } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/image';
+import { digest } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/wire';
+import { readState, replaceState } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/state';
 
 const test = (name, fn) => { if (!process.env.MH_L6_CASE || name === process.env.MH_L6_CASE) nodeTest(name, fn); };
 const HARNESS_FILE = 'entrypoints-harness.mjs';

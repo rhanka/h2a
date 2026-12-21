@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
-import { createManifest } from '../src/runtime/handover/image.js';
+import { createManifest } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/image';
 import { verifyPublishablePayload } from '../../../scripts/check-publish-payload.mjs';
 const test = (name, body) => { if (!process.env.MH_L6_CASE || process.env.MH_L6_CASE === name) nodeTest(name, body); };
 function fixture(t) {

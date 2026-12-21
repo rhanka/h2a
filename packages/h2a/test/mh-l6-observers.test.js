@@ -5,8 +5,8 @@ import cp from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { assessLegacyExclusion } from '../dist/runtime/upgrade/legacy-exclusion.js';
-import { verifyLegacyRoot, observeLegacyClosures } from '../dist/runtime/upgrade/legacy-observers.js';
+import { assessLegacyExclusion } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/upgrade/legacy-exclusion';
+import { verifyLegacyRoot, observeLegacyClosures } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/upgrade/legacy-observers';
 
 // The fixture's process namespace contains only this runner and children it
 // starts. Never enumerate or inspect a process belonging to the owner.

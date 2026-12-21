@@ -1,5 +1,5 @@
 import { evidence, marker } from './mh-l0-fixtures.js';
-import { digest, sign } from '../../src/runtime/handover/wire.js';
+import { digest, sign } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/wire';
 export function evidenceFixture(changes = {}) {
   const proof = { ...evidence(), ...changes }, rootKey = Buffer.alloc(32, 3), m = marker(), report = { fixture: 'additive' };
   proof.verifier = { ...proof.verifier, reportDigest: digest(report) };

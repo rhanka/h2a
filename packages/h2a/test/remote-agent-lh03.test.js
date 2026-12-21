@@ -13,7 +13,7 @@ import {
   createMcpServer,
   createLocalStore
 } from "../dist/index.js";
-import { runRemoteControlVerb } from "../dist/runtime/remote-agent/index.js";
+import { runRemoteControlVerb } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/index";
 
 function makeRoot() {
   const base = mkdtempSync(join(process.env.TMPDIR, "lh03-"));

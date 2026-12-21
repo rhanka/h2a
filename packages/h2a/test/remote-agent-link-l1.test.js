@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { createLinkPort, remoteLinkGate, setRemoteControlKillFlag, PANE_LINK_PUBLISH_MAX_BYTES, PANE_LINK_TEXT_MAX_BYTES } from "../dist/runtime/remote-agent/index.js";
+import { createLinkPort, remoteLinkGate, setRemoteControlKillFlag, PANE_LINK_PUBLISH_MAX_BYTES, PANE_LINK_TEXT_MAX_BYTES } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/index";
 import { createFakeLinkPeer, FAKE_LINK_FRAME_TYPES } from "./helpers/remote-link-peer.js";
 const base = mkdtempSync(join(process.env.TMPDIR, "link-l1-"));
 test.after(() => rmSync(base, { recursive: true, force: true }));

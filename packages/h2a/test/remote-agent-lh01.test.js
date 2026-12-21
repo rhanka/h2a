@@ -8,7 +8,7 @@ import { createHash, createPublicKey, generateKeyPairSync } from "node:crypto";
 import { mkdtempSync, mkdirSync, rmSync, readFileSync, existsSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { basename, join, relative } from "node:path";
 
-import * as remoteAgent from "../dist/runtime/remote-agent/index.js";
+import * as remoteAgent from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/index";
 import { computeExpectedWET2Fingerprint } from "./helpers/remote-trunk-peer.js";
 
 const {

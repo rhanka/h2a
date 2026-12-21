@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 // Pure: escalations in an inbox → pending decisions for an agent.
-import { pendingDecisionsFromInbox } from "../dist/runtime/loop/engine/adapters.js";
+import { pendingDecisionsFromInbox } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/loop/engine/adapters";
 
 test("une enveloppe escalate → décision en attente {id, forAgent}", () => {
   const out = pendingDecisionsFromInbox(

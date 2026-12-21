@@ -1,4 +1,4 @@
-import { scopedMkdtemp, scopedLaunchEnv } from "../runtime/scoped-temp.mjs";
+import { scopedMkdtemp, scopedLaunchEnv } from "@sentropic/h2a-runtime/scoped-temp";
 /**
  * Host-installation convergence for `h2a doctor`.
  *
@@ -36,12 +36,12 @@ import { delimiter, dirname, isAbsolute, join, relative, sep } from "node:path";
 
 import { trackRegistryPackageManifest } from "@sentropic/track/registry/manifest";
 import type { H2ASession } from "../session.js";
-import { resolveHostConfigCompanionBase, resolveHostConfigRoot } from "../runtime/host-config-root.js";
-import { currentCliVersion } from "../runtime/upgrade/index.js";
-import { defaultPluginBridgeLockPath, findVerifiedPluginVersionDir, readBridgeLock, resolveClaudeConfigPath } from "../registry/bridge-lock.js";
-import type { RegistryEntry } from "../registry/descriptors.js";
-import { ensureLocalBinH2aFallback, readPluginDeclaration, rebootstrapMissingPluginLock, refreshUpgradedPluginLock, type LocalBinFallbackDiagnostics } from "../registry/host-bootstrap.js";
-import { registryPackageManifest } from "../registry/manifest.js";
+import { resolveHostConfigCompanionBase, resolveHostConfigRoot } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/host-config-root";
+import { currentCliVersion } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/upgrade/index";
+import { defaultPluginBridgeLockPath, findVerifiedPluginVersionDir, readBridgeLock, resolveClaudeConfigPath } from "@sentropic/cluster-mesh/workstation/local/h2a/registry/bridge-lock";
+import type { RegistryEntry } from "@sentropic/cluster-mesh/workstation/local/h2a/registry/descriptors";
+import { ensureLocalBinH2aFallback, readPluginDeclaration, rebootstrapMissingPluginLock, refreshUpgradedPluginLock, type LocalBinFallbackDiagnostics } from "@sentropic/cluster-mesh/workstation/local/h2a/registry/host-bootstrap";
+import { registryPackageManifest } from "@sentropic/cluster-mesh/workstation/local/h2a/registry/manifest";
 import { CLAUDE_NATIVE_MCP_ROOT_KEY } from "./installation-doctor-contract.js";
 import {
   assertOwnedDirectArtifact,

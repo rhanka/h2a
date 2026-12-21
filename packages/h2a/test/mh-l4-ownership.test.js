@@ -4,8 +4,8 @@ import fs from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { marker, identity } from './helpers/mh-l0-fixtures.js';
-import { OwnershipRegistry, OperationLedger } from '../src/runtime/handover/ownership.js';
-import { readState, replaceState } from '../src/runtime/handover/state.js';
+import { OwnershipRegistry, OperationLedger } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/ownership';
+import { readState, replaceState } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/state';
 
 test('should fence a stale owner while admitted operations retain separate rights', () => {
   const directory = fs.mkdtempSync(join(tmpdir(), 'mh-l4-owner-'));

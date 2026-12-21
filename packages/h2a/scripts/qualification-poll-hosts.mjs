@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { withAgyStartQueueSync } from '../dist/runtime/onboarding-core.js';
+import { withAgyStartQueueSync } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/onboarding-core';
 // The spec verifies these discovery/import commands, but no bounded model
 // invocation or hook equivalent for Muse/agy. Never substitute Gemini for agy.
 export function qualifyPollHost({ host, env, cwd, evidence, run = spawnSync, startLockOptions }) {

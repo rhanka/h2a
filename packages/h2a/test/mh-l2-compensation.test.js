@@ -4,12 +4,12 @@ import fs from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { marker, identity, hash } from './helpers/mh-l0-fixtures.js';
-import { digest } from '../src/runtime/handover/wire.js';
-import { createManifest } from '../src/runtime/handover/image.js';
-import { publishState, readState, replaceState } from '../src/runtime/handover/state.js';
+import { digest } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/wire';
+import { createManifest } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/image';
+import { publishState, readState, replaceState } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/state';
 
 test('compensation should require new ACTIVE H4 authority, a verified source image and proven absence; never reopen G0', async () => {
-  const { prepareCompensation } = await import('../src/runtime/handover/compensation.js');
+  const { prepareCompensation } = await import('@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/compensation');
   const dir = fs.mkdtempSync(join(tmpdir(), 'mh-l2-compensation-'));
   try {
     const images = join(dir, 'images'), state = join(dir, 'state');

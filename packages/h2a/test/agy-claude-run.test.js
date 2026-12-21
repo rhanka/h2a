@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import test from "node:test";
-import { buildH2aRunInvocation, executeH2aRunWithSpawn, handleH2aRun, validateH2aRunRequest, createH2aRunLauncher } from "../dist/runtime/mcp/agent-launch.js";
+import { buildH2aRunInvocation, executeH2aRunWithSpawn, handleH2aRun, validateH2aRunRequest, createH2aRunLauncher } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/agent-launch";
 import { runCli } from "../dist/cli.js";
 
 function workspace(fn) {
@@ -214,7 +214,7 @@ test("AGY MCP accepts a fast headless completion and refuses a different complet
 }));
 
 test("AGY doctor exposes only last observed quota, otherwise unknown", async () => {
-  const { readAgyClaudeQuotaStatus, writeAgyClaudeQuotaStatus } = await import("../dist/runtime/agy-claude.js");
+  const { readAgyClaudeQuotaStatus, writeAgyClaudeQuotaStatus } = await import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/agy-claude");
   workspace(dir => {
   const path=join(dir,"quota.json");
   assert.deepEqual(readAgyClaudeQuotaStatus(path),{status:"unknown"});

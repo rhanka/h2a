@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { runCli } from "../dist/index.js";
-import { cmdRegistryBridge } from "../dist/registry/cli-registry.js";
+import { cmdRegistryBridge } from "@sentropic/cluster-mesh/workstation/local/h2a/registry/cli-registry";
 
 const REPO = fileURLToPath(new URL("../../../", import.meta.url));
 const PKG_ROOT = fileURLToPath(new URL("../", import.meta.url));
@@ -159,7 +159,7 @@ function admitCentral(t, dir, root) {
 }
 
 test("2a: registry-bridge serve --auto-upgrade writes ONLY the plugin lock (never receipt or ~/.local/bin) and without --auto-upgrade writes nothing", async (t) => {
-  const { defaultPluginBridgeLockPath } = await import("../dist/registry/bridge-lock.js");
+  const { defaultPluginBridgeLockPath } = await import("@sentropic/cluster-mesh/workstation/local/h2a/registry/bridge-lock");
   await withIsolatedHome(async (home) => {
     await withTempDir(async (dir) => {
       const configPath = join(home, ".claude.json");
@@ -249,7 +249,7 @@ test("2a: registry-bridge serve --auto-upgrade writes ONLY the plugin lock (neve
 });
 
 test("2a security: tampered or 0-byte lock fails closed on serve --auto-upgrade, and explicit bootstrap install quarantines and heals a 0-byte lock", async (t) => {
-  const { defaultPluginBridgeLockPath } = await import("../dist/registry/bridge-lock.js");
+  const { defaultPluginBridgeLockPath } = await import("@sentropic/cluster-mesh/workstation/local/h2a/registry/bridge-lock");
   await withIsolatedHome(async (home) => {
     await withTempDir(async (dir) => {
       const configPath = join(home, ".claude.json");
@@ -313,7 +313,7 @@ test("2a security: tampered or 0-byte lock fails closed on serve --auto-upgrade,
 
       // N4-P3-2: A valid lock that selects sentropic.engram.memory (which throws missing_binding when read without memoryEntry)
       // must NOT be treated as corrupt or quarantined/overwritten by bootstrap install --mechanism plugin
-      const { provisionBridgeLock } = await import("../dist/registry/bridge-lock.js");
+      const { provisionBridgeLock } = await import("@sentropic/cluster-mesh/workstation/local/h2a/registry/bridge-lock");
       const { entry: memoryEntry, configuration: memoryConfig } = await import("./helpers/engram-memory-contract.js");
       rmSync(lockPath, { force: true });
       provisionBridgeLock({
@@ -338,7 +338,7 @@ test("2a security: tampered or 0-byte lock fails closed on serve --auto-upgrade,
 });
 
 test("2a security: conflicting receipt, foreign/invalid host config, and ambiguous/unverified plugin cache all refuse re-bootstrap; printed conflict remediation command works", async (t) => {
-  const { defaultPluginBridgeLockPath } = await import("../dist/registry/bridge-lock.js");
+  const { defaultPluginBridgeLockPath } = await import("@sentropic/cluster-mesh/workstation/local/h2a/registry/bridge-lock");
   await withIsolatedHome(async (home) => {
     const runtimeBase = admitCentral(t, home, home);
     const configPath = join(home, ".claude.json");
@@ -423,8 +423,8 @@ test("2a security: conflicting receipt, foreign/invalid host config, and ambiguo
     rmSync(receiptPath, { force: true });
 
     // N4-P3-3: Semver ordering in findVerifiedPluginVersionDir: 0.98.10 must be chosen before 0.98.9
-    const { findVerifiedPluginVersionDir } = await import("../dist/registry/bridge-lock.js");
-    const { resolveHostPluginContext } = await import("../dist/registry/host-bootstrap.js");
+    const { findVerifiedPluginVersionDir } = await import("@sentropic/cluster-mesh/workstation/local/h2a/registry/bridge-lock");
+    const { resolveHostPluginContext } = await import("@sentropic/cluster-mesh/workstation/local/h2a/registry/host-bootstrap");
     const semverCacheDir = join(home, "semver-cache");
     writeClaudePluginCache(home, "0.98.9", { pluginDir: join(semverCacheDir, "0.98.9"), writeInstalled: false });
     writeClaudePluginCache(home, "0.98.10", { pluginDir: join(semverCacheDir, "0.98.10"), writeInstalled: false });
@@ -646,7 +646,7 @@ test("2a security: conflicting receipt, foreign/invalid host config, and ambiguo
 });
 
 test("2a concurrency: 24 parallel child processes running serve --auto-upgrade atomically provision default.lock.json without race failures", async (t) => {
-  const { defaultPluginBridgeLockPath } = await import("../dist/registry/bridge-lock.js");
+  const { defaultPluginBridgeLockPath } = await import("@sentropic/cluster-mesh/workstation/local/h2a/registry/bridge-lock");
   await withIsolatedHome(async (home) => {
     await withTempDir(async (dir) => {
       const configPath = join(home, ".claude.json");
@@ -705,9 +705,9 @@ test("2a concurrency: 24 parallel child processes running serve --auto-upgrade a
 });
 
 test("2b: live bridge lock respects CLAUDE_CONFIG_DIR/CODEX_HOME/checkPresence; uninstall checks receipt mechanism and live sessions; doctor --repair provisions lock via rebootstrapMissingPluginLock", async () => {
-  const bridgeLock = await import("../dist/registry/bridge-lock.js");
+  const bridgeLock = await import("@sentropic/cluster-mesh/workstation/local/h2a/registry/bridge-lock");
   const { doctorHostInstallations } = await import("../dist/hosts/installation-doctor.js");
-  const { writePresence } = await import("../dist/runtime/local-files/presence.js");
+  const { writePresence } = await import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/presence");
   await withIsolatedHome(async (home) => {
     await withTempDir(async (dir) => {
       assert.equal(typeof bridgeLock.findVerifiedPluginVersionDir, "function", "findVerifiedPluginVersionDir helper must be exported");
@@ -975,7 +975,7 @@ test("2b: live bridge lock respects CLAUDE_CONFIG_DIR/CODEX_HOME/checkPresence; 
 });
 
 test("2c: PATH resolution accepts umask 002 (0775) PATH dirs, rejects 0775 fallback prefixes with chmod message, avoids shim self-recursion, relays SIGTERM, and executes declared manifests", async () => {
-  const hostBootstrap = await import("../dist/registry/host-bootstrap.js");
+  const hostBootstrap = await import("@sentropic/cluster-mesh/workstation/local/h2a/registry/host-bootstrap");
   const shimModule = await import("../scripts/h2a-bridge-shim.mjs");
 
   await withIsolatedHome(async (home) => {
@@ -1296,9 +1296,9 @@ test("2c: PATH resolution accepts umask 002 (0775) PATH dirs, rejects 0775 fallb
 });
 
 test("2d: central_unavailable and prefix_owner_mismatch report exact failing condition and condition-specific actionable owner commands", async () => {
-  const { defaultPluginBridgeLockPath, provisionBridgeLock } = await import("../dist/registry/bridge-lock.js");
-  const { prepareAuthority } = await import("../dist/runtime/handover/admission.js");
-  const { prefixLayout } = await import("../dist/runtime/handover/authority.js");
+  const { defaultPluginBridgeLockPath, provisionBridgeLock } = await import("@sentropic/cluster-mesh/workstation/local/h2a/registry/bridge-lock");
+  const { prepareAuthority } = await import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/admission");
+  const { prefixLayout } = await import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/authority");
 
   await withIsolatedHome(async (home) => {
     await withTempDir(async (dir) => {
@@ -1492,8 +1492,8 @@ test("2d: central_unavailable and prefix_owner_mismatch report exact failing con
 });
 
 test("2e: isExclusiveUserPrivateGroup admits sole-member UPG and fails closed on shared groups, foreign uid/gid, or malformed tables", async () => {
-  const upgTrust = await import("../dist/runtime/handover/upg-trust.js");
-  const hostBootstrap = await import("../dist/registry/host-bootstrap.js");
+  const upgTrust = await import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/upg-trust");
+  const hostBootstrap = await import("@sentropic/cluster-mesh/workstation/local/h2a/registry/host-bootstrap");
   const shimModule = await import("../scripts/h2a-bridge-shim.mjs");
 
   const passwdExclusive = "root:x:0:0:root:/root:/bin/bash\nalice:x:1000:1000:Alice:/home/alice:/bin/bash\nbob:x:1001:1001:Bob:/home/bob:/bin/bash\n";
@@ -1519,7 +1519,7 @@ test("2e: isExclusiveUserPrivateGroup admits sole-member UPG and fails closed on
 });
 
 test("2f: plain npm pack + npm install -g under umask 0002 passes registry bootstrap PATH fallback and bridge shim under UPG", async () => {
-  const hostBootstrap = await import("../dist/registry/host-bootstrap.js");
+  const hostBootstrap = await import("@sentropic/cluster-mesh/workstation/local/h2a/registry/host-bootstrap");
   const shimModule = await import("../scripts/h2a-bridge-shim.mjs");
 
   await withIsolatedHome(async (home) => {

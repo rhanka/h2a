@@ -8,9 +8,9 @@ import {
   readRemoteRunnerRecord,
   refuseSelfSignal,
   writeRemoteRunnerRecord
-} from "../dist/runtime/remote-agent/runner-control.js";
-import { stopDetachedRunner } from "../dist/runtime/remote-agent/runner-detached.js";
-import { acquireRunnerLock } from "../dist/runtime/remote-agent/runner-lock.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/runner-control";
+import { stopDetachedRunner } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/runner-detached";
+import { acquireRunnerLock } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/runner-lock";
 
 // REVUE DELTA PR #691, tour 3, D2 -- the SELF-SIGNAL point.
 //

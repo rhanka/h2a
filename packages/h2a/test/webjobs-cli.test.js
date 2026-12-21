@@ -20,14 +20,14 @@ import { fileURLToPath } from "node:url";
 import { deriveWebjobSigner, signWebjobRequest } from "../../h2a-runtime/dist/subcontractors/webjobs-auth.js";
 import { readProcessIdentity } from "../../h2a-runtime/dist/subcontractors/webjobs-proc.js";
 import { webjobPaths } from "../../h2a-runtime/dist/subcontractors/webjobs.js";
-import { runWebjobCli } from "../dist/runtime/subcontractors/webjobs-cli.js";
-import { createLocalStore } from "../dist/runtime/local-files/store.js";
-import { ensureDurableDirectory } from "../dist/runtime/identity/durable.js";
+import { runWebjobCli } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/subcontractors/webjobs-cli";
+import { createLocalStore } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/store";
+import { ensureDurableDirectory } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/identity/durable";
 import { appendOperatorAudit, appendSignedOperatorEvent, ownerOperatorKeyId }
-  from "../dist/runtime/identity/operator-grant.js";
+  from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/identity/operator-grant";
 import { signCanonical } from "../dist/signature.js";
 import { CONDUCTOR_CAPABILITIES, isGrantableCapability, subcontractorPaths }
-  from "../dist/runtime/subcontractors/grants.js";
+  from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/subcontractors/grants";
 
 // AD-1 (architect ruling `RULING-ad1.md`): QA-3 §3 is upheld, so a mutation is a
 // GRANT-authenticated act. The fixtures below write the real signed operator-grant

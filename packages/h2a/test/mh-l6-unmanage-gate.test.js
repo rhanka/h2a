@@ -4,13 +4,13 @@ import fs from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { installationFixture } from './helpers/mh-l6-installation.js';
-import { UpgradeStore } from '../dist/runtime/upgrade/h4-store.js';
+import { UpgradeStore } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/upgrade/h4-store';
 
 const test = (name, body) => {
   if (!process.env.MH_L6_CASE || process.env.MH_L6_CASE === name) nodeTest(name, body);
 };
 async function api() {
-  const module = await import('../dist/runtime/upgrade/unmanage.js').catch(error => {
+  const module = await import('@sentropic/cluster-mesh/workstation/local/h2a/runtime/upgrade/unmanage').catch(error => {
     if (error.code !== 'ERR_MODULE_NOT_FOUND') throw error; return {};
   });
   assert.equal(typeof module?.unmanageInstallation, 'function', 'managed unmanage operation required');

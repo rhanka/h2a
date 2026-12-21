@@ -15,7 +15,7 @@ import { fileURLToPath } from "node:url";
 import test from "node:test";
 
 import { defaultUpgradeRuntime, performAutoUpgrade, H2A_CLI_PACKAGE } from "../dist/index.js";
-import { me } from "../dist/runtime/local-files/succession-lock.js";
+import { me } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/succession-lock";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const LOCK_CHILD = join(HERE, "upgrade-lock-child.mjs");

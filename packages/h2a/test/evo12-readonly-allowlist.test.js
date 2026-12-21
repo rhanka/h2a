@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { H2A_CLI_MCP_TOOL_DESCRIPTORS } from "../dist/runtime/mcp/tools.js";
+import { H2A_CLI_MCP_TOOL_DESCRIPTORS } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/tools";
 import {
   H2A_HOSTED_READONLY_TOOLS,
   hostedReadOnlyDescriptors,
   isHostedReadOnlyTool,
   toolTakesPrivateKey
-} from "../dist/runtime/mcp-http/readonly-allowlist.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-http/readonly-allowlist";
 
 test("allowlist EXCLUDES every signing / private-key / mutating tool", () => {
   for (const forbidden of [

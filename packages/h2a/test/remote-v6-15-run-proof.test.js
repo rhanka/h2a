@@ -4,8 +4,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-const mod = await import("../dist/runtime/remote-agent/run-proof.js").catch(() => ({}));
-const ids = await import("../dist/runtime/remote-agent/wire-ids.js");
+const mod = await import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/run-proof").catch(() => ({}));
+const ids = await import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/wire-ids");
 const api = () => {
   for (const name of ["proveLiveRun", "resolveLiveRun", "awaitLiveRun"])
     assert.equal(typeof mod[name], "function", `${name} is exported`);

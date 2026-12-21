@@ -10,10 +10,10 @@ import {
   composeDaemonRegistryForServer,
   configureMcpServerRegistry,
   wrapMcpServerWithDaemonRegistry
-} from "../dist/registry/sentropic-daemon.js";
-import { MutationLockUnavailableError, mutationLock, mutationLockAsync, resolveMutationFlock, withRequestLockBudget } from "../dist/runtime/handover/mutation.js";
-import { LockTimeoutError } from "../dist/runtime/local-files/locks.js";
-import { createCentralProtocolServer } from "../dist/runtime/mcp-central.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/registry/sentropic-daemon";
+import { MutationLockUnavailableError, mutationLock, mutationLockAsync, resolveMutationFlock, withRequestLockBudget } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/mutation";
+import { LockTimeoutError } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/locks";
+import { createCentralProtocolServer } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central";
 
 // #917 RC-6: structured lock refusals (mutation_lock_unavailable /
 // lock_timeout) must keep code, holder, holderAgeMs and source end to end.

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-import { FileOAuthStore } from "../dist/runtime/mcp-http/oauth/file-store.js";
+import { FileOAuthStore } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-http/oauth/file-store";
 
 function freshStore() {
   const dir = mkdtempSync(join(tmpdir(), "h2a-oauth-"));

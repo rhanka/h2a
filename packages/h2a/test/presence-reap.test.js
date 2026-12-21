@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import test from "node:test";
 
-import { reapDeadPresenceBatch, runPresenceJanitorPass } from "../dist/runtime/local-files/presence.js";
+import { reapDeadPresenceBatch, runPresenceJanitorPass } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/presence";
 import {
   reapAllDeadPresence,
   reapDeadInstancePresence,

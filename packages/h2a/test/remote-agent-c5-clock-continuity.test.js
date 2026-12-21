@@ -6,7 +6,7 @@ import {
   CLOCK_RATE_GUARD,
   createLeaseDeadlineClock,
   readProcUptime
-} from "../dist/runtime/remote-agent/index.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/index";
 
 // Condition (5), increment H5 (audit gap G2, ruling Q5):
 //

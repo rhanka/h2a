@@ -5,8 +5,8 @@ import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { installationFixture } from './helpers/mh-l6-installation.js';
-import { UpgradeStore } from '../dist/runtime/upgrade/h4-store.js';
-import { readState, replaceState } from '../src/runtime/handover/state.js';
+import { UpgradeStore } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/upgrade/h4-store';
+import { readState, replaceState } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/state';
 const { buildManagedLauncher } = await import('../../../scripts/build-managed-launcher.mjs').catch(e => {
   if (e.code !== 'ERR_MODULE_NOT_FOUND') throw e; return {};
 });
@@ -147,7 +147,7 @@ test('U06 should refuse to claim a reliable status for an unknown journal withou
 });
 
 test('U10 should refuse a runtime outside the qualified glibc profile before importing any image', async t => {
-  const f = await fixture(t), { launchManaged } = await import('../src/runtime/upgrade/managed-launcher.js');
+  const f = await fixture(t), { launchManaged } = await import('@sentropic/cluster-mesh/workstation/local/h2a/runtime/upgrade/managed-launcher');
   const argv = [...process.argv], path = process.env.PATH, options = process.env.NODE_OPTIONS;
   t.after(() => { process.argv = argv; process.env.PATH = path;
     if (options === undefined) delete process.env.NODE_OPTIONS; else process.env.NODE_OPTIONS = options; });

@@ -25,13 +25,13 @@ import {
   runRemoteControlVerbAsync,
   validateAgainstAllowlist,
   writeCatalogueIdsIndex
-} from "../dist/runtime/remote-agent/index.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/index";
 import {
   checkClaudeRcOptInEligibility,
   runClaudeRcTerminalAction
 } from "../../h2a-runtime/dist/native-terminal/claude-account-rc-observe.js";
 import { appendClaudeRcPreActionAudit } from "../../h2a-runtime/dist/native-terminal/claude-account-rc-audit.js";
-import { observeLocks } from "../dist/runtime/local-files/locks.js";
+import { observeLocks } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/locks";
 
 // RA-1 (BRIEF §5, r3b deltas): default-deny opt-in bound to the exact
 // (sid, hostGeneration, incarnation) triple, exclusions still deny, catalogue

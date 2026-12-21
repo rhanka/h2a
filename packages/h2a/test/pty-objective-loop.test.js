@@ -21,18 +21,18 @@ import {
   PR1_NATIVE_PTY_TRANSPORT_SEAM,
   buildActionSink,
   readPresenceSnapshot
-} from "../dist/runtime/loop/engine/adapters.js";
-import { planLoopTick } from "../dist/runtime/loop/engine/decision.js";
-import { executePlan } from "../dist/runtime/loop/engine/execute.js";
-import { runTick } from "../dist/runtime/loop/engine/tick.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/loop/engine/adapters";
+import { planLoopTick } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/loop/engine/decision";
+import { executePlan } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/loop/engine/execute";
+import { runTick } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/loop/engine/tick";
 import {
   handleLoopCreate,
   handleLoopDone,
   handleLoopJoin,
   handleLoopReport,
   handleLoopStatus
-} from "../dist/runtime/mcp/handlers.js";
-import { SessionRegistry } from "../dist/runtime/mcp/sessions.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/handlers";
+import { SessionRegistry } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/sessions";
 
 function freshRoot() {
   const dir = mkdtempSync(join(tmpdir(), "h2a-pty-loop-"));

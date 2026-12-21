@@ -7,8 +7,8 @@ import {
   CHRONY_TRACKING_TIMEOUT_MS,
   CLOCK_SAMPLE_MAX_CACHE_MS,
   createChronyClockSampler
-} from "../dist/runtime/remote-agent/index.js";
-import * as qualifiedNativeClock from "../dist/runtime/remote-agent/qualified-native-clock.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/index";
+import * as qualifiedNativeClock from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/qualified-native-clock";
 
 // Remote activation condition (5), increment H2 (audit gaps G5, G6, G7; Q2).
 //

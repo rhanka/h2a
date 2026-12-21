@@ -7,12 +7,12 @@ import { syncBuiltinESMExports } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { spawnShim } from './helpers/mh-l1-shim.js';
 import { managedImage } from './helpers/mh-l5-image.js';
-import { digest } from '../src/runtime/handover/wire.js';
-import { readState, replaceState } from '../src/runtime/handover/state.js';
-import { currentIdentity } from '../src/runtime/handover/admission.js';
-import { authenticatedHttpRequest } from '../src/runtime/handover/authenticated-http.js';
-import { runIsolatedPrecheck } from '../src/runtime/handover/precheck.js';
-import { launchCentral } from '../src/runtime/handover/launch.js';
+import { digest } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/wire';
+import { readState, replaceState } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/state';
+import { currentIdentity } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/admission';
+import { authenticatedHttpRequest } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/authenticated-http';
+import { runIsolatedPrecheck } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/precheck';
+import { launchCentral } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/launch';
 
 for (const fault of ['file-sync', 'directory-sync', 'lost-commit-ack']) test(`M23 M24 real central ${fault} must keep one durable stop and one reserved successor`, fault === 'lost-commit-ack' ? { skip: "FLAKY quarantine 2026-12-07, expires 2026-12-21 (ticket: https://github.com/rhanka/h2a/issues/719): injected lost-commit-ack res.destroy races the client read under load" } : {}, async t => {
   const f = await managedImage(); let source, controller, injected = false, armed = false, syncs = 0;

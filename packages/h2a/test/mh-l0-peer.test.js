@@ -7,8 +7,8 @@ import { join } from 'node:path';
 import { once } from 'node:events';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
-import { readCompatibilityEvidence } from '../src/runtime/handover/evidence.js';
-import { digest } from '../src/runtime/handover/wire.js';
+import { readCompatibilityEvidence } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/evidence';
+import { digest } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/wire';
 import { evidence } from './helpers/mh-l0-fixtures.js';
 
 test('L0 network pair: valid future verdict, negative provenance, CAS and lost ACK without duplicate restoration', async () => {

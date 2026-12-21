@@ -5,9 +5,9 @@ import fs from 'node:fs';
 import { hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { syncBuiltinESMExports } from 'node:module';
-import { identitySelf } from '../dist/runtime/local-files/identity-fence.js';
-import { livenessOf } from '../dist/runtime/local-files/succession-lock.js';
-import { captureLegacyLock, collectLegacyEvidence } from '../dist/runtime/local-files/legacy-identity-evidence.js';
+import { identitySelf } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/identity-fence';
+import { livenessOf } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/succession-lock';
+import { captureLegacyLock, collectLegacyEvidence } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/legacy-identity-evidence';
 import { simulatedReboot } from './helpers/legacy-proc-fixture.mjs';
 
 const cleanups=new WeakMap();

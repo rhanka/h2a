@@ -12,7 +12,7 @@ import {
   resolveFocusServeConfig,
   runFocusServeCli,
   validateFocusAssets
-} from "../dist/runtime/focus/serve.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/focus/serve";
 
 const ROOT = process.cwd();
 const BIN = join(ROOT, "packages", "h2a", "dist", "bin.js");

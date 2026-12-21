@@ -4,9 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-import { FileOAuthStore } from "../dist/runtime/mcp-http/oauth/file-store.js";
-import { SingleTenantOAuthProvider } from "../dist/runtime/mcp-http/oauth/single-tenant-provider.js";
-import { buildOAuthRoutes } from "../dist/runtime/mcp-http/oauth/hono-oauth-router.js";
+import { FileOAuthStore } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-http/oauth/file-store";
+import { SingleTenantOAuthProvider } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-http/oauth/single-tenant-provider";
+import { buildOAuthRoutes } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-http/oauth/hono-oauth-router";
 
 const REDIRECT = "https://claude.ai/api/mcp/auth_callback";
 

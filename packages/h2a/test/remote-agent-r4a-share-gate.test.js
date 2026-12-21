@@ -14,7 +14,7 @@ import {
   setShareOptIn,
   revokeSessionShare,
   writeCatalogueIdsIndex
-} from "../dist/runtime/remote-agent/index.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/index";
 
 // R4-a (BRIEF r4 §5, §6): the local opt-in store is the deny-by-default gate
 // the CLI revocation and the native host share. `withShareAllowed` reads the

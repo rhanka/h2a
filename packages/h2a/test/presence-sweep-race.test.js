@@ -4,7 +4,7 @@ import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { listPresenceWithDiagnostics, readPresence, writePresence } from '../dist/runtime/local-files/presence.js';
+import { listPresenceWithDiagnostics, readPresence, writePresence } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/presence';
 
 for (const kind of ['expired', 'malformed', 'unreadable']) {
   test('scan preserves a fresh publication replacing an ' + kind + ' snapshot', t => {

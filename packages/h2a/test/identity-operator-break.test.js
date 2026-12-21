@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { runIdentityOperatorBreak } from '../dist/identity-operator-break.js';
-import { identitySelf } from '../dist/runtime/local-files/identity-fence.js';
+import { identitySelf } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/identity-fence';
 
 function streams() {
   let stdout = '', stderr = '';

@@ -5,9 +5,9 @@ import fs from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { startCentralMcpServer } from '../dist/runtime/mcp-central.js';
-import { authenticatedHttpRequest } from '../src/runtime/handover/authenticated-http.js';
-import { readState } from '../src/runtime/handover/state.js';
+import { startCentralMcpServer } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central';
+import { authenticatedHttpRequest } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/authenticated-http';
+import { readState } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/state';
 import { spawnShim } from './helpers/mh-l1-shim.js';
 
 test('32 real shims should retain their PIDs and activations across 20 transport recoveries with G0 alive', async t => {

@@ -7,8 +7,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawn } from 'node:child_process';
 import { createLocalStore, findBinding, reclaimOrMint, listBindings, runCli } from '../dist/index.js';
-import { buildLaunchIndex, lookupLaunchRows, launchLookupKey, appendLaunchRow } from '../dist/runtime/local-files/launch-index.js';
-import { listIdentityAliases, legacyAliasAlreadyAdopted, legacyAliasOwner, recordIdentityAlias } from '../dist/runtime/identity/migration.js';
+import { buildLaunchIndex, lookupLaunchRows, launchLookupKey, appendLaunchRow } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/launch-index';
+import { listIdentityAliases, legacyAliasAlreadyAdopted, legacyAliasOwner, recordIdentityAlias } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/identity/migration';
 
 const key = { host: 'claude', providerSessionId: 'conversation', workspaceId: 'workspace-a' };
 function fixture(t) {

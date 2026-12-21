@@ -6,8 +6,8 @@ import {tmpdir} from 'node:os';
 import {spawn} from 'node:child_process';
 import {once} from 'node:events';
 import {pathToFileURL} from 'node:url';
-import {createLocalStore} from '../dist/runtime/local-files/store.js';
-import {establishWriterControl,mutationLock} from '../dist/runtime/handover/mutation.js';
+import {createLocalStore} from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/store';
+import {establishWriterControl,mutationLock} from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/mutation';
 
 test('should serialize eight conforming writers without losing acknowledged registry or inbox writes',async()=>{
  const directory=fs.mkdtempSync(join(tmpdir(),'mh-l4-concurrency-')),root=join(directory,'store');fs.mkdirSync(root,{mode:0o700});

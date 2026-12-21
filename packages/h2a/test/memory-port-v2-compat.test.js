@@ -8,7 +8,7 @@
 import { strict as assert } from "node:assert";
 import test from "node:test";
 
-import { createV1CompatPort } from "../dist/runtime/memory/port-v2-compat.js";
+import { createV1CompatPort } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/memory/port-v2-compat";
 
 // --- stub gap resolvers (write-side) ---
 const R = {

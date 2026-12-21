@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { createMcpServer, listPresence } from '../dist/index.js';
-import { createIdentityController } from '../dist/runtime/mcp/identity-state.js';
+import { createIdentityController } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/identity-state';
 import { formatBudgetDiagnostics, loadRelativeBudget, resolveLoadContext } from './helpers/load-relative-budget.mjs';
 
 // One load snapshot scales every wall-clock budget in this fixture (#958):

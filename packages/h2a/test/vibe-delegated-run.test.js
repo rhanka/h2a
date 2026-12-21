@@ -1,18 +1,18 @@
 import { fixtureAttachment, fixtureCommit, seedClaimHistory, seedVerifiedClaim } from "./helpers/claim-history.js";
-import { captureLegacyClaimCutoff } from "../dist/runtime/governance/index.js";
-import { durableWorkspaceId } from "../dist/runtime/identity/workspace-id.js";
+import { captureLegacyClaimCutoff } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/governance/index";
+import { durableWorkspaceId } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/identity/workspace-id";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { delimiter, join, parse } from "node:path";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
-import { authorizeCliVibeDelegation, authorizeMcpVibeDelegation } from "../dist/runtime/governance/vibe-delegation.js";
-import { createLocalStore } from "../dist/runtime/local-files/store.js";
-import { deletePresence, listPresence, writePresence } from "../dist/runtime/local-files/presence.js";
-import { readCentralMcpMarker } from "../dist/runtime/mcp-central-discovery.js";
-import { buildH2aRunInvocation, createH2aRunLauncher, handleH2aRun, validateH2aRunRequest, vibeRunLimits } from "../dist/runtime/mcp/agent-launch.js";
-import { createMcpRunExecutor } from "../dist/runtime/mcp/server.js";
+import { authorizeCliVibeDelegation, authorizeMcpVibeDelegation } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/governance/vibe-delegation";
+import { createLocalStore } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/store";
+import { deletePresence, listPresence, writePresence } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/presence";
+import { readCentralMcpMarker } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central-discovery";
+import { buildH2aRunInvocation, createH2aRunLauncher, handleH2aRun, validateH2aRunRequest, vibeRunLimits } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/agent-launch";
+import { createMcpRunExecutor } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/server";
 import { callRpc, spawnMcp, stopChildren, waitForIdentity } from "./helpers/mcp-fix-lab.js";
 import { qualificationRoot, qualifiedEnvironment } from "./helpers/qual-env.js";
 

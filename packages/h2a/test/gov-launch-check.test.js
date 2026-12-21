@@ -25,7 +25,7 @@
  */
 
 import { seedClaimHistory } from "./helpers/claim-history.js";
-import { captureLegacyClaimCutoff } from "../dist/runtime/governance/index.js";
+import { captureLegacyClaimCutoff } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/governance/index";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";

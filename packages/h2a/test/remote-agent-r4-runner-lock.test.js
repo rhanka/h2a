@@ -15,7 +15,7 @@ import {
   setShareOptIn,
   readShareAllowlist,
   writeCatalogueIdsIndex
-} from "../dist/runtime/remote-agent/index.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/index";
 
 // H2A-RA r4 (BRIEF §3 "Startup rules", §3 `down`, RED tests RA-R4-01 and
 // RA-R4-16): exactly one local runner owns the runner/keyring slot, and a fresh

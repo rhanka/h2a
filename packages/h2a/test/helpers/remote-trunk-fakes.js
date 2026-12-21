@@ -9,12 +9,12 @@
  */
 
 import { createPublicKey } from "node:crypto";
-import { isRemoteControlEnabled, REMOTE_CONTROL_DISABLED_REASON } from "../../dist/runtime/remote-agent/flag.js";
+import { isRemoteControlEnabled, REMOTE_CONTROL_DISABLED_REASON } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/flag";
 import {
   TRUNK_PROTOCOL_VERSION,
   canonicalTrunkJson,
   verifyTrunkAuthPayload
-} from "../../dist/runtime/remote-agent/types.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/types";
 
 const TEST_FAKES_ENV = "H2A_TEST_FAKES";
 const FAKES_SEALED_REASON = "fakes-sealed";

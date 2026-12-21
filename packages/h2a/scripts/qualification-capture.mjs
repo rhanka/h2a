@@ -18,7 +18,7 @@ import { scopedTempDir, assertWorkPath } from "./scoped-temp.mjs";
  */
 import { spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { withAgyStartQueueSync } from "../dist/runtime/onboarding-core.js";
+import { withAgyStartQueueSync } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/onboarding-core";
 import {
   chmodSync,
   existsSync,

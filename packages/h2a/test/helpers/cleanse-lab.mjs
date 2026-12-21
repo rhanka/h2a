@@ -10,7 +10,7 @@ import { dirname, join } from 'node:path';
 import { setTimeout as pause } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { isolatedEnv, json } from './cleanse-artifact.mjs';
-import { UNMANAGED_HANDOVER_DEFAULTS } from '../../dist/runtime/unmanaged-handover.js';
+import { UNMANAGED_HANDOVER_DEFAULTS } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/unmanaged-handover';
 
 const dead = 2147483647; // Outside Linux pid_max, never an unrelated live process.
 export async function eventually(read, predicate, ms = UNMANAGED_HANDOVER_DEFAULTS.convergeTimeoutMs) {

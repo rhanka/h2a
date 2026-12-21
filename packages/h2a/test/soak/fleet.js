@@ -5,7 +5,7 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
-import { assertWorkPath } from "../../src/runtime/scoped-temp.mjs";
+import { assertWorkPath } from "@sentropic/h2a-runtime/scoped-temp";
 
 const FAULT_PRELOAD_URL = pathToFileURL(join(import.meta.dirname, "fault-preload.mjs")).href;
 

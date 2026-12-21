@@ -13,7 +13,7 @@ import {
   resolveRemoteUpPaths,
   runRemoteControlVerb,
   writeCatalogueIdsIndex
-} from "../dist/runtime/remote-agent/index.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/index";
 
 import {
   FakeBinaryTrunkPeer,

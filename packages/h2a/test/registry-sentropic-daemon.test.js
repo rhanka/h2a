@@ -11,7 +11,7 @@ import test from "node:test";
 // `dist/registry/registry.js` whose lazy definitions throw
 // "compile-time presence only".
 async function loadDaemon() {
-  return import("../dist/registry/sentropic-daemon.js");
+  return import("@sentropic/cluster-mesh/workstation/local/h2a/registry/sentropic-daemon");
 }
 
 function withTempRoot(fn) {

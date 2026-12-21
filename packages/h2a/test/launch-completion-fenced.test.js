@@ -4,12 +4,12 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import test from 'node:test';
 import { marker } from './helpers/mh-l0-fixtures.js';
-import { AttachmentParticipant, Participants } from '../dist/runtime/handover/participants.js';
-import { createH2aRunLauncher } from '../dist/runtime/mcp/agent-launch.js';
-import { createMcpRunExecutor, createMcpServer } from '../dist/runtime/mcp/server.js';
+import { AttachmentParticipant, Participants } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/participants';
+import { createH2aRunLauncher } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/agent-launch';
+import { createMcpRunExecutor, createMcpServer } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/server';
 import { OnboardingLaunchError } from '../../h2a-runtime/dist/onboarding-core.js';
-import { currentIdentity } from '../dist/runtime/handover/admission.js';
-import { MutationLockUnavailableError } from '../dist/runtime/handover/mutation.js';
+import { currentIdentity } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/admission';
+import { MutationLockUnavailableError } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/mutation';
 
 // The live central died of an operation_fenced thrown by the launch-completion
 // callback on the FAILURE path of a launch whose operation was fenced meanwhile:

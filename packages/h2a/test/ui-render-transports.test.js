@@ -13,7 +13,7 @@ import {
   startCentralMcpServer,
   H2A_MCP_CENTRAL_ENDPOINT_ENV
 } from "../dist/index.js";
-import { authenticatedHttpRequest } from "../dist/runtime/handover/authenticated-http.js";
+import { authenticatedHttpRequest } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/authenticated-http";
 
 /**
  * The branch central server only admits signed envelope POSTs (handover

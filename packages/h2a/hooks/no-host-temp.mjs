@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { NO_HOST_TEMP_POLICY } from "../dist/runtime/scoped-temp.mjs";
+import { NO_HOST_TEMP_POLICY } from "@sentropic/h2a-runtime/scoped-temp";
 import { shellWords } from "./workspace-scope-shell.mjs";
 
 const input = JSON.parse(readFileSync(0, "utf8"));

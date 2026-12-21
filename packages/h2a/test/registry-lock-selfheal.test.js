@@ -7,9 +7,9 @@ import { spawnSync } from 'node:child_process';
 import { syncBuiltinESMExports } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import { randomBytes, sign, verify } from 'node:crypto';
-import { withLockSync, withLock } from '../dist/runtime/local-files/locks.js';
-import { createIdentityController, forkIdentityWorker } from '../dist/runtime/mcp/identity-state.js';
-import { resolveLiveIdentityAsync } from '../dist/runtime/identity/live.js';
+import { withLockSync, withLock } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/locks';
+import { createIdentityController, forkIdentityWorker } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/identity-state';
+import { resolveLiveIdentityAsync } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/identity/live';
 import { simulatedReboot } from './helpers/legacy-proc-fixture.mjs';
 
 // This replay changes boot-time evidence only; advisory owner provenance must

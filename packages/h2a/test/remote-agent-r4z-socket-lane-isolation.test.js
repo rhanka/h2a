@@ -7,8 +7,8 @@ import {
   readRemoteRunnerRecord,
   remoteRunnerRecordPath,
   remoteRunnerSocketPath
-} from "../dist/runtime/remote-agent/runner-control.js";
-import { resolveNodeKeyDir } from "../dist/runtime/remote-agent/keyring.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/runner-control";
+import { resolveNodeKeyDir } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/keyring";
 
 // REVUE DELTA PR #691, tour 3, D1. The control socket is the channel every
 // later verb (`down`, `kill`, `off`, `status`) uses to reach a detached worker,

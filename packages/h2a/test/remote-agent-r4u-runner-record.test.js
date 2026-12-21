@@ -15,8 +15,8 @@ import {
   writeRemoteRunnerRecord,
   cooperateRemoteRunnerSlot,
   isRemoteRunnerSlotLive
-} from "../dist/runtime/remote-agent/runner-control.js";
-import { RUNNER_LOCK_FILENAME, readRunnerLockOwner, resolveRunnerLockPath } from "../dist/runtime/remote-agent/runner-lock.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/runner-control";
+import { RUNNER_LOCK_FILENAME, readRunnerLockOwner, resolveRunnerLockPath } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/runner-lock";
 
 // RULING H2A-RA §2.2 (addendum Q1): "drop `flock` and `remote-runner.lock`.
 // Keep `runner-lock.ts` (`.runner.lock`) as sole slot [...] and keep

@@ -11,7 +11,7 @@ import {
   setRemoteControlKillFlag,
   setShareOptIn,
   writeCatalogueIdsIndex
-} from "../dist/runtime/remote-agent/index.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/index";
 
 // R4-h (BRIEF r4 §9): a kill commits a durable local flag around an atomic
 // replacement (file fsync + directory fsync), then releases every share. Only

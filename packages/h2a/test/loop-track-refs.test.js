@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 // Pure mapping: track item (bucket/realization/acceptance) → loop RefStatus.
-import { mapTrackAggregateToRefStatus } from "../dist/runtime/loop/engine/adapters.js";
+import { mapTrackAggregateToRefStatus } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/loop/engine/adapters";
 
 test("DONE + acceptance accepted/pass → accepted", () => {
   assert.equal(mapTrackAggregateToRefStatus({ bucket: "DONE", acceptance: "accepted" }), "accepted");

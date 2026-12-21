@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { spawnShim } from './helpers/mh-l1-shim.js';
 import { hash } from './helpers/mh-l0-fixtures.js';
-import { readState } from '../src/runtime/handover/state.js';
+import { readState } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/state';
 const test = (name, fn) => { if (!process.env.MH_L5_CASE || process.env.MH_L5_CASE === name) nodeTest(name, fn); };
 const worker = fileURLToPath(new URL('./helpers/mh-l5-cold-worker.mjs', import.meta.url));
 const spawn = (directory, mode) => spawnShim(worker, [directory, ...(mode ? [mode] : [])], process.env, directory);

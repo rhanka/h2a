@@ -4,10 +4,10 @@ import fs from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { managedImage } from './helpers/mh-l5-image.js';
-import { createManifest } from '../src/runtime/handover/image.js';
-import { digest } from '../src/runtime/handover/wire.js';
-import { readState,replaceState } from '../src/runtime/handover/state.js';
-import { parseSemver } from '../dist/runtime/upgrade/index.js';
+import { createManifest } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/image';
+import { digest } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/wire';
+import { readState,replaceState } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/state';
+import { parseSemver } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/upgrade/index';
 const test=(name,body)=>{if(!process.env.MH_L6_CASE||process.env.MH_L6_CASE===name)nodeTest(name,body);};
 let shared;after(async()=>{if(shared)await shared.close();});
 async function fixture(){

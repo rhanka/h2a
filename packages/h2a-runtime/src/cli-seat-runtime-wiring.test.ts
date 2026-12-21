@@ -7,7 +7,7 @@ import type { LlmMeshFacade } from "@sentropic/cluster-mesh/llm-mesh/facade";
 const { op } = vi.hoisted(() => ({ op: vi.fn() }));
 vi.mock("node:child_process", async original => ({ ...await original<typeof import("node:child_process")>(), spawnSync: op }));
 // Use the same contract bytes from this checkout; no installed dist required.
-vi.mock("./agy-claude.js", () => import("../../h2a/src/runtime/agy-claude.js"));
+vi.mock("./agy-claude.js", () => import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/agy-claude"));
 import { startNativeSession, startNativeHeadlessSession, startNativeH2aSidecar } from "./native-host.js";
 import { enrollViaFacade } from "./llm-mesh-accounts.js";
 import { destroyMaterializedSeat, materializeSeatBundle } from "./cli-seat-materialization.js";

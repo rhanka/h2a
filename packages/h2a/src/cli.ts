@@ -1,5 +1,6 @@
-import { tmuxSocketEnv } from "./runtime/scoped-temp.mjs";
-import { inspectTempUsage } from "./runtime/temp-usage.js";
+import "./cm-injections.js";
+import { tmuxSocketEnv } from "@sentropic/h2a-runtime/scoped-temp";
+import { inspectTempUsage } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/temp-usage";
 /**
  * `h2a` CLI dispatcher — stable JSON output contract + exit-code table (DEC-034).
  *
@@ -40,7 +41,7 @@ import { inspectTempUsage } from "./runtime/temp-usage.js";
  */
 
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { readAgyClaudeQuotaStatus } from "./runtime/agy-claude.js";
+import { readAgyClaudeQuotaStatus } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/agy-claude";
 import { generateKeyPairSync } from "node:crypto";
 import { once } from "node:events";
 import { appendFile } from "node:fs/promises";
@@ -78,23 +79,23 @@ import { runCli as runTrackCli, type CliIO } from "@sentropic/track";
 // `install-skills` renders `harness-<name>` from it (no hard-coded list, no
 // skill copies committed here; SOURCE UNIQUE = the installed npm package).
 import { runHarnessCli, HARNESS_SKILLS } from "./vendor/harness/index.js";
-import { buildLaunchIndex } from "./runtime/local-files/launch-index.js";
+import { buildLaunchIndex } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/launch-index";
 import { renderCommandMap } from "./cli-command-map.js";
 import { HostConfigConflict, writeHostMcpEntry } from "./hosts/config-writer.js";
-import { cmdHostedLock, cmdRegistry, cmdRegistryBridge, type BridgeServeDeps } from "./registry/cli-registry.js";
-import { MEMORY_PROVIDER_ID } from "./registry/memory-provider.js";
+import { cmdHostedLock, cmdRegistry, cmdRegistryBridge, type BridgeServeDeps } from "@sentropic/cluster-mesh/workstation/local/h2a/registry/cli-registry";
+import { MEMORY_PROVIDER_ID } from "@sentropic/cluster-mesh/workstation/local/h2a/registry/memory-provider";
 import { configuredMemoryRegistry } from "./memory/host-adapter.js";
-import { runCentralShim } from "./runtime/mcp-central-shim.js";
-import { canonicalCentralRoot, centralAttachOnly } from "./runtime/mcp-central-policy.js";
-import { centralStateDirectory } from "./runtime/mcp-central-discovery.js";
-import { readState as readHandoverState } from "./runtime/handover/state.js";
-import { readInstallReceipt } from "./registry/host-bootstrap.js";
-import { executeH2aRunWithAsyncSpawn, type H2aRunExecutor } from "./runtime/mcp/agent-launch.js";
-import { captureCentralAttachment } from "./runtime/mcp-central-context.js";
-import { ensureCentralForShim } from "./runtime/mcp-central-start.js";
-import { centralCompact, centralOperator, centralOperatorExitCode, centralFailureExitCode, centralResidueReport, parseCentralCompactArgs } from "./runtime/mcp-central-operator.js";
-import { BRIDGE_VERSION_RELOAD_HINT, detectBridgeVersionSkew } from "./runtime/mcp-version-alignment.js";
-import { resolveHostConfigRoot } from "./runtime/host-config-root.js";
+import { runCentralShim } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central-shim";
+import { canonicalCentralRoot, centralAttachOnly } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central-policy";
+import { centralStateDirectory } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central-discovery";
+import { readState as readHandoverState } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/state";
+import { readInstallReceipt } from "@sentropic/cluster-mesh/workstation/local/h2a/registry/host-bootstrap";
+import { executeH2aRunWithAsyncSpawn, type H2aRunExecutor } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/agent-launch";
+import { captureCentralAttachment } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central-context";
+import { ensureCentralForShim } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central-start";
+import { centralCompact, centralOperator, centralOperatorExitCode, centralFailureExitCode, centralResidueReport, parseCentralCompactArgs } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central-operator";
+import { BRIDGE_VERSION_RELOAD_HINT, detectBridgeVersionSkew } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-version-alignment";
+import { resolveHostConfigRoot } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/host-config-root";
 import { isNativeHost, NATIVE_HOSTS, REGISTRY_WAITING, stateRoot, vibeHome } from "./hosts/native-paths.js";
 import { convergeNativeHost } from "./hosts/native-convergence.js";
 import {
@@ -194,10 +195,10 @@ import {
   safePathSegment,
   sanitizeStorePaths,
   writePresence
-} from "./runtime/local-files/index.js";
-import { messageBackend, sendMessage } from "./runtime/send.js";
-import { inspectIdentitySlots, quarantineIdentitySlots, IdentityQuarantineRefusedError, RECONNECT_HINT } from "./runtime/identity/quarantine.js";
-import { writeQuarantineGrant } from "./runtime/identity/quarantine-grant.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/index";
+import { messageBackend, sendMessage } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/send";
+import { inspectIdentitySlots, quarantineIdentitySlots, IdentityQuarantineRefusedError, RECONNECT_HINT } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/identity/quarantine";
+import { writeQuarantineGrant } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/identity/quarantine-grant";
 import {
   getActiveMcpTrace,
   H2A_MCP_READY_FILE_ENV,
@@ -206,18 +207,18 @@ import {
   type McpIdentityRequest,
   type ResolvedIdentityMessage,
   type RunMcpStdioOptions
-} from "./runtime/mcp/index.js";
-import { wrapDiagnosticStream } from "./runtime/mcp/diagnostic-log.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/index";
+import { wrapDiagnosticStream } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/diagnostic-log";
 import {
   bridgeCentralMcpStdio,
   startCentralMcpServer,
   type CentralEvictionOptions,
   type CentralProbeOptions
-} from "./runtime/mcp-central.js";
-import { renderK8sSidecar } from "./runtime/deploy/k8s-sidecar.js";
-import { renderK8sTenant } from "./runtime/deploy/k8s-tenant.js";
-import { remoteServerForStore, sendRemoteEnvelope } from "./runtime/remote/index.js";
-import { isRemoteControlEnabled } from "./runtime/remote-agent/flag.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central";
+import { renderK8sSidecar } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/deploy/k8s-sidecar";
+import { renderK8sTenant } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/deploy/k8s-tenant";
+import { remoteServerForStore, sendRemoteEnvelope } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote/index";
+import { isRemoteControlEnabled } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/flag";
 import {
   isRemoteControlVerb,
   remoteControlUnknownMessage,
@@ -225,16 +226,16 @@ import {
   runRemoteControlVerbAsync,
   setRemoteControlKillFlag,
   type RemoteControlRunnerStart
-} from "./runtime/remote-agent/service.js";
-import { type RemoteNativeInventoryReader } from "./runtime/remote-agent/catalogue-watch.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/service";
+import { type RemoteNativeInventoryReader } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/catalogue-watch";
 import {
   startRemoteUpInProcess,
   stopRemoteUpRunnerForCli
-} from "./runtime/remote-agent/cli-up-runner.js";
-import { stopDetachedRunner } from "./runtime/remote-agent/runner-detached.js";
-import { probeRunnerStatus, revokeSessionOnRunner } from "./runtime/remote-agent/runner-session.js";
-import { readPublicNodeIdentity, resolveNodeKeyDir } from "./runtime/remote-agent/keyring.js";
-import { generateNodeKey } from "./runtime/remote-agent/node-key.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/cli-up-runner";
+import { stopDetachedRunner } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/runner-detached";
+import { probeRunnerStatus, revokeSessionOnRunner } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/runner-session";
+import { readPublicNodeIdentity, resolveNodeKeyDir } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/keyring";
+import { generateNodeKey } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/node-key";
 import {
   buildInstanceMirror,
   isPushableHttpUrl,
@@ -246,7 +247,7 @@ import {
   MIRROR_PUSH_INVALID_URL_MESSAGE,
   MIRROR_PUSH_OFF_ENV,
   type MirrorPushDaemonOptions
-} from "./runtime/mirror/index.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mirror/index";
 import {
   recordStop,
   scanDrumbeat,
@@ -266,19 +267,19 @@ import {
   type H2ARelauncher,
   type H2ARelauncherKind,
   type ReflexiveDecider
-} from "./runtime/drumbeat/index.js";
-import { createAsyncRelauncherRuntime, createRelauncherRuntime, runCommandAsync } from "./runtime/drumbeat/relaunchers.js";
-import { gatherNhiSnapshot } from "./runtime/nhi.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/drumbeat/index";
+import { createAsyncRelauncherRuntime, createRelauncherRuntime, runCommandAsync } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/drumbeat/relaunchers";
+import { gatherNhiSnapshot } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/nhi";
 import {
   raiseBlockage,
   listBlockages,
   resolveBlockage
-} from "./runtime/blockage/index.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/blockage/index";
 import {
   recordEscalation,
   listEscalations,
   clearEscalation
-} from "./runtime/escalation/index.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/escalation/index";
 import {
   authorizeDrive,
   chainDriver,
@@ -294,10 +295,10 @@ import {
   type H2ADriveInstructionPayload,
   type H2ADriver,
   type H2ADriverKind
-} from "./runtime/drive/index.js";
-import type { InboxWakeDriver } from "./runtime/drive/inbox-wake.js";
-import type { WakeDriveResult } from "./runtime/handover/wake.js";
-import { verifyEnvelopeSysmlRef } from "./runtime/sysml/index.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/drive/index";
+import type { InboxWakeDriver } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/drive/inbox-wake";
+import type { WakeDriveResult } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/wake";
+import { verifyEnvelopeSysmlRef } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/sysml/index";
 import {
   checkUpgrade,
   performAutoUpgrade,
@@ -315,8 +316,8 @@ import {
   H2A_REEXEC_GUARD_ENV,
   H2A_UPGRADE_CHECK_TTL_MS,
   type UpgradeRuntime
-} from "./runtime/upgrade/index.js";
-import { parseUpgradeCommand, upgradeExitCode } from "./runtime/upgrade/upgrade-cli.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/upgrade/index";
+import { parseUpgradeCommand, upgradeExitCode } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/upgrade/upgrade-cli";
 import {
   resumeUpgrade,
   abortUpgrade,
@@ -324,40 +325,40 @@ import {
   compensateUpgrade,
   previewUnmanage,
   assertNoSuccessorFailure
-} from "./runtime/upgrade/upgrade-dispatch.js";
-import { runUpgradeOnce } from "./runtime/upgrade/upgrade-run.js";
-import { UpgradeStore } from "./runtime/upgrade/h4-store.js";
-import { openBootstrapSession } from "./runtime/upgrade/bootstrap-session.js";
-import { unmanageInstallation } from "./runtime/upgrade/unmanage.js";
-import { assessAdoptionNeed } from "./runtime/upgrade/adoption-need.js";
-import { readState } from "./runtime/handover/state.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/upgrade/upgrade-dispatch";
+import { runUpgradeOnce } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/upgrade/upgrade-run";
+import { UpgradeStore } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/upgrade/h4-store";
+import { openBootstrapSession } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/upgrade/bootstrap-session";
+import { unmanageInstallation } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/upgrade/unmanage";
+import { assessAdoptionNeed } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/upgrade/adoption-need";
+import { readState } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/state";
 import {
   H2A_CLI_DECLARED_CAPABILITIES,
   createHostSessionNameRefresher,
   defaultHostNameReaders,
   identityKeyPaths,
   resolveLiveIdentity
-} from "./runtime/identity/index.js";
-import { museAddresses, museProviderStart } from "./runtime/identity/muse-addresses.js";
-import { readNativeLaunchPresence } from "./runtime/identity/resolver.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/identity/index";
+import { museAddresses, museProviderStart } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/identity/muse-addresses";
+import { readNativeLaunchPresence } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/identity/resolver";
 import {
   buildEnrollmentProof,
   enrollmentProofSignedPayload,
   listUnusablePrivateKeys,
   sanitizeEnrollmentChallenge,
   type H2AEnrollmentChallenge
-} from "./runtime/enrollment/index.js";
-import { conductorFor } from "./runtime/governance/conductor.js";
-import { grantConductorSeat, matchedGrantorMarkers, revokeConductorSeat } from "./runtime/governance/operator-seat-grant.js";
-import { reconcileDeadConductorClaim } from "./runtime/governance/reconcile.js";
-import { privateOperatorFile } from "./runtime/identity/operator-grant.js";
-import { resolveLocalWorkspace } from "./runtime/identity/workspace-id.js";
-import { conductorLaunchCheck } from "./runtime/governance/launch-check.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/enrollment/index";
+import { conductorFor } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/governance/conductor";
+import { grantConductorSeat, matchedGrantorMarkers, revokeConductorSeat } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/governance/operator-seat-grant";
+import { reconcileDeadConductorClaim } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/governance/reconcile";
+import { privateOperatorFile } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/identity/operator-grant";
+import { resolveLocalWorkspace } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/identity/workspace-id";
+import { conductorLaunchCheck } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/governance/launch-check";
 import {
   lastSpawnRequestAt,
   recordSpawnRequest,
   spawnAllowed
-} from "./runtime/governance/spawns.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/governance/spawns";
 import {
   createObjectiveLoop,
   declareObjectiveLoopDone,
@@ -373,12 +374,12 @@ import {
   type H2ALoopLaunchSpec,
   type H2ALoopRepoRef,
   type H2ALoopTrackRef
-} from "./runtime/loop/index.js";
-import { runLoopWatch, runTick } from "./runtime/loop/engine/tick.js";
-import { runLoopSupervisor } from "./runtime/loop/supervisor.js";
-import { gatherPendingDecisions } from "./runtime/canevas/gather.js";
-import { runCanevasServe } from "./runtime/canevas/serve.js";
-import { readH2AReportContext } from "./runtime/reporting/index.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/loop/index";
+import { runLoopWatch, runTick } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/loop/engine/tick";
+import { runLoopSupervisor } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/loop/supervisor";
+import { gatherPendingDecisions } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/canevas/gather";
+import { runCanevasServe } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/canevas/serve";
+import { readH2AReportContext } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/reporting/index";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 // `dist/cli.js` lives in `packages/h2a-cli/dist/`; skills are at
@@ -458,7 +459,7 @@ export interface H2ACliStreams {
 
 /** Injectable only for embedders that need hermetic host-installation checks. */
 export interface H2ACliOptions {
-  agentSwitch?: import("./runtime/agent-switch.js").SwitchDeps;
+  agentSwitch?: import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/agent-switch").SwitchDeps;
   readonly doctorHostInstallations?: (
     options: HostInstallationDoctorOptions
   ) => HostInstallationDoctorReport;
@@ -2484,7 +2485,7 @@ export async function runMcpServe(
     signal?: AbortSignal;
     /** Internal central attachment adapter. */
     sharedStore?: ReturnType<typeof createLocalStore>;
-    participant?: import('./runtime/handover/participants.js').AttachmentParticipant;
+    participant?: import('@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/participants').AttachmentParticipant;
     onServer?: RunMcpStdioOptions["onServer"];
     reclaimOnly?: boolean;
     expectedInstance?: string;
@@ -2495,14 +2496,14 @@ export async function runMcpServe(
     /** Agent process start-time (conv-guard epoch) matching `agentPid`, when known. */
     agentStartTime?: number;
     runExecutor?: H2aRunExecutor;
-    focusBuildManager?: import("./runtime/mcp/focus-jobs.js").FocusBuildManager;
-    focusVersionStatus?: import("./runtime/mcp/focus-renderer-identity.js").FocusVersionStatusProvider;
+    focusBuildManager?: import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/focus-jobs").FocusBuildManager;
+    focusVersionStatus?: import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/focus-renderer-identity").FocusVersionStatusProvider;
     /**
      * The central's shared identity-worker gate. Every attachment of one central
      * must join the SAME gate, or the concurrency bound applies per attachment
      * (one worker each) instead of over the central's whole fan-out.
      */
-    identityWorkerGate?: import("./runtime/mcp/identity-state.js").IdentityWorkerGate;
+    identityWorkerGate?: import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/identity-state").IdentityWorkerGate;
   } = {
     stdin: process.stdin,
     stdout: process.stdout,
@@ -2715,7 +2716,7 @@ export async function runMcpServe(
     }
     const bindMessaging: NonNullable<RunMcpStdioOptions["identityActivation"]>["bindMessaging"] = backend === "cluster-mesh"
       ? async (signer, signal) => {
-          const { loadClusterMeshMessaging } = await import("./runtime/cluster-mesh-messaging.js");
+          const { loadClusterMeshMessaging } = await import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/cluster-mesh-messaging");
           signal.throwIfAborted();
           // #917 RC-2: reuse the central shared store when present; a fresh
           // store on a central attachment gets the 25 ms sync-wait cap so its
@@ -2932,13 +2933,13 @@ export async function runCentralMcpServe(
     }
 
     // Supervised closed state machine: ACQUIRING -> STANDBY | SERVING -> STOPPING (L3 §3.3, B-10).
-    const { startSupervisorWatchdog, watchdogThresholds, DEFAULT_WATCHDOG_INTERVAL_MS } = await import("./runtime/handover/supervisor-watchdog.js");
+    const { startSupervisorWatchdog, watchdogThresholds, DEFAULT_WATCHDOG_INTERVAL_MS } = await import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/supervisor-watchdog");
     const {
       currentIdentity,
       observeProcess,
       probeOwnerHealth,
       readMarkerObservation
-    } = await import("./runtime/handover/admission.js");
+    } = await import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/admission");
     const standbyPollMs = io.standbyPollMs ?? 2_000;
     let state: "ACQUIRING" | "STANDBY" | "SERVING" | "STOPPING" = "ACQUIRING";
     let reusedEndpoint = "";
@@ -3010,7 +3011,7 @@ export async function runCentralMcpServe(
         // supervisor (Restart=on-failure) restarts the new image.
         if ((started as { handoverCommitted?: () => boolean }).handoverCommitted?.() && !io.signal?.aborted) {
           io.stderr.write("h2a mcp-central-serve: unmanaged handover committed; re-executing the installed image into STANDBY\n");
-          const { reexecSelf } = await import("./runtime/upgrade/index.js");
+          const { reexecSelf } = await import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/upgrade/index");
           if (io.reexec ? io.reexec() : reexecSelf()) return 0;
           io.stderr.write("h2a mcp-central-serve: handover_committed_restart_required (re-exec unavailable)\n");
           return 1;
@@ -6112,7 +6113,9 @@ function cmdDiscover(
         let freshestActivity: string | undefined;
         let name: string | undefined = reg?.name;
         for (const s of ss) {
-          const c = deriveConnectionConfidence(s, { now });
+          // P9: presence records come from the cluster-mesh copy of
+          // session.ts (opaque providerEvidence); same runtime record.
+          const c = deriveConnectionConfidence(s as unknown as Parameters<typeof deriveConnectionConfidence>[0], { now });
           if (rank[c] < rank[best]) best = c;
           const a = (s as { lastMcpActivityAt?: string }).lastMcpActivityAt;
           if (a && (!freshestActivity || a > freshestActivity)) freshestActivity = a;
@@ -6630,7 +6633,7 @@ export function cmdConductorLaunch(
   streams: H2ACliStreams,
   opts?: {
     /** Injectable check for tests (bypasses conductorLaunchCheck). */
-    injectedCheck?: import("./runtime/governance/launch-check.js").ConductorLaunchCheckResult;
+    injectedCheck?: import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/governance/launch-check").ConductorLaunchCheckResult;
   }
 ): number {
   const { flags } = parseFlags(["", ...argv]);
@@ -6651,7 +6654,7 @@ export function cmdConductorLaunch(
   }
 
   // 1. Compute the launch recommendation (or use injected value for tests).
-  let check: import("./runtime/governance/launch-check.js").ConductorLaunchCheckResult;
+  let check: import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/governance/launch-check").ConductorLaunchCheckResult;
   if (opts?.injectedCheck !== undefined) {
     check = opts.injectedCheck;
   } else {
@@ -7093,7 +7096,7 @@ function cmdDoctor(
     // of every artifact an external process may have loaded.
     try {
       const liveHostSessions = findLiveSessionsPredatingHostConfig(
-        listPresence(root, { sweep: false }),
+        listPresence(root, { sweep: false }) as unknown as Parameters<typeof findLiveSessionsPredatingHostConfig>[0],
         hostInstallations.hosts
       );
       checks.liveHostSessions = {
@@ -8979,7 +8982,7 @@ export function runCli(
   },
   options: H2ACliOptions = {}
 ): number | Promise<number> {
-  if (argv[0] === "agent" && argv[1] === "switch") return import("./runtime/agent-switch.js").then(async ({ switchAgent }) => {
+  if (argv[0] === "agent" && argv[1] === "switch") return import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/agent-switch").then(async ({ switchAgent }) => {
     const out = await switchAgent(argv.slice(2), resolveRoot({}, process.cwd), options.agentSwitch, options.env);
     streams.stdout.write(JSON.stringify(out) + "\n");
     return "exit" in out ? out.exit ?? 0 : 0;
@@ -9130,11 +9133,11 @@ export function runCli(
       return 0;
     }
     if (sub === "handover") {
-      return import("./runtime/unmanaged-handover.js").then(({ runCentralHandoverCli }) => runCentralHandoverCli(centralFlags, streams))
+      return import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/unmanaged-handover").then(({ runCentralHandoverCli }) => runCentralHandoverCli(centralFlags, streams))
         .catch(error => { streams.stderr.write(`h2a central handover: ${(error as Error).message}\n`); return centralFailureExitCode(error); });
     }
     if (sub === "status") {
-      return import("./runtime/unmanaged-handover.js").then(async ({ centralStatusReport }) => {
+      return import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/unmanaged-handover").then(async ({ centralStatusReport }) => {
         const result = await centralStatusReport(centralFlags["runtime-base"] ? { runtimeBase: centralFlags["runtime-base"] } : {});
         streams.stdout.write(JSON.stringify(result, null, 2) + "\n");
         return centralOperatorExitCode(result);
@@ -9154,7 +9157,7 @@ export function runCli(
   if (command === "doctor" && argv[1] === "no-tmp") {
     const cwd = streams.cwd ?? process.cwd;
     const reportPromise = flags.audit === "true"
-      ? import("./runtime/temp-audit.js").then(({ auditTempUsage }) => auditTempUsage(cwd(), resolveRoot(flags, cwd)))
+      ? import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/temp-audit").then(({ auditTempUsage }) => auditTempUsage(cwd(), resolveRoot(flags, cwd)))
       : inspectTempUsage(cwd());
     return reportPromise.then(report => {
       streams.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
@@ -9169,7 +9172,7 @@ export function runCli(
   if (command === "connect") return cmdConnect(flags, streams);
   if (command === "subcontractor") {
     const root = resolveRoot(flags, streams.cwd ?? (() => process.cwd()));
-    return import("./runtime/subcontractors/cli.js").then(({ runSubcontractorCli }) =>
+    return import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/subcontractors/cli").then(({ runSubcontractorCli }) =>
       runSubcontractorCli(argv.slice(1), root, streams, { env: options.env, machineId: options.subcontractorMachineId,
         trustPolicy: options.subcontractorTrustPolicy, stdinIsTTY: options.ttys?.stdin, stdoutIsTTY: options.ttys?.stdout }));
   }

@@ -32,7 +32,7 @@ import {
   planOrphanIdentityWorkerReap,
   reapOrphanIdentityWorkers,
   readProcTable
-} from "../dist/runtime/handover/identity-worker-reap.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/identity-worker-reap";
 
 const UID = 1000;
 const WORKER = "/usr/lib/node_modules/@sentropic/h2a/dist/runtime/identity/worker.js";

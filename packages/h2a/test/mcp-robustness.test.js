@@ -17,19 +17,19 @@ import {
   readBridgeLock,
   rotateBridgeLock,
   validateBridgeLock
-} from "../dist/registry/bridge-lock.js";
-import { cmdRegistryBridge } from "../dist/registry/cli-registry.js";
-import { registryPackageManifest } from "../dist/registry/manifest.js";
-import { refreshUpgradedPluginLock } from "../dist/registry/host-bootstrap.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/registry/bridge-lock";
+import { cmdRegistryBridge } from "@sentropic/cluster-mesh/workstation/local/h2a/registry/cli-registry";
+import { registryPackageManifest } from "@sentropic/cluster-mesh/workstation/local/h2a/registry/manifest";
+import { refreshUpgradedPluginLock } from "@sentropic/cluster-mesh/workstation/local/h2a/registry/host-bootstrap";
 import { trackRegistryPackageManifest } from "@sentropic/track/registry/manifest";
-import { startCentralMcpServer } from "../dist/runtime/mcp-central.js";
-import { centralMaxOldSpaceMb, launchCentral } from "../dist/runtime/handover/launch.js";
-import { centralDaemonEnvironment } from "../dist/runtime/mcp-central-start.js";
-import { installationForEntry, physicalPrefixForEntry } from "../dist/runtime/handover/selection.js";
-import { centralStateDirectory, readCentralMcpMarker } from "../dist/runtime/mcp-central-discovery.js";
-import { CENTRAL_MEMORY_HIGH_BYTES, CENTRAL_MEMORY_MAX_BYTES, isolateCentralSystemdScope } from "../dist/runtime/handover/central-scope.js";
-import { comparePluginAndCentralVersions } from "../dist/runtime/mcp-version-alignment.js";
-import { currentCliVersion } from "../dist/runtime/upgrade/index.js";
+import { startCentralMcpServer } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central";
+import { centralMaxOldSpaceMb, launchCentral } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/launch";
+import { centralDaemonEnvironment } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central-start";
+import { installationForEntry, physicalPrefixForEntry } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/selection";
+import { centralStateDirectory, readCentralMcpMarker } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central-discovery";
+import { CENTRAL_MEMORY_HIGH_BYTES, CENTRAL_MEMORY_MAX_BYTES, isolateCentralSystemdScope } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/central-scope";
+import { comparePluginAndCentralVersions } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-version-alignment";
+import { currentCliVersion } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/upgrade/index";
 import { checkLockstepVersions } from "../../../scripts/check-lockstep-versions.mjs";
 import { checkPluginContentVersionBump, checkPluginManifestSync } from "../../../scripts/check-plugin-version.mjs";
 
@@ -375,7 +375,7 @@ test("Point 1c: genuinely unknown descriptors and unproven tampered digests fail
 });
 
 test("Point 1d (B1 PoC non-regression): modified descriptor with 0.0.0-evil or uncompiled digest fails closed on both --lock --auto-upgrade and default plugin paths", async (t) => {
-  const { CURRENT_SHIPPED_ENTRY_DIGESTS, PRIOR_SHIPPED_ENTRY_DIGESTS, isPublishedPackageVersion, isStrictlyNewerSemver } = await import("../dist/registry/bridge-lock.js");
+  const { CURRENT_SHIPPED_ENTRY_DIGESTS, PRIOR_SHIPPED_ENTRY_DIGESTS, isPublishedPackageVersion, isStrictlyNewerSemver } = await import("@sentropic/cluster-mesh/workstation/local/h2a/registry/bridge-lock");
   assert.equal(isPublishedPackageVersion("0.0.0-evil"), false);
   assert.equal(isPublishedPackageVersion("0.0.0"), false);
   assert.equal(isPublishedPackageVersion("0.98.11"), true);

@@ -25,7 +25,7 @@ import {
   checkDoubleConsensusPreconditions,
   promoteNote,
   promoteNoteWithDoubleConsensus
-} from "../dist/runtime/memory/promote-client.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/memory/promote-client";
 
 const CTX = { principal_owner: "claude:h2a-memory:abc123" };
 
