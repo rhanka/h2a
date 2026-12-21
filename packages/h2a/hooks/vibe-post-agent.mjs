@@ -20,8 +20,10 @@ process.stdin.on('end', () => {
     if (!entrypoint || !isAbsolute(entrypoint) || !instance || instance === 'auto') return done('Vibe lifecycle: explicit instance and absolute entrypoint required.');
     const start = Date.now();
     const tmux = process.env.TMUX_PANE ? spawnSync('tmux', ['display-message', '-p', '#{session_name}'], { encoding: 'utf8', timeout: 500, maxBuffer: 4096 }) : undefined;
+    const sid = typeof payload.session_id === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(payload.session_id) ? payload.session_id : '';
+    const resumeCmd = sid ? `vibe --resume ${sid}` : 'vibe';
     const args = [entrypoint, 'drumbeat', 'record', '--instance', instance, '--status', flags['--status'] || 'paused',
-      '--command', 'vibe -c', '--resume-command', 'vibe -c', '--tmux-session', tmux?.status === 0 ? tmux.stdout.trim() : '', '--tmux-pane', process.env.TMUX_PANE || ''];
+      '--command', resumeCmd, '--resume-command', resumeCmd, '--tmux-session', tmux?.status === 0 ? tmux.stdout.trim() : '', '--tmux-pane', process.env.TMUX_PANE || ''];
     if (flags['--root']) args.push('--root', flags['--root']);
     const result = spawnSync(process.execPath, args, { encoding: 'utf8', timeout: Math.max(1, 4000 - (Date.now() - start)), maxBuffer: 1_048_576 });
     if (result.status !== 0) process.stderr.write('Vibe lifecycle: drumbeat record failed; inspect the explicit installation.\n');
