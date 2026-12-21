@@ -160,7 +160,7 @@ function assertOperatorGrantor(
   const canonical = safeRealpath(root);
   if (!canonical) throw new Error("claim-journal-unavailable");
   const grantorKeyId = ownerOperatorKeyId(signer.privateKeyPem);
-  const store = createLocalStore({ root: canonical, initialize: false });
+  const store = createLocalStore({ root: canonical, initialize: false, disableConsentHistoryMaintenance: true });
   if (!activeKeyMatches(store, signer.instance, grantorKeyId)) {
     throw new Error(markers.length > 0
       ? `trust-caller-subagent-forbidden: grantor is unregistered (${markers.join(", ")})`
@@ -331,7 +331,7 @@ export function isLegacyClaimSupersededByGrant(input: {
     ev.at > input.claimAt
   );
   if (laterGrants.length === 0) return { superseded: false };
-  const store = createLocalStore({ root: input.root, initialize: false, allowVersionMismatch: true });
+  const store = createLocalStore({ root: input.root, initialize: false, allowVersionMismatch: true, disableConsentHistoryMaintenance: true });
   for (const grant of laterGrants) {
     if (!verifyGrantRow(grant, store)) return { superseded: false, error: "operator-grant-invalid" };
   }
@@ -374,7 +374,7 @@ export function resolveActiveOperatorGrant(input: {
   }
 
   let store: LocalStore | undefined;
-  const getStore = () => (store ??= createLocalStore({ root: input.root, initialize: false, allowVersionMismatch: true }));
+  const getStore = () => (store ??= createLocalStore({ root: input.root, initialize: false, allowVersionMismatch: true, disableConsentHistoryMaintenance: true }));
 
   // Track the latest non-expired grant per grantee (even if revoked) so
   // revoking a renewal (g2.at > g1.at) never resurrects the older grant g1.
