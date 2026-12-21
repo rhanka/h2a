@@ -348,10 +348,9 @@ import {
   type H2AEnrollmentChallenge
 } from "./runtime/enrollment/index.js";
 import { conductorFor } from "./runtime/governance/conductor.js";
-import { grantConductorSeat, revokeConductorSeat } from "./runtime/governance/operator-seat-grant.js";
+import { grantConductorSeat, matchedGrantorMarkers, revokeConductorSeat } from "./runtime/governance/operator-seat-grant.js";
 import { reconcileDeadConductorClaim } from "./runtime/governance/reconcile.js";
 import { privateOperatorFile } from "./runtime/identity/operator-grant.js";
-import { CHILD_MARKERS } from "./runtime/trust/role-proof.js";
 import { resolveLocalWorkspace } from "./runtime/identity/workspace-id.js";
 import { conductorLaunchCheck } from "./runtime/governance/launch-check.js";
 import {
@@ -6327,8 +6326,9 @@ function cmdConductor(
   // child/background markers that gate h2a_conductor_claim gate this verb.
   if (sub === "reconcile") {
     const env = options.env ?? process.env;
-    if (env.H2A_SESSION_CLASS === "background" || CHILD_MARKERS.some((k) => env[k]?.trim())) {
-      streams.stderr.write("h2a conductor reconcile: trust-caller-subagent-forbidden: child or background sessions cannot run the operator reconcile verb\n");
+    const markers = matchedGrantorMarkers(env);
+    if (markers.length > 0) {
+      streams.stderr.write(`h2a conductor reconcile: trust-caller-subagent-forbidden: child or background sessions cannot run the operator reconcile verb (${markers.join(", ")})\n`);
       return 2;
     }
     if (!flags.instance || flags["release-dead"] !== "true") {
@@ -6350,17 +6350,18 @@ function cmdConductor(
     }
   }
 
-  // Subverbs: grant / revoke — operator seat grant delegated to the fleet
-  // operator session (swarm). Signed with the grantor instance's active key;
-  // NO ownerTerminalRefusal (child/background session markers remain refused).
+  // Subverbs: grant / revoke — operator seat grant delegated to CONTROL role
+  // (or pinned grantor keyId). Signed with the grantor instance's active key;
+  // env markers alone do not bypass authorization and are logged for audit.
   if (sub === "grant" || sub === "revoke") {
     const env = options.env ?? process.env;
-    if (env.H2A_SESSION_CLASS === "background" || CHILD_MARKERS.some((k) => env[k]?.trim())) {
-      streams.stderr.write(`h2a conductor ${sub}: trust-caller-subagent-forbidden: child or background sessions cannot run operator ${sub}\n`);
-      return 2;
-    }
+    const markers = matchedGrantorMarkers(env);
     const grantorInstance = flags.grantor || env.H2A_INSTANCE;
     if (!grantorInstance || !flags.reason) {
+      if (markers.length > 0) {
+        streams.stderr.write(`h2a conductor ${sub}: trust-caller-subagent-forbidden: missing grantor or reason in child/background session (${markers.join(", ")})\n`);
+        return 2;
+      }
       streams.stderr.write(`h2a conductor ${sub}: --grantor <operator> and --reason <text> are required\n`);
       return 1;
     }
@@ -6381,7 +6382,8 @@ function cmdConductor(
       return 2;
     }
     if (!privateKeyPem) {
-      streams.stderr.write(`h2a conductor ${sub}: grantor signing key not found: ${keyPath}\n`);
+      const markerNote = markers.length > 0 ? ` (${markers.join(", ")})` : "";
+      streams.stderr.write(`h2a conductor ${sub}: ${markers.length > 0 ? "trust-caller-subagent-forbidden: " : ""}grantor signing key not found: ${keyPath}${markerNote}\n`);
       return 2;
     }
     const workspaceId = flags.workspace?.startsWith("ws:") ? flags.workspace : undefined;
