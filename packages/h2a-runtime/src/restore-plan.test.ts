@@ -1477,10 +1477,10 @@ describe("S2 step 1 — relaunch tokens mirror tabCommand, profile by profile an
   });
 
   it("should report muse, agy and vibe resume argvs as verified and unverified profiles as false", () => {
-    for (const tool of ["claude", "codex", "muse", "agy", "antigravity", "vibe"]) {
+    for (const tool of ["claude", "claude-code", "codex", "muse", "muse-code", "agy", "antigravity", "vibe", "mistral-vibe"]) {
       expect(resumeArgvVerified(tool)).toBe(true);
     }
-    for (const tool of ["gemini", "gemini-cli", "mistral", "mistralcli", "opencode", "shell"]) {
+    for (const tool of ["gemini", "gemini-cli", "mistral", "mistralcli", "opencode", "shell", "unknown-cli", ""]) {
       expect(resumeArgvVerified(tool)).toBe(false);
     }
   });
