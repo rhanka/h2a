@@ -445,6 +445,7 @@ import { operatorBreak as operatorBreakToCore } from "./identity-operator-break.
 // load-time edge of this barrel — isolated installs of this package have
 // no core beside them.
 import { guardConvWriters } from "./conv-guard.js";
+import { swapPaneTool } from "./run-into.js";
 import { nativeAgentPresence, NativeSessionEmptyPtyError } from "./native-agent-presence.js";
 import {
   handleClaudeHook,
@@ -7062,6 +7063,10 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
       "keep Claude's native tools under --gw (default; overrides a pinned --bare on resume/restore)",
     )
     .option(
+      "--into <pane>",
+      "replace the tool in an existing pane (native PTY or tmux session) and update its registry/pin entries in place",
+    )
+    .option(
       "--launch-budget-ms <ms>",
       "serialized start queue and launch wait budget in milliseconds",
     )
@@ -7094,6 +7099,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
           noGw?: boolean;
           bare?: boolean;
           noBare?: boolean;
+          into?: string;
           launchBudgetMs?: string;
           idleTimeoutMs?: string;
           maxDurationMs?: string;
@@ -7269,6 +7275,63 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
               phase: "pre-creation",
             })}\n`,
           );
+        }
+        if (opts.into !== undefined) {
+          if (opts.headless || (opts.count !== undefined && opts.count !== "1") || opts.promptStdin) {
+            process.stderr.write("[h2a] --into requires a single interactive session without --headless or --prompt-stdin\n");
+            process.exitCode = 2;
+            return;
+          }
+          const runModel = opts.model !== undefined ? (resolveGatewayModelAlias(opts.model) ?? opts.model) : undefined;
+          const swapped = await swapPaneTool({
+            pane: opts.into,
+            profile,
+            command: localCliCommand(profile),
+            ...(path ? { cwd: resolve(path) } : {}),
+            ...(opts.resume !== undefined ? { convId: opts.resume } : {}),
+            buildArgs: async (targetCwd, targetName) => {
+              const launchGatewayMode = resolveResumedGatewayMode(profile, gatewayMode, undefined, undefined);
+              await injectLlmMeshGatewayEnv(launchGatewayMode, true, targetName, profile);
+              const preflight = resolveHumanTrustPreflight(profile, targetCwd);
+              const useBare = resolveClaudeBare(profile, bareChoiceFromOptions(opts));
+              const base = structuredLaunch && isAgentLaunchProfile(profile)
+                ? buildAgentLaunchArgs({
+                    profile,
+                    ...(opts.agent !== undefined ? { agent: opts.agent } : {}),
+                    ...(runModel !== undefined ? { model: runModel } : {}),
+                    ...(opts.effort !== undefined ? { effort: opts.effort as AgentLaunchEffort } : {}),
+                    ...(opts.resume !== undefined ? { resumeId: opts.resume } : {}),
+                    ...(useBare ? { bare: true } : {}),
+                    ...(isD2ProxiedClaude(profile, launchGatewayMode) ? { gatewayProxied: true, cwd: targetCwd } : {}),
+                  })
+                : opts.resume
+                  ? localResumeArgs(profile, opts.resume, { bare: useBare, manual: isD2ProxiedClaude(profile, launchGatewayMode), cwd: targetCwd })
+                  : localStartArgs(profile, { bare: useBare, manual: isD2ProxiedClaude(profile, launchGatewayMode), cwd: targetCwd });
+              return [...base, ...trustPreflightArgs(preflight)];
+            },
+          });
+          if (!swapped.ok) {
+            process.stderr.write(`[h2a] cannot swap into ${opts.into}: ${swapped.reason}\n`);
+            process.exitCode = 1;
+            return;
+          }
+          if (swapped.pinResult && !swapped.pinResult.ok) {
+            process.stderr.write(`[h2a] warning: registry updated, but config pin update failed: ${swapped.pinResult.reason}\n`);
+          }
+          if (opts.json) {
+            process.stdout.write(`${JSON.stringify({
+              ok: true, state: "swapped", pane: swapped.name, host: swapped.host,
+              profile, tool: swapped.entry.tool, id: swapped.entry.id,
+              ...(swapped.entry.convId ? { convId: swapped.entry.convId } : {}),
+              ...(swapped.entry.pid !== undefined ? { pid: swapped.entry.pid } : {}),
+            })}\n`);
+            return;
+          }
+          process.stderr.write(`[h2a] swapped ${swapped.name} (${swapped.entry.id}) to ${swapped.entry.tool}${swapped.entry.convId ? ` (--resume ${swapped.entry.convId})` : ""}\n`);
+          if (opts.attach !== false) {
+            process.exitCode = swapped.host === "native" ? attachNativeSession(swapped.name) : attachLocalSession(swapped.name);
+          }
+          return;
         }
         const sessionHost: SessionHostKind = resolveSessionHostKind(opts);
         if (sessionHost === "local-tmux") {
