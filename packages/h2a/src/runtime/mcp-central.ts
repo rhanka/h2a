@@ -3,6 +3,7 @@ import { MutationLockUnavailableError, mutationLockAsync, readLockQueueSnapshot,
 import { createCentralProgress, type CentralProgressSnapshot } from "./central-progress.js";
 import { CentralCallDrain, HANDOVER_CALL_CANCELLED, type WaitFor } from "./central-call-drain.js";
 import { LockTimeoutError, lockTimeoutMessage } from "./local-files/locks.js";
+import { captureLegacyClaimCutoff } from "./governance/operator-seat-grant.js";
 import { startPresenceJanitor } from "./local-files/presence.js";
 /**
  * Machine-local central MCP server. Election is independent of endpoint and
@@ -33,6 +34,7 @@ import { AttachmentTransports } from "./handover/attachment-transports.js";
 import { describeCatalogue } from "./handover/catalogue.js";
 import { H2A_CLI_MCP_TOOL_DESCRIPTORS } from "./mcp/tools.js";
 import { createIdentityWorkerGate } from "./mcp/identity-state.js";
+import { appendFocusStaleWarningContent, type FocusVersionStatusProvider } from "./mcp/focus-renderer-identity.js";
 import { reapOrphanIdentityWorkers } from "./handover/identity-worker-reap.js";
 import { validate } from "./handover/formats.js";
 import { recordGenerationEnd } from "./handover/generation-end.js";
@@ -101,6 +103,7 @@ import { createLocalStore } from "./local-files/index.js";
 import { openCentralAttachment, type CentralAttachmentHandle } from "./mcp-central-attachment.js";
 import type { ComposeDaemonOptions } from "../registry/sentropic-daemon.js";
 import { parseCentralAttachment } from "./mcp-central-context.js";
+import { normalizeBridgeVersion } from "./mcp-version-alignment.js";
 import type { H2aRunExecutor } from "./mcp/agent-launch.js";
 import { createFocusBuildManager, type FocusBuildManagerOptions } from "./mcp/focus-jobs.js";
 import { centralPausePath } from "./mcp-central-operator.js";
@@ -157,6 +160,15 @@ function lockRefusalMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+export function formatCentralToolResult(name: string, result: unknown): CallToolResult {
+  if (isMcpTransportResult(result)) return result as CallToolResult;
+  return appendFocusStaleWarningContent(result, {
+    content: [{ type: "text", text: JSON.stringify(result) }],
+    isError: Boolean(result && typeof result === "object" && "error" in result &&
+      !(name === "h2a_run" && "state" in result && result.state === "unknown"))
+  });
+}
+
 async function centralToolResult(
   server: McpServer,
   name: string,
@@ -165,13 +177,7 @@ async function centralToolResult(
   lockFreeRead: boolean
 ): Promise<CallToolResult> {
   const result = await server.callTool(name, args, context);
-  const shaped: CallToolResult = isMcpTransportResult(result)
-    ? (result as CallToolResult)
-    : {
-        content: [{ type: "text", text: JSON.stringify(result) }],
-        isError: Boolean(result && typeof result === "object" && "error" in result &&
-          !(name === "h2a_run" && "state" in result && result.state === "unknown"))
-      };
+  const shaped: CallToolResult = formatCentralToolResult(name, result);
   // Break up large tool-result serialization from boundCallToolResultAsync frame encoding.
   if (shaped.content.some((item) => item.type === "text" && typeof item.text === "string" && item.text.length > 65_536)) {
     await new Promise<void>((resolveYield) => {
@@ -412,6 +418,15 @@ function createCentralApp(
       try { return await execute(request); } finally { launches--; drainRevision++; }
     };
   };
+  const focusVersionStatus: FocusVersionStatusProvider | undefined = options.handover?.status
+    ? () => {
+        const snapshot = options.handover!.status!();
+        return {
+          servedVersion: typeof snapshot.servedVersion === "string" ? snapshot.servedVersion : null,
+          installedVersion: typeof snapshot.installedVersion === "string" ? snapshot.installedVersion : null
+        };
+      }
+    : undefined;
   const focusBuildManager = createFocusBuildManager({
     stateRoot: root,
     ...(options.env ? { env: options.env } : {}),
@@ -647,7 +662,16 @@ function createCentralApp(
     ledgerMigrationComplete: options.precheck ? true : Boolean(participants()?.ledger.ledgerMigrationComplete),
     ...(authId === "control" ? { blockers: blockers() } : {}),
     ...(residue.length > 0 ? { wakeResidue: residue } : {}),
-    transports: [...transports.attachments.values()].map(a => ({ attachmentId: a.id, transportEpoch: a.transportEpoch, state: a.state })),
+    transports: [...transports.attachments.values()].map(a => {
+      const bridgeVersion = a.bridgeVersion ?? normalizeBridgeVersion(a.advertisement?.shimVersion) ?? "unknown";
+      const instanceId = typeof a.expectedInstance === "string" && a.expectedInstance !== "identity_disabled" ? a.expectedInstance : null;
+      const sessionId = a.context?.env?.CLAUDE_CODE_SESSION_ID?.trim() || a.activation?.transport?.sessionId || null;
+      return {
+        attachmentId: a.id, transportEpoch: a.transportEpoch, state: a.state, bridgeVersion,
+        ...(instanceId ? { instanceId } : {}),
+        ...(sessionId ? { sessionId } : {})
+      };
+    }),
     eventLoopLagMs: { p99: lag.percentile(99) / 1e6, max: lag.max / 1e6 },
     ...(options.handover ? options.handover.status() : {})
     });
@@ -981,6 +1005,7 @@ function createCentralApp(
         }
       }, makeRunExecutor, participant, registry, {
         env: options.env, focusBuildManager, browserDriver: options.browserDriver,
+        ...(focusVersionStatus ? { focusVersionStatus } : {}),
         browserLeaseLive: () => created?.browserTouched !== undefined &&
           clock.now() - created.browserTouched <= options.sessionLeaseMs && !created.disconnected && !closing,
         identityWorkerGate
@@ -1001,6 +1026,8 @@ function createCentralApp(
       attachment = created = { participant, transport, handle, touched: clock.now() };
       everAttached = true;
       attachment.logical = transports.attach(logicalId, captured ?? { id: logicalId, workspace }, () => attachment!);
+      const reportedBridgeVersion = normalizeBridgeVersion(context.req.header("x-h2a-bridge-version"));
+      if (reportedBridgeVersion) attachment.logical.bridgeVersion = reportedBridgeVersion;
       try { await protocol.connect(transport); }
       catch (error) { await closeParticipantResilient(participant, () => handle.close()).catch(() => {}); await transport.close().catch(() => {}); throw error; }
     }
@@ -1615,6 +1642,7 @@ export async function startCentralMcpServer(
         deferConsentHistoryVerification: true,
         centralEventLoopMaxSyncWaitMs: 25
       });
+      if (!options.precheck) captureLegacyClaimCutoff(root);
       const catalogServer = createMcpServer({ root, store: sharedStore });
       if (registry) {
         const { configureMcpServerRegistry } = await import("../registry/sentropic-daemon.js");

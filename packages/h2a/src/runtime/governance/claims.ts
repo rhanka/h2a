@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
-import { lstatSync, readFileSync } from "node:fs";
+import { closeSync, constants as fsConstants, fstatSync, lstatSync, openSync, readFileSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 
+import type { H2ASignature } from "../../types.js";
 import { canonicalAddress, localStorePaths } from "../local-files/index.js";
 import { safeRealpath } from "../onboarding-core.js";
 
@@ -9,18 +10,65 @@ import { safeRealpath } from "../onboarding-core.js";
 // Types
 // ---------------------------------------------------------------------------
 
+export const OPERATOR_GRANT_ASSURANCE = "operator-grant" as const;
+export const LEGACY_CLAIM_ASSURANCE = "legacy-claim" as const;
+export type ConductorGrantAssurance = typeof OPERATOR_GRANT_ASSURANCE;
+export type ConductorSeatAssurance = ConductorGrantAssurance | typeof LEGACY_CLAIM_ASSURANCE;
+export const LEGACY_CLAIM_CUTOFF_FILE = "conductor-legacy-cutoff.json";
+export const LEGACY_CUTOFF_WORKSPACE_ID = "legacy-cutoff";
+export const DEFAULT_GRANT_TTL_MS = 4 * 60 * 60 * 1000;
+export const MAX_GRANT_TTL_MS = 24 * 60 * 60 * 1000;
+export const MAX_GRANT_REASON_LENGTH = 500;
+
+export interface LegacyClaimCutoff {
+  readonly version: 1;
+  readonly lineCount: number;
+  readonly byteLength: number;
+  readonly revision: string;
+  readonly capturedAt: string;
+  readonly digest: string;
+}
+
+export interface ConductorGrantorRef {
+  readonly instance: string;
+  readonly keyId: string;
+}
+
+export interface ConductorGranteeRef {
+  readonly instance: string;
+  readonly agentUuid?: string;
+  readonly keyId: string;
+  readonly sessionId: string;
+  readonly attachmentId?: string;
+}
+
 type Proof = import("@sentropic/h2a-runtime/provider-evidence").ProviderEvidence & { attemptId: string };
 export type ProviderProof = (session: import("../../session.js").H2ASession) => Proof | undefined;
 export interface ConductorClaimEvent {
+  readonly version?: number;
+  readonly revision?: string;
   readonly providerEvidence?: Proof;
   readonly decisionId?: string; readonly sessionId?: string;
   readonly receiver?: string; readonly switchId?: string;
-  readonly type: "claim" | "release";
+  readonly type: "claim" | "release" | "grant" | "revoke" | "cutoff";
   readonly workspaceId: string;
-  readonly instance: string;
+  readonly instance?: string;
   /** ISO 8601 timestamp of the event. */
   readonly at: string;
   readonly gitCommonDir?: string;
+  /** Operator grant/revoke fields (present only on type "grant" | "revoke"). */
+  readonly expiresAt?: string;
+  readonly reason?: string;
+  readonly grantId?: string;
+  readonly grantor?: ConductorGrantorRef;
+  readonly grantee?: ConductorGranteeRef;
+  readonly assurance?: ConductorGrantAssurance;
+  readonly signature?: H2ASignature;
+  /** Legacy cutoff marker fields (present only on type "cutoff"). */
+  readonly lineCount?: number;
+  readonly byteLength?: number;
+  readonly cutoffRevision?: string;
+  readonly digest?: string;
 }
 export type ClaimFilterOptions = { readonly gitCommonDir?: string; readonly legacyClaimants?: ReadonlySet<string> };
 export const normalizeGitCommonDir = (dir: unknown): string | undefined => typeof dir === "string" && isAbsolute(dir) ? (safeRealpath(dir) ?? resolve(dir)) : undefined;
@@ -47,6 +95,142 @@ function claimsFile(root: string): string {
   return join(governanceDir(root), "conductor-claims.jsonl");
 }
 
+export function legacyCutoffFile(root: string): string {
+  return join(governanceDir(root), LEGACY_CLAIM_CUTOFF_FILE);
+}
+
+const HEX64_RE = /^[a-f0-9]{64}$/;
+const textField = (v: unknown): v is string => typeof v === "string" && !!v.trim() && v.trim() === v;
+
+/**
+ * Open and read a regular single-link file with O_NOFOLLOW + fstatSync to avoid
+ * lstat/readFile TOCTOU races. Returns undefined on ENOENT, throws
+ * `claim-journal-reconciliation-required` for symlinks, hardlinks, or non-files.
+ */
+export function readRegularFileNoFollow(file: string): Buffer | undefined {
+  const invalid = (): never => { throw new Error("claim-journal-reconciliation-required"); };
+  let fd: number;
+  try {
+    fd = openSync(file, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    invalid();
+  }
+  try {
+    const st = fstatSync(fd!);
+    if (!st.isFile() || st.nlink !== 1) invalid();
+    return readFileSync(fd!);
+  } finally {
+    closeSync(fd!);
+  }
+}
+
+/**
+ * Strictly validate a `claim` or `release` journal row (shared by claimJournal
+ * and captureLegacyClaimCutoff). Returns any newly consumed `decisionId`.
+ */
+export function validateClaimReleaseRow(
+  row: Record<string, unknown>,
+  expectedRevision: string,
+  ids: ReadonlySet<string>,
+  opts: { readonly allowUnversionedAfterV1?: boolean; readonly disallowUnversioned?: boolean } = {}
+): string | undefined {
+  const invalid = (): never => { throw new Error("claim-journal-reconciliation-required"); };
+  const { type, workspaceId, instance, at, gitCommonDir, sessionId, decisionId, switchId, receiver } = row;
+  if ((type !== "claim" && type !== "release") || !textField(workspaceId) || !textField(instance) ||
+      !textField(at) || new Date(at).toISOString() !== at || (gitCommonDir !== undefined && !normalizeGitCommonDir(gitCommonDir))) {
+    invalid();
+  }
+  const keys = ["type", "workspaceId", "instance", "at", "gitCommonDir"];
+  let newId: string | undefined;
+  if (row.version !== undefined) {
+    if (row.version !== 1 || row.revision !== expectedRevision || !textField(decisionId) || ids.has(decisionId) ||
+        !textField(sessionId) || !gitCommonDir ||
+        (type === "release" ? !textField(receiver) || !textField(switchId) : receiver !== undefined || (switchId !== undefined && !textField(switchId)))) {
+      invalid();
+    }
+    keys.push("version", "revision", "decisionId", "sessionId", "receiver", "switchId");
+    const proof = row.providerEvidence as Record<string, any> | undefined;
+    if (proof !== undefined) {
+      const p = proof?.agentProcessIdentity;
+      if (![proof?.attachmentId, proof?.attemptId, proof?.launchId, p?.machineId, p?.bootId, p?.pidNamespace, p?.nsNet].every(textField) ||
+          !Number.isSafeInteger(p.pid) || p.pid <= 0 || !Number.isSafeInteger(p.startTime) || p.startTime <= 0 ||
+          proof.sessionClass !== "human" || proof.origin?.length !== 0 || !(instance as string).startsWith(proof.host + ":")) {
+        invalid();
+      }
+      keys.push("providerEvidence");
+    }
+    newId = decisionId as string;
+  } else if (opts.disallowUnversioned || (!opts.allowUnversionedAfterV1 && ids.size > 0)) {
+    invalid();
+  }
+  if (Object.keys(row).some(k => !keys.includes(k))) invalid();
+  return newId;
+}
+
+export function computeLegacyCutoffDigest(fields: Omit<LegacyClaimCutoff, "digest">): string {
+  return createHash("sha256")
+    .update(JSON.stringify({
+      version: fields.version,
+      lineCount: fields.lineCount,
+      byteLength: fields.byteLength,
+      revision: fields.revision,
+      capturedAt: fields.capturedAt
+    }))
+    .digest("hex");
+}
+
+/**
+ * Read and verify the write-once tamper-evident legacy cutoff record, if present.
+ * Throws `claim-journal-reconciliation-required` if symlinked, hardlinked, malformed,
+ * or if the integrity digest does not match.
+ */
+export function readLegacyClaimCutoff(root: string): LegacyClaimCutoff | undefined {
+  const invalid = (): never => { throw new Error("claim-journal-reconciliation-required"); };
+  if (lstatSync(governanceDir(root), { throwIfNoEntry: false })?.isSymbolicLink()) invalid();
+  const bytes = readRegularFileNoFollow(legacyCutoffFile(root));
+  if (!bytes) return undefined;
+  const raw = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+  if (!raw.endsWith("\n")) invalid();
+  const line = raw.slice(0, -1);
+  const row = JSON.parse(line);
+  const allowed = ["version", "lineCount", "byteLength", "revision", "capturedAt", "digest"];
+  if (typeof row !== "object" || row === null || Array.isArray(row) ||
+      JSON.stringify(row) !== line ||
+      Object.keys(row).length !== allowed.length ||
+      !allowed.every(k => Object.hasOwn(row, k)) ||
+      row.version !== 1 ||
+      !Number.isSafeInteger(row.lineCount) || row.lineCount < 0 ||
+      !Number.isSafeInteger(row.byteLength) || row.byteLength < 0 ||
+      typeof row.revision !== "string" || !HEX64_RE.test(row.revision) ||
+      typeof row.capturedAt !== "string" || new Date(row.capturedAt).toISOString() !== row.capturedAt ||
+      typeof row.digest !== "string" || !HEX64_RE.test(row.digest)) invalid();
+  const expected = computeLegacyCutoffDigest({
+    version: 1,
+    lineCount: row.lineCount,
+    byteLength: row.byteLength,
+    revision: row.revision,
+    capturedAt: row.capturedAt
+  });
+  if (row.digest !== expected) invalid();
+  return row as LegacyClaimCutoff;
+}
+
+/** True iff the event at `index` is a pre-cutoff claim without providerEvidence. */
+export function isQualifiedLegacyClaim(
+  event: ConductorClaimEvent,
+  index: number,
+  cutoff: LegacyClaimCutoff | undefined
+): boolean {
+  return Boolean(
+    cutoff &&
+    index >= 0 &&
+    index < cutoff.lineCount &&
+    event.type === "claim" &&
+    event.providerEvidence === undefined
+  );
+}
+
 // ---------------------------------------------------------------------------
 // Store operations
 // ---------------------------------------------------------------------------
@@ -67,36 +251,87 @@ export function claimJournal(root: string) {
   const hash = createHash("sha256"), events: ConductorClaimEvent[] = [];
   const invalid = (): never => { throw new Error("claim-journal-reconciliation-required"); };
   if (lstatSync(governanceDir(root), { throwIfNoEntry: false })?.isSymbolicLink()) invalid();
-  const info = lstatSync(file, { throwIfNoEntry: false });
-  if (info && (!info.isFile() || info.nlink !== 1)) invalid();
-  const lines = info ? new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(readFileSync(file)).split("\n") : [""];
+  const rawBytes = readRegularFileNoFollow(file) ?? Buffer.alloc(0);
+  const cutoff = readLegacyClaimCutoff(root);
+  const lines = rawBytes.byteLength > 0 ? new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(rawBytes).split("\n") : [""];
   if (lines.pop() !== "") invalid();
+  if (cutoff) {
+    if (cutoff.byteLength > rawBytes.byteLength || cutoff.lineCount > lines.length) invalid();
+    const prefixLen = Buffer.byteLength(lines.slice(0, cutoff.lineCount).map(l => l + "\n").join(""), "utf8");
+    if (prefixLen !== cutoff.byteLength) invalid();
+    if (createHash("sha256").update(rawBytes.subarray(0, cutoff.byteLength)).digest("hex") !== cutoff.revision) invalid();
+    // Anchor check: the cutoff marker row MUST exist right at cutoff.lineCount.
+    if (lines.length <= cutoff.lineCount) invalid();
+  }
   const ids = new Set<string>();
-  const text = (v: unknown) => typeof v === "string" && !!v.trim() && v.trim() === v;
-  for (const line of lines) {
-    const row = JSON.parse(line), { type, workspaceId, instance, at, gitCommonDir, sessionId, decisionId, switchId, receiver } = row;
-    if (JSON.stringify(row) !== line || !["claim", "release"].includes(type) || !text(workspaceId) || !text(instance) ||
+  const text = textField;
+  const hex64 = (v: unknown): v is string => typeof v === "string" && /^[a-f0-9]{64}$/.test(v);
+  const validObjKeys = (v: unknown, allowed: readonly string[], required: readonly string[]): v is Record<string, unknown> =>
+    typeof v === "object" && v !== null && !Array.isArray(v) &&
+    required.every(k => Object.hasOwn(v, k)) &&
+    Object.keys(v).every(k => allowed.includes(k));
+  const validGrantor = (g: unknown): g is ConductorGrantorRef =>
+    validObjKeys(g, ["instance", "keyId"], ["instance", "keyId"]) && text(g.instance) && hex64(g.keyId);
+  const validGrantee = (g: unknown): g is ConductorGranteeRef =>
+    validObjKeys(g, ["instance", "agentUuid", "keyId", "sessionId", "attachmentId"], ["instance", "keyId", "sessionId"]) &&
+    text(g.instance) && hex64(g.keyId) && text(g.sessionId) &&
+    (g.agentUuid === undefined || text(g.agentUuid)) &&
+    (g.attachmentId === undefined || text(g.attachmentId));
+  const validSig = (s: unknown, by: string): boolean =>
+    validObjKeys(s, ["by", "alg", "value"], ["by", "alg", "value"]) &&
+    s.by === by && s.alg === "ed25519" && text(s.value);
+  for (let idx = 0; idx < lines.length; idx++) {
+    const line = lines[idx]!;
+    const row = JSON.parse(line), { type, workspaceId, at, gitCommonDir, decisionId } = row;
+    if (JSON.stringify(row) !== line || !["claim", "release", "grant", "revoke", "cutoff"].includes(type) || !text(workspaceId) ||
         !text(at) || new Date(at).toISOString() !== at || (gitCommonDir !== undefined && !normalizeGitCommonDir(gitCommonDir))) invalid();
-    const keys = ["type", "workspaceId", "instance", "at", "gitCommonDir"];
-    if (row.version !== undefined) {
-      if (row.version !== 1 || row.revision !== hash.copy().digest("hex") || !text(decisionId) || ids.has(decisionId) || !text(sessionId) ||
-          !gitCommonDir || (type === "release" ? !text(receiver) || !text(switchId) : receiver !== undefined || (switchId !== undefined && !text(switchId)))) invalid();
-      keys.push("version", "revision", "decisionId", "sessionId", "receiver", "switchId");
-      const proof = row.providerEvidence;
-      if (proof !== undefined) {
-        const p = proof?.agentProcessIdentity;
-        if (![proof?.attachmentId, proof?.attemptId, proof?.launchId, p?.machineId, p?.bootId, p?.pidNamespace, p?.nsNet].every(text) ||
-            !Number.isSafeInteger(p.pid) || p.pid <= 0 || !Number.isSafeInteger(p.startTime) || p.startTime <= 0 ||
-            proof.sessionClass !== "human" || proof.origin?.length !== 0 || !instance.startsWith(proof.host + ":")) invalid();
-        keys.push("providerEvidence");
-      }
+    if (cutoff && idx === cutoff.lineCount && type !== "cutoff") invalid();
+    if (type === "cutoff") {
+      if (!cutoff || idx !== cutoff.lineCount ||
+          row.version !== 1 || row.revision !== hash.copy().digest("hex") || row.revision !== cutoff.revision ||
+          !text(decisionId) || ids.has(decisionId) ||
+          row.workspaceId !== LEGACY_CUTOFF_WORKSPACE_ID ||
+          row.at !== cutoff.capturedAt ||
+          row.lineCount !== cutoff.lineCount ||
+          row.byteLength !== cutoff.byteLength ||
+          row.cutoffRevision !== cutoff.revision ||
+          row.digest !== cutoff.digest) invalid();
+      const allowed = ["version", "revision", "decisionId", "type", "workspaceId", "at", "lineCount", "byteLength", "cutoffRevision", "digest"];
+      if (Object.keys(row).length !== allowed.length || Object.keys(row).some(k => !allowed.includes(k))) invalid();
       ids.add(decisionId);
-    } else if (ids.size) invalid();
-    if (Object.keys(row).some(k => !keys.includes(k))) invalid();
+      hash.update(line + "\n");
+      events.push(row);
+      continue;
+    }
+    if (type === "grant" || type === "revoke") {
+      if (row.version !== 1 || row.revision !== hash.copy().digest("hex") || !text(decisionId) || ids.has(decisionId) ||
+          !gitCommonDir || !text(row.reason) || row.reason.length > MAX_GRANT_REASON_LENGTH || !validGrantor(row.grantor) ||
+          !validSig(row.signature, row.grantor.instance)) invalid();
+      const allowed = type === "grant"
+        ? ["version", "revision", "decisionId", "type", "workspaceId", "gitCommonDir", "at", "expiresAt", "reason", "grantor", "grantee", "assurance", "signature"]
+        : ["version", "revision", "decisionId", "type", "workspaceId", "gitCommonDir", "grantId", "at", "reason", "grantor", "signature"];
+      if (type === "grant") {
+        if (!text(row.expiresAt) || new Date(row.expiresAt).toISOString() !== row.expiresAt ||
+            Date.parse(row.expiresAt) <= Date.parse(at) || Date.parse(row.expiresAt) - Date.parse(at) > MAX_GRANT_TTL_MS ||
+            row.assurance !== OPERATOR_GRANT_ASSURANCE || !validGrantee(row.grantee) ||
+            canonicalAddress(row.grantor.instance) === canonicalAddress(row.grantee.instance) ||
+            row.grantor.keyId === row.grantee.keyId) invalid();
+      } else if (!text(row.grantId)) invalid();
+      if (Object.keys(row).some(k => !allowed.includes(k))) invalid();
+      ids.add(decisionId);
+      hash.update(line + "\n");
+      events.push(row);
+      continue;
+    }
+    const newId = validateClaimReleaseRow(row, hash.copy().digest("hex"), ids, {
+      allowUnversionedAfterV1: Boolean(cutoff && idx < cutoff.lineCount),
+      disallowUnversioned: Boolean(cutoff && idx >= cutoff.lineCount)
+    });
+    if (newId) ids.add(newId);
     hash.update(line + "\n");
     events.push(row);
   }
-  return { file, events, revision: hash.digest("hex") };
+  return { file, events, revision: hash.digest("hex"), cutoff };
 }
 
 /**
@@ -126,8 +361,9 @@ export function foldActiveClaims(events: readonly ConductorClaimEvent[], workspa
 
   const latest = new Map<string, ConductorClaimEvent>();
   for (const ev of events) {
+    if (ev.type !== "claim" && ev.type !== "release") continue;
     if (!workspaceIds.has(canonicalAddress(ev.workspaceId))) continue;
-    const instance = canonicalAddress(ev.instance);
+    const instance = canonicalAddress(ev.instance!);
     if (normCommon !== undefined) {
       const evDir = normalizeGitCommonDir(ev.gitCommonDir);
       if (!evDir) throw new Error("claim-clone-unknown");
@@ -144,7 +380,7 @@ export function foldActiveClaims(events: readonly ConductorClaimEvent[], workspa
   const active: Array<{ instance: string; at: string }> = [];
   for (const { instance, type, at } of latest.values()) {
     if (type === "claim") {
-      active.push({ instance, at });
+      active.push({ instance: instance!, at });
     }
   }
 
@@ -206,7 +442,7 @@ export function reassertHeldConductorClaim(input: {
   // workspace until it releases, so the conflict is read from every claim that
   // ever landed, not from the survivor.
   const latestDir = normalizeGitCommonDir(latest.gitCommonDir);
-  const claimants = new Set(events.filter((e) => e.type === "claim" && canonicalAddress(e.workspaceId) === canonicalAddress(input.workspaceId) && (latestDir === undefined || (normalizeGitCommonDir(e.gitCommonDir) ?? latestDir) === latestDir)).map((e) => canonicalAddress(e.instance)));
+  const claimants = new Set(events.filter((e) => e.type === "claim" && e.instance !== undefined && canonicalAddress(e.workspaceId) === canonicalAddress(input.workspaceId) && (latestDir === undefined || (normalizeGitCommonDir(e.gitCommonDir) ?? latestDir) === latestDir)).map((e) => canonicalAddress(e.instance!)));
   const other = [...claimants].find((claimant) => claimant !== instance && input.isLive(claimant));
   if (other !== undefined) {
     return { reasserted: false, conflict: { code: CLAIM_CONFLICT_CODE, instance: other } };
@@ -224,8 +460,9 @@ function latestClaimEvent(
   const target = canonicalAddress(instance);
   let latest: ConductorClaimEvent | undefined;
   for (const event of events) {
+    if (event.type !== "claim" && event.type !== "release") continue;
     if (canonicalAddress(event.workspaceId) !== targetWorkspace) continue;
-    if (canonicalAddress(event.instance) !== target) continue;
+    if (canonicalAddress(event.instance!) !== target) continue;
     if (latest === undefined || event.at >= latest.at) latest = event;
   }
   return latest;

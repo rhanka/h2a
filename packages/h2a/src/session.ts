@@ -97,6 +97,8 @@ export interface H2ASessionInterests {
 export interface H2ASession {
   readonly providerEvidence?: import("@sentropic/h2a-runtime/provider-evidence").ProviderEvidence & { attemptId?: string };
   readonly providerTransport?: "central" | "stdio";
+  /** Central server-owned attachment id (from participant.token.attachmentId), when attached over central. */
+  readonly attachmentId?: string;
   readonly sessionId: string;
   readonly instance: string;
   /** Optional host CLI hint (e.g. "claude", "codex", "gemini"). */

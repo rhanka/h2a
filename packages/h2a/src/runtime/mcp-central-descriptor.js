@@ -941,6 +941,84 @@ export const embeddedTools = [
     }
   },
   {
+    "name": "h2a_conductor_grant",
+    "description": "Grant the conductor piloting seat of a workspace to an existing live central-attached session (delegated to the fleet operator session; signed with the caller's active registered Ed25519 key, grantor != grantee). Piloting only: h2a_trust and agent-switch over central stay refused. Mandatory TTL (default 4h, max 24h), renewable by a new grant, revocable with h2a_conductor_revoke.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "instance": {
+          "type": "string",
+          "description": "The grantee instance id (perennial, host:label:uuid12). Must differ from the caller."
+        },
+        "workspaceId": {
+          "type": "string",
+          "description": "Workspace id in ws:<sha256> form. Mutually exclusive with workspacePath."
+        },
+        "workspacePath": {
+          "type": "string",
+          "description": "Main repository root path; resolved to a workspaceId and gitCommonDir."
+        },
+        "reason": {
+          "type": "string",
+          "description": "Non-empty justification for the operator grant (max 500 chars)."
+        },
+        "ttlMs": {
+          "type": "number",
+          "description": "Optional TTL in milliseconds (default 14400000 = 4h, max 86400000 = 24h). Mutually exclusive with expiresAt."
+        },
+        "expiresAt": {
+          "type": "string",
+          "description": "Optional ISO-8601 UTC expiry timestamp (max 24h from now). Mutually exclusive with ttlMs."
+        },
+        "sessionId": {
+          "type": "string",
+          "description": "Optional exact grantee live sessionId to verify/bind."
+        },
+        "keyId": {
+          "type": "string",
+          "description": "Optional exact active grantee keyId (64-hex SPKI digest) to verify/bind."
+        },
+        "attachmentId": {
+          "type": "string",
+          "description": "Optional exact central attachmentId to verify/bind against the grantee presence."
+        }
+      },
+      "required": [
+        "instance",
+        "reason"
+      ]
+    }
+  },
+  {
+    "name": "h2a_conductor_revoke",
+    "description": "Revoke a previously issued operator conductor seat grant by grantId (signed with the caller's active registered Ed25519 key; grantee cannot self-revoke). Effective immediately on the next conductorFor read.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "grantId": {
+          "type": "string",
+          "description": "The grant decisionId returned by h2a_conductor_grant."
+        },
+        "workspaceId": {
+          "type": "string",
+          "description": "Optional workspace id in ws:<sha256> form to cross-check the grant."
+        },
+        "workspacePath": {
+          "type": "string",
+          "description": "Optional main repository root path to cross-check the grant."
+        },
+        "reason": {
+          "type": "string",
+          "description": "Non-empty justification for revoking the grant (max 500 chars)."
+        }
+      },
+      "required": [
+        "grantId",
+        "reason"
+      ]
+    }
+  },
+  {
     "name": "h2a_conductor_launch_check",
     "description": "DRY-RUN (D3): poll track workspace-activity and return a recommendation to launch a conductor if work is durably stalled and no conductor is live. h2a does NOT spawn anything — this is advisory only. The launch is parked pending a spawn policy and remote-trigger support. Returns: { workspaceId, trackAvailable, conductor, conductorLive, pending, stalled, recommendation, reason, suggestedHosts? }.",
     "inputSchema": {
@@ -1596,7 +1674,7 @@ export const embeddedTools = [
   },
   {
     "name": "h2a_focus_build",
-    "description": "Validate a Focus DecisionDossierDocument (or ReportDocument) JSON file and build a single portable offline HTML dossier in a bounded off-loop worker process, running the same focus-kit validator, diagram renderer and atomic file writer as `h2a focus build` without shelling out to the CLI or blocking the central event loop. Both input and output must be absolute paths within the MCP server startup workspace (/tmp and OS temp directories are refused, symlinks escaping the workspace are refused, output must end with .html and never overwrites non-.html files or symlinks, and output must differ from input). Returns { ok: true, output, bytes, warnings } on completion, { ok: true, pending: true, jobId, state, output } if the bounded wait is exceeded so the caller can fetch completion with h2a_focus_build_result, or { ok: false, error, refusals } carrying all builder refusal messages verbatim.",
+    "description": "Validate a Focus DecisionDossierDocument (or ReportDocument) JSON file and build a single portable offline HTML dossier in a bounded off-loop worker process, running the same focus-kit validator, diagram renderer and atomic file writer as `h2a focus build` without shelling out to the CLI or blocking the central event loop. Both input and output must be absolute paths within the MCP server startup workspace (/tmp and OS temp directories are refused, symlinks escaping the workspace are refused, output must end with .html and never overwrites non-.html files or symlinks, and output must differ from input). Every result includes rendererIdentity (h2aVersion, rendererVersion, validatorVersion, renderer, rendererDigest, dsElementsVersion, diagramCanvasVersion) and, when serving an h2a version older than installed on disk, a non-blocking staleWarning (code 'focus-renderer-stale') surfaced prominently. Returns { ok: true, output, bytes, warnings, rendererIdentity, staleWarning? } on completion, { ok: true, pending: true, jobId, state, output, rendererIdentity, staleWarning? } if the bounded wait is exceeded so the caller can fetch completion with h2a_focus_build_result, or { ok: false, error, refusals, rendererIdentity, staleWarning? } carrying all builder refusal messages verbatim.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -1620,7 +1698,7 @@ export const embeddedTools = [
   },
   {
     "name": "h2a_focus_submit_build",
-    "description": "Validate inputs immediately and enqueue an asynchronous off-loop Focus dossier build job returning { ok: true, jobId, state: 'queued' } without blocking the central event loop. Supports local portable HTML emission (output) and/or publication to the bound Sentropic artifact surface via the artifacts_ensure + artifacts_publish release flow keeping access restricted (publish), or both together. Poll or await completion with h2a_focus_build_result({ jobId, waitMs? }).",
+    "description": "Validate inputs immediately and enqueue an asynchronous off-loop Focus dossier build job returning { ok: true, jobId, state: 'queued', rendererIdentity, staleWarning? } without blocking the central event loop (warnings only when serving an older h2a version than installed on disk). Supports local portable HTML emission (output) and/or publication to the bound Sentropic artifact surface via the artifacts_ensure + artifacts_publish release flow keeping access restricted (publish), or both together. Poll or await completion with h2a_focus_build_result({ jobId, waitMs? }).",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -1735,7 +1813,7 @@ export const embeddedTools = [
   },
   {
     "name": "h2a_focus_build_result",
-    "description": "Retrieve the status or completed output of an asynchronous Focus dossier build submitted with h2a_focus_submit_build (or timed out from h2a_focus_build), waiting up to waitMs (bounded at 20000 ms, default 15000 ms). Survives MCP client reconnects via durable central job journaling.",
+    "description": "Retrieve the status or completed output of an asynchronous Focus dossier build submitted with h2a_focus_submit_build (or timed out from h2a_focus_build), waiting up to waitMs (bounded at 20000 ms, default 15000 ms). Survives MCP client reconnects via durable central job journaling. Includes rendererIdentity (actual worker versions and renderer.html digest) and, when serving an older h2a version than installed on disk, a non-blocking staleWarning ('focus-renderer-stale').",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -1760,7 +1838,7 @@ export const embeddedTools = [
   },
   {
     "name": "h2a_focus_check",
-    "description": "Validate a Focus DecisionDossierDocument (or ReportDocument) JSON file against the common FA-H1 artifact gate (schema, readability, R2/R5/R6 anchors, doc.ref header anchor, focus:<ref> bindingName ceiling, 1 MiB canonical size ceiling, and R3/R4 revision rules when previousManifest is supplied) without mutating any file. All paths must be absolute paths within the MCP server startup workspace (/tmp and escaping symlinks are refused).",
+    "description": "Validate a Focus DecisionDossierDocument (or ReportDocument) JSON file against the common FA-H1 artifact gate (schema, readability, R2/R5/R6 anchors, doc.ref header anchor, focus:<ref> bindingName ceiling, 1 MiB canonical size ceiling, and R3/R4 revision rules when previousManifest is supplied) without mutating any file. All paths must be absolute paths within the MCP server startup workspace (/tmp and escaping symlinks are refused). Every result includes rendererIdentity (h2aVersion, rendererVersion, validatorVersion, renderer, rendererDigest, dsElementsVersion, diagramCanvasVersion) and, when serving an h2a version older than installed on disk, a non-blocking staleWarning ('focus-renderer-stale').",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -1842,7 +1920,7 @@ export const embeddedTools = [
   },
   {
     "name": "h2a_central_status",
-    "description": "Shared MCP central status (read-only): running generation, attachments, durable operator pause, and the passive version drift of an unmanaged npm -g install (servedVersion = version the central process runs, installedVersion = version now on disk, driftDetected, entry digests), plus any unmanaged handover in progress. Same data as the `h2a central status` CLI verb.",
+    "description": "Shared MCP central status (read-only): running generation, attachments, durable operator pause, the passive version drift of an unmanaged npm -g install (servedVersion = version the central process runs, installedVersion = version now on disk, driftDetected, entry digests), bridgeVersionDrift (live attachments whose bridge version differs from installedVersion or is unknown, with session/instance id, both versions, and hint 'reload plugins (/reload-plugins) or relaunch the session'), plus any unmanaged handover in progress. Same data as the `h2a central status` CLI verb.",
     "inputSchema": {
       "type": "object",
       "properties": {},
@@ -2749,4 +2827,4 @@ export const embeddedTools = [
     }
   }
 ];
-export const embeddedPackageVersion = "0.98.13-rc.12";
+export const embeddedPackageVersion = "0.98.13-rc.14";

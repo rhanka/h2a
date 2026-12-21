@@ -113,3 +113,47 @@ export function comparePluginAndCentralVersions(pluginVersion, centralVersion, o
       `bridge stays connected using the installed CLI (update plugin cache / run "h2a doctor --repair" or let central handover run to realign)`
   };
 }
+
+export const BRIDGE_VERSION_RELOAD_HINT = 'reload plugins (/reload-plugins) or relaunch the session';
+
+/**
+ * Normalize a bridge package version string reported during attach/register.
+ * Returns null for missing, empty, overlong, or non-version characters.
+ */
+export function normalizeBridgeVersion(raw) {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 128) return null;
+  if (!/^[0-9A-Za-z.+_-]+$/.test(trimmed)) return null;
+  return trimmed;
+}
+
+/**
+ * List attachments whose reported bridge version differs from installedVersion
+ * or is unknown (older bridges that report nothing). Read-only and never throws.
+ */
+export function detectBridgeVersionSkew(transports, installedVersion) {
+  const installed = normalizeBridgeVersion(installedVersion);
+  const items = Array.isArray(transports) ? transports : [];
+  const drift = [];
+  for (const item of items) {
+    if (!item || typeof item !== 'object') continue;
+    const bridgeVersion = normalizeBridgeVersion(item.bridgeVersion) ?? normalizeBridgeVersion(item.shimVersion) ?? 'unknown';
+    const reason = bridgeVersion === 'unknown'
+      ? 'unknown'
+      : installed && bridgeVersion !== installed
+        ? 'mismatch'
+        : null;
+    if (!reason) continue;
+    drift.push({
+      attachmentId: typeof item.attachmentId === 'string' ? item.attachmentId : null,
+      ...(typeof item.sessionId === 'string' && item.sessionId.trim() ? { sessionId: item.sessionId.trim() } : {}),
+      ...(typeof item.instanceId === 'string' && item.instanceId.trim() ? { instanceId: item.instanceId.trim() } : {}),
+      bridgeVersion,
+      installedVersion: installed ?? 'unknown',
+      reason,
+      hint: BRIDGE_VERSION_RELOAD_HINT
+    });
+  }
+  return drift;
+}

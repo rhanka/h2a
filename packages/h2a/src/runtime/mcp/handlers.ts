@@ -45,6 +45,7 @@ import {
   resolveBlockage
 } from "../blockage/registry.js";
 import { conductorFor } from "../governance/conductor.js";
+import { grantConductorSeat, revokeConductorSeat } from "../governance/operator-seat-grant.js";
 import { durableWorkspaceId, resolveLocalRepoBinding, resolveLocalWorkspace, resolveLocalWorkspaceAsync } from "../identity/workspace-id.js";
 import { readTrustMachineId, safeRealpath } from "../onboarding-core.js";
 import { appendDurable } from "../identity/durable.js";
@@ -1397,7 +1398,9 @@ export function checkConductorClaim(
     const scope = { root, workspaceId, gitCommonDir, workspacePath: binding.repoMainRoot }, canonical = safeRealpath(root)!;
     const before = conductorFor(scope);
     if (before.reason || !before.standing) return { error: before.reason ?? "claim-journal-unavailable" };
-    if (release ? !transfer || before.claimedBy !== claimInstance || before.standing[0]?.at !== transfer.ref : before.standing.length)
+    const upgradingOwnLegacy = !release && before.assurance === "legacy-claim" &&
+      before.standing.length === 1 && canonicalAddress(before.standing[0]!.instance) === canonicalAddress(claimInstance);
+    if (release ? !transfer || before.claimedBy !== claimInstance || before.standing[0]?.at !== transfer.ref : (before.standing.length > 0 && !upgradingOwnLegacy))
       return { error: "conductor-claim-conflict" };
     const providerEvidence = options?.provider?.(presence);
     if (!providerEvidence || presence.providerTransport !== "stdio" || JSON.stringify(providerEvidence) !== JSON.stringify(presence.providerEvidence)) return { error: "attachment-provider-unverified", changed: false };
@@ -1459,6 +1462,109 @@ export function handleConductorRelease(root: string, args: ClaimArgs[1], options
 }
 
 export async function handleConductorReleaseAsync(root: string, args: { instance?: string; workspaceId?: string; workspacePath?: string } | undefined): Promise<McpToolResult | McpErrorResult> { return !args || typeof args.instance !== "string" || args.instance.length === 0 ? { error: "h2a_conductor_release: missing 'instance'" } : conductorResult(async () => handleConductorRelease(root, { ...args, workspaceId: await conductorWorkspaceIdAsync(args) })); }
+
+export type ConductorGrantArgs = {
+  instance?: string;
+  workspaceId?: string;
+  workspacePath?: string;
+  reason?: string;
+  ttlMs?: number;
+  expiresAt?: string;
+  sessionId?: string;
+  keyId?: string;
+  attachmentId?: string;
+};
+
+export type ConductorRevokeArgs = {
+  grantId?: string;
+  workspaceId?: string;
+  workspacePath?: string;
+  reason?: string;
+};
+
+export type ConductorGrantOptions = {
+  grantor?: H2ASendSigner;
+  env?: Readonly<Record<string, string | undefined>>;
+};
+
+export function handleConductorGrant(
+  root: string,
+  args: ConductorGrantArgs | undefined,
+  options?: ConductorGrantOptions
+): McpToolResult | McpErrorResult {
+  if (!args || typeof args.instance !== "string" || !args.instance.trim()) {
+    return { error: "h2a_conductor_grant: missing 'instance'" };
+  }
+  try {
+    return grantConductorSeat({
+      root,
+      grantor: options?.grantor,
+      instance: args.instance,
+      ...(args.workspaceId !== undefined ? { workspaceId: args.workspaceId } : {}),
+      ...(args.workspacePath !== undefined ? { workspacePath: args.workspacePath } : {}),
+      ...(args.reason !== undefined ? { reason: args.reason } : {}),
+      ...(args.ttlMs !== undefined ? { ttlMs: args.ttlMs } : {}),
+      ...(args.expiresAt !== undefined ? { expiresAt: args.expiresAt } : {}),
+      ...(args.sessionId !== undefined ? { sessionId: args.sessionId } : {}),
+      ...(args.keyId !== undefined ? { keyId: args.keyId } : {}),
+      ...(args.attachmentId !== undefined ? { attachmentId: args.attachmentId } : {}),
+      ...(options?.env !== undefined ? { env: options.env } : {})
+    }) as unknown as McpToolResult;
+  } catch (err) {
+    return safeError(err);
+  }
+}
+
+export async function handleConductorGrantAsync(
+  root: string,
+  args: ConductorGrantArgs | undefined,
+  options?: ConductorGrantOptions
+): Promise<McpToolResult | McpErrorResult> {
+  if (!args || typeof args.instance !== "string" || !args.instance.trim()) {
+    return { error: "h2a_conductor_grant: missing 'instance'" };
+  }
+  return conductorResult(async () => handleConductorGrant(root, {
+    ...args,
+    ...(args.workspaceId || args.workspacePath ? { workspaceId: await conductorWorkspaceIdAsync(args) } : {})
+  }, options));
+}
+
+export function handleConductorRevoke(
+  root: string,
+  args: ConductorRevokeArgs | undefined,
+  options?: ConductorGrantOptions
+): McpToolResult | McpErrorResult {
+  if (!args || typeof args.grantId !== "string" || !args.grantId.trim()) {
+    return { error: "h2a_conductor_revoke: missing 'grantId'" };
+  }
+  try {
+    return revokeConductorSeat({
+      root,
+      grantor: options?.grantor,
+      grantId: args.grantId,
+      ...(args.workspaceId !== undefined ? { workspaceId: args.workspaceId } : {}),
+      ...(args.workspacePath !== undefined ? { workspacePath: args.workspacePath } : {}),
+      ...(args.reason !== undefined ? { reason: args.reason } : {}),
+      ...(options?.env !== undefined ? { env: options.env } : {})
+    }) as unknown as McpToolResult;
+  } catch (err) {
+    return safeError(err);
+  }
+}
+
+export async function handleConductorRevokeAsync(
+  root: string,
+  args: ConductorRevokeArgs | undefined,
+  options?: ConductorGrantOptions
+): Promise<McpToolResult | McpErrorResult> {
+  if (!args || typeof args.grantId !== "string" || !args.grantId.trim()) {
+    return { error: "h2a_conductor_revoke: missing 'grantId'" };
+  }
+  return conductorResult(async () => handleConductorRevoke(root, {
+    ...args,
+    ...(args.workspaceId || args.workspacePath ? { workspaceId: await conductorWorkspaceIdAsync(args) } : {})
+  }, options));
+}
 
 /**
  * h2a_conductor_launch_check — DRY-RUN conductor launch recommendation (D3).

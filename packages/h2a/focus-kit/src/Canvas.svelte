@@ -1,7 +1,30 @@
 <script>
-  // Static DS drawings built by renderDossierDiagramSvg at build time: no layout engine in the page.
-  let { section, drawing, figures = [] } = $props();
-  const cap = width => `max-inline-size:${Math.ceil(width)}px`;
+  // Mount every diagram through DS 0.25.0's public dossier-mount export (live folding, zoom,
+  // fit, view-all, fullscreen, relation arrows). h2a never re-layouts or stacks DS diagrams.
+  import { mountDossier } from '@sentropic/design-system-elements/dossier-mount';
+  import { diagramDossier } from './diagram-dossier.js';
+  // DS-1 integration point: wire the DS phone layout command (DS branch feat/focus-mount-phone)
+  // here once published. Undefined until DS-1 exists (preserves tree-shaking of unused DS options).
+  const DS_PHONE_LAYOUT_OPTIONS = undefined;
+  let { dossier, section, drawing, figures = [] } = $props();
+  let mountHost = $state(null);
+  let mountError = $state('');
+
+  $effect(() => {
+    if (!mountHost || !dossier || !section) return;
+    mountError = '';
+    let instance;
+    try {
+      instance = mountDossier(mountHost, DS_PHONE_LAYOUT_OPTIONS);
+      instance.render(diagramDossier(dossier, section));
+      for (const node of mountHost.querySelectorAll('.st-dossier__header, .st-dossier__traceFooter, .st-dossier__provenance, .st-dossier__diagram > figcaption')) {
+        node.remove();
+      }
+    } catch (error) {
+      mountError = error instanceof Error ? error.message : String(error);
+    }
+    return () => { instance?.destroy(); };
+  });
 </script>
 
 <figure class="focus-diagram" data-focus-diagram={section.id}>
@@ -12,19 +35,12 @@
       <figcaption>{figure.caption}</figcaption>
     </figure>
   {/each}
-  {#if !drawing}
+  {#if !drawing && !dossier}
     <p role="alert">Diagramme absent du fichier : reconstruisez le dossier avec h2a focus build.</p>
   {:else}
-    {#if drawing.wide.foldedSvg || drawing.narrow.foldedSvg}
-      <details class="focus-diagram-fold">
-        <summary>Replier les conteneurs</summary>
-        <div class="focus-diagram-view focus-diagram-narrow" data-diagram-state="folded" style={cap(drawing.narrow.foldedWidth ?? drawing.narrow.width)}>{@html drawing.narrow.foldedSvg ?? drawing.narrow.expandedSvg}</div>
-        <div class="focus-diagram-view focus-diagram-wide" data-diagram-state="folded" style={cap(drawing.wide.foldedWidth ?? drawing.wide.width)}>{@html drawing.wide.foldedSvg ?? drawing.wide.expandedSvg}</div>
-      </details>
+    {#if mountError}
+      <p role="alert">Échec du montage interactif : {mountError}</p>
     {/if}
-    <div class="focus-diagram-expanded">
-      <div class="focus-diagram-view focus-diagram-narrow" data-diagram-state="expanded" style={cap(drawing.narrow.width)}>{@html drawing.narrow.expandedSvg}</div>
-      <div class="focus-diagram-view focus-diagram-wide" data-diagram-state="expanded" style={cap(drawing.wide.width)}>{@html drawing.wide.expandedSvg}</div>
-    </div>
+    <div class="focus-diagram-mount" data-st-theme="sent-tech" hidden={Boolean(mountError)} bind:this={mountHost}></div>
   {/if}
 </figure>

@@ -25,6 +25,7 @@
  */
 
 import { seedClaimHistory } from "./helpers/claim-history.js";
+import { captureLegacyClaimCutoff } from "../dist/runtime/governance/index.js";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -168,13 +169,14 @@ test("conductorLaunchCheck: live conductor claimed + stalled → recommendation=
       workspace: { id: WS_A, path: "/fake/ws-a", host: "claude", label: "ws-a" }
     }));
 
-    // Claim conductor
+    // Claim conductor (pre-cutoff legacy claim; piloting only)
     seedClaimHistory(root, {
       type: "claim",
       workspaceId: WS_A,
       instance,
       at: new Date().toISOString()
     });
+    captureLegacyClaimCutoff(root);
 
     const stalledItem = { id: "task-002", title: "Another task", reason: "todo-idle", since: "2026-06-01T00:00:00.000Z" };
     const fakeTrack = (_wsId, _idleMs) => ({ pending: 1, stalled: [stalledItem] });
