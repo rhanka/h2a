@@ -385,6 +385,10 @@ export function headlessCommand(
       result, log, prompt, model ?? "", cwd, command, ...args];
     return supervisor;
   }
+  if (profile === "vibe") {
+    return [process.execPath, fileURLToPath(new URL("./vibe-headless.js", import.meta.url)),
+      "--delegate", result, log, prompt, command, ...args];
+  }
   return ["/bin/bash", "-lc", HEADLESS_WRAPPER, result, log, prompt, command, ...args];
 }
 

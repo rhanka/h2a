@@ -89,6 +89,10 @@ export type H2aRunRequest = {
   idleTimeoutMs?: number;
   /** Headless Vibe total budget; independent of the idle stall watchdog. */
   maxDurationMs?: number;
+  /** Headless Vibe completion marker required on the final line (default "DONE"). */
+  completionMarker?: string;
+  /** Headless Vibe bounded resume attempts when exit 0 lacks marker (default 4, max 10). */
+  maxResumes?: number;
   /** Claude-under-gateway only: opt into bare mode; omitted keeps native tools. */
   bare?: boolean;
   agent?: string;
@@ -122,6 +126,8 @@ const ALLOWED_KEYS = new Set([
   "h2aSidecar",
   "idleTimeoutMs",
   "maxDurationMs",
+  "completionMarker",
+  "maxResumes",
   "bare",
   "agent",
   "model",
@@ -337,6 +343,17 @@ export function validateH2aRunRequest(
   if (typeof maxDurationMs === "number" && maxDurationMs > H2A_RUN_MAX_DURATION_MS) {
     throw new Error(`h2a_run: 'maxDurationMs' ${maxDurationMs} exceeds the ${H2A_RUN_MAX_DURATION_MS} ms (180 minute) ceiling`);
   }
+  const completionMarker = args.completionMarker;
+  if (completionMarker !== undefined && (profile !== "vibe" || !headless || typeof completionMarker !== "string" ||
+      completionMarker.length === 0 || completionMarker.length > 128 || /[\0\r\n]/.test(completionMarker) ||
+      completionMarker.trim() !== completionMarker)) {
+    throw new Error("h2a_run: 'completionMarker' requires headless Vibe and a trimmed non-empty string (<= 128 chars, no newlines)");
+  }
+  const maxResumes = args.maxResumes;
+  if (maxResumes !== undefined && (profile !== "vibe" || !headless || typeof maxResumes !== "number" ||
+      !Number.isSafeInteger(maxResumes) || maxResumes < 0 || maxResumes > 10)) {
+    throw new Error("h2a_run: 'maxResumes' requires headless Vibe and an integer between 0 and 10");
+  }
   const bare = args.bare;
   if (bare !== undefined && typeof bare !== "boolean") {
     throw new Error("h2a_run: 'bare' must be boolean");
@@ -390,6 +407,8 @@ export function validateH2aRunRequest(
     h2aSidecar,
     ...(idleTimeoutMs !== undefined ? { idleTimeoutMs } : {}),
     ...(maxDurationMs !== undefined ? { maxDurationMs } : {}),
+    ...(completionMarker !== undefined ? { completionMarker } : {}),
+    ...(maxResumes !== undefined ? { maxResumes } : {}),
     ...(bare !== undefined ? { bare } : {}),
     ...(agent !== undefined ? { agent } : {}),
     ...(model !== undefined ? { model } : {}),
@@ -471,6 +490,10 @@ export function buildH2aRunInvocation(
       ...(request.profile === "agy" ? ["--launch-budget-ms", String(MCP_AGY_LAUNCH_BUDGET_MS)] : []),
       ...(request.profile === "vibe" && request.headless && request.maxDurationMs !== undefined
         ? ["--max-duration-ms", String(request.maxDurationMs)] : []),
+      ...(request.profile === "vibe" && request.headless && request.completionMarker !== undefined
+        ? ["--completion-marker", request.completionMarker] : []),
+      ...(request.profile === "vibe" && request.headless && request.maxResumes !== undefined
+        ? ["--max-resumes", String(request.maxResumes)] : []),
     ],
     cwd: request.workspace,
     input: request.prompt,
