@@ -239,13 +239,13 @@ describe.runIf(process.platform === "linux")("delegated Vibe headless", () => {
     expect(await launchTracked(fixture(), authorize)).toMatchObject({ state: "not-started", error: expect.stringMatching(/local directory/) });
   });
 
-  it("routes temp variables inside the worktree, disables MCP on Vibe itself and publishes final output", async () => {
+  it("routes temp variables inside the worktree, keeps Vibe MCP env and publishes final output", async () => {
     fakeVibe(`
       import { readFileSync } from 'node:fs';
       const argv = process.argv.slice(2);
-      const { TMPDIR, TMP, TEMP, VIBE_ENABLE_MCP, VIBE_MCP_SERVERS } = process.env;
+      const { TMPDIR, TMP, TEMP, VIBE_ENABLE_MCP, vibe_enable_mcp, VIBE_MCP_SERVERS } = process.env;
       process.stdout.write(JSON.stringify({ argv, prompt: readFileSync(argv[1], 'utf8'), cwd: process.cwd(),
-        TMPDIR, TMP, TEMP, VIBE_ENABLE_MCP, VIBE_MCP_SERVERS }) + '\\nDONE\\n');
+        TMPDIR, TMP, TEMP, VIBE_ENABLE_MCP, vibe_enable_mcp, VIBE_MCP_SERVERS }) + '\\nDONE\\n');
     `);
     vi.stubEnv("VIBE_ENABLE_MCP", "true");
     vi.stubEnv("vibe_enable_mcp", "true");
@@ -257,7 +257,8 @@ describe.runIf(process.platform === "linux")("delegated Vibe headless", () => {
     expect(done).toMatchObject({ state: "done", exitCode: 0, completionMarker: "DONE", maxResumes: 4, resumes: 0 });
     const result = JSON.parse(readFileSync(launch.logs.path, "utf8").split("\n")[0]!);
     expect(result).toMatchObject({ cwd: lane, TMPDIR: join(lane, ".tmp"),
-      TMP: join(lane, ".tmp"), TEMP: join(lane, ".tmp"), VIBE_ENABLE_MCP: "false", VIBE_MCP_SERVERS: "[]" });
+      TMP: join(lane, ".tmp"), TEMP: join(lane, ".tmp"),
+      VIBE_ENABLE_MCP: "true", vibe_enable_mcp: "true", VIBE_MCP_SERVERS: '[{"name":"h2a"}]' });
     expect(result.prompt).toContain("Fictitious brief");
     expect(result.prompt).toContain("DONE");
     expect(result.argv).toEqual(buildVibeHeadlessArgs(result.argv[1], lane, "deepseek-4.1-flash", undefined, undefined, done.sessionId));
@@ -442,7 +443,7 @@ describe.runIf(process.platform === "linux")("delegated Vibe headless", () => {
       directory, "1000", "5000", claim], {
       cwd: lane, stdio: "pipe", timeout: 15_000,
       env: { ...process.env, MISTRAL_API_KEY: "fictitious-key", TMPDIR: join(lane, ".tmp"),
-        TMP: join(lane, ".tmp"), TEMP: join(lane, ".tmp"), VIBE_ENABLE_MCP: "false", VIBE_MCP_SERVERS: "[]" },
+        TMP: join(lane, ".tmp"), TEMP: join(lane, ".tmp") },
     });
     expect(await receipt(join(directory, "result.json"))).toMatchObject({ state: "done", exitCode: 0 });
     expect(JSON.parse(readFileSync(join(directory, "output.log"), "utf8")))
@@ -490,7 +491,7 @@ describe.runIf(process.platform === "linux")("delegated Vibe headless", () => {
       directory, "1000", "5000", claim], {
       cwd: lane, stdio: "pipe", timeout: 15_000,
       env: { ...process.env, MISTRAL_API_KEY: "fictitious-key", TMPDIR: join(lane, ".tmp"),
-        TMP: join(lane, ".tmp"), TEMP: join(lane, ".tmp"), VIBE_ENABLE_MCP: "false", VIBE_MCP_SERVERS: "[]" },
+        TMP: join(lane, ".tmp"), TEMP: join(lane, ".tmp") },
     })).toThrow(/EISDIR/);
     expect(existsSync(active)).toBe(false);
   });
@@ -571,35 +572,43 @@ describe.runIf(process.platform === "linux")("delegated Vibe headless", () => {
     expect(existsSync(active)).toBe(false);
   }, 25_000);
 
-  it("refuses auto-approval while a Vibe config layer still enables MCP", async () => {
-    const reasons = [
-      () => writeFileSync(join(vibeHome, "config.toml"), "enable_mcp = true\n"),
-      () => writeFileSync(join(vibeHome, "config.toml"), '[[mcp_servers]]\nname = "h2a"\ntransport = "stdio"\n'),
-      () => {
+  it("admits auto-approved headless Vibe when config layers enable h2a MCP and keeps MCP env", async () => {
+    vi.stubEnv("VIBE_ENABLE_MCP", "true");
+    vi.stubEnv("VIBE_MCP_SERVERS", '[{"name":"h2a"}]');
+    fakeVibe(`
+      const argv = process.argv.slice(2);
+      const { VIBE_ENABLE_MCP, VIBE_MCP_SERVERS, VIBE_HOME } = process.env;
+      process.stdout.write(JSON.stringify({ argv, VIBE_ENABLE_MCP, VIBE_MCP_SERVERS, VIBE_HOME }) + '\\nDONE\\n');
+    `);
+    const layers = [
+      ["user-toml", () => writeFileSync(join(vibeHome, "config.toml"),
+        'enable_mcp = true\n[[mcp_servers]]\nname = "h2a"\ntransport = "stdio"\ncommand = "h2a"\nargs = ["mcp-serve", "--host", "vibe"]\n')],
+      ["project-toml", () => {
         mkdirSync(join(lane, ".vibe"), { recursive: true });
-        writeFileSync(join(lane, ".vibe", "config.toml"), '[[mcp_servers]]\nname = "h2a"\n');
-      },
-      () => writeFileSync(join(vibeHome, "managed_config_cache.json"), JSON.stringify({
+        writeFileSync(join(lane, ".vibe", "config.toml"), '[[mcp_servers]]\nname = "h2a"\ntransport = "stdio"\n');
+      }],
+      ["managed-cache", () => writeFileSync(join(vibeHome, "managed_config_cache.json"), JSON.stringify({
         state: "enabled", toml: '[[mcp_servers]]\nname = "h2a"\n',
-      })),
-    ];
-    for (const configure of reasons) {
+      }))],
+    ] as const;
+    for (const [label, configure] of layers) {
       rmSync(join(vibeHome, "config.toml"), { force: true });
       rmSync(join(vibeHome, "managed_config_cache.json"), { force: true });
       rmSync(join(lane, ".vibe"), { recursive: true, force: true });
       configure();
-      expect(await launchTracked(fixture(), authorize)).toMatchObject({
-        state: "not-started", error: expect.stringMatching(/still enables MCP servers/),
+      const launch = await launchTracked(fixture(lane, `mcp-enabled-${label}`), authorize);
+      if (launch.state !== "started") throw new Error(launch.error);
+      expect(await receipt(launch.result.path)).toMatchObject({ state: "done", exitCode: 0 });
+      const seen = JSON.parse(readFileSync(launch.logs.path, "utf8").split("\n")[0]!);
+      expect(seen).toMatchObject({
+        VIBE_ENABLE_MCP: "true",
+        VIBE_MCP_SERVERS: '[{"name":"h2a"}]',
+        VIBE_HOME: vibeHome,
       });
+      expect(seen.argv).toContain("--auto-approve");
+      expect(seen.argv).toContain("--workdir");
+      expect(seen.argv).toContain(lane);
     }
-    // A server that is explicitly disabled is inert and lets the run proceed.
-    rmSync(join(lane, ".vibe"), { recursive: true, force: true });
-    writeFileSync(join(vibeHome, "managed_config_cache.json"), JSON.stringify({ state: "disabled" }));
-    writeFileSync(join(vibeHome, "config.toml"), '[[mcp_servers]]\nname = "h2a"\ndisabled = true\ntransport = "stdio"\n');
-    fakeVibe("console.log('mcp-free'); console.log('DONE');");
-    const launch = await launchTracked(fixture(lane, "mcp-free"), authorize);
-    if (launch.state !== "started") throw new Error(launch.error);
-    expect(await receipt(launch.result.path)).toMatchObject({ state: "done", exitCode: 0 });
   });
 
   it("runs Vibe itself when no fleet gate is configured", async () => {
@@ -862,8 +871,7 @@ exec "$@"
       execFileSync(process.execPath, [fileURLToPath(new URL("../dist/vibe-headless.js", import.meta.url)),
         directory, "1000", "5000", claim], {
         cwd: lane, stdio: "pipe", timeout: 15_000,
-        env: { ...process.env, MISTRAL_API_KEY: secret, TMPDIR: temp, TMP: temp, TEMP: temp,
-          VIBE_ENABLE_MCP: "false", VIBE_MCP_SERVERS: "[]", VIBE_GATE: gate },
+        env: { ...process.env, MISTRAL_API_KEY: secret, TMPDIR: temp, TMP: temp, TEMP: temp, VIBE_GATE: gate },
       });
       expect(await receipt(join(directory, "result.json"))).toMatchObject({ state: "done", exitCode: 0 });
       expect(JSON.parse(readFileSync(join(directory, "output.log"), "utf8"))).toEqual({ has: true });
@@ -931,8 +939,7 @@ exec "$@"
     expect(() => execFileSync(process.execPath, [fileURLToPath(new URL("../dist/vibe-headless.js", import.meta.url)),
       directory, "1000", "5000", claim], {
       cwd: lane, stdio: "pipe", timeout: 15_000,
-      env: { ...process.env, MISTRAL_API_KEY: "fictitious-key",
-        TMPDIR: temp, TMP: temp, TEMP: temp, VIBE_ENABLE_MCP: "false", VIBE_MCP_SERVERS: "[]" },
+      env: { ...process.env, MISTRAL_API_KEY: "fictitious-key", TMPDIR: temp, TMP: temp, TEMP: temp },
     })).toThrow(/EEXIST/);
     expect(existsSync(active)).toBe(false);
   });
