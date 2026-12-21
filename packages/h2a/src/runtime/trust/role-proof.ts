@@ -70,6 +70,9 @@ export function verifyConductorRoleProofSync(input: ConductorRoleProofInput): Co
   const twin = name && fresh.find((s) => s.sessionId !== presence.sessionId && s.mirroredAt === undefined && s.name?.trim() === name && s.workspace?.path !== undefined && resolveLocalRepoBinding(s.workspace.path, machineId, env)?.gitCommonDir === binding.gitCommonDir);
   if (twin) return fail("trust-presence-duplicate", `duplicate live presence name: ${name}`);
   const resolution = conductorFor({ root: input.root, workspaceId: binding.workspaceId, gitCommonDir: binding.gitCommonDir, now, ...epoch });
+  if (resolution.assurance === "operator-grant" || resolution.assurance === "legacy-claim" || resolution.providerVerified === false) {
+    return fail("trust-not-conductor", `${resolution.assurance === "legacy-claim" ? "legacy-claim" : "operator-granted"} conductor seats cannot authorize h2a_trust; a provider-verified claim is required`);
+  }
   if (resolution.claimedBy === null || resolution.conductor === null || canonicalAddress(resolution.conductor) !== canonicalAddress(input.instance)) return fail("trust-not-conductor", "no active conductor claim elects this instance in its clone");
   if (hasCloserConductor(input.root, fresh, dirname(binding.targetReal), binding.targetReal, input.instance, { gitCommonDir: binding.gitCommonDir, now, ...epoch })) return fail("trust-not-conductor", "another conductor holds this main root under a different workspace id");
   const nativePty = presence.launchContext?.nativePty;

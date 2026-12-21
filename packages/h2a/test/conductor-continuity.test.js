@@ -1,4 +1,4 @@
-import { fixtureCommit, fixtureAttachment, fixtureProvider } from "./helpers/claim-history.js";
+import { fixtureCommit, fixtureAttachment, fixtureProvider, seedVerifiedClaim } from "./helpers/claim-history.js";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { once } from "node:events";
@@ -109,9 +109,9 @@ test("twoStandingClaimsRequireReconciliation", t => {
 
 test("wrongCloneCannotContinue", async t => {
   const f = fixture(t);
-  f.live(first, f.path, "AGENTS", {});
+  f.live(first, f.path);
   f.live(second, f.clone);
-  f.seed(f.event(first));
+  seedVerifiedClaim(f.root, { ...f.event(first), sessionId: "sess:" + first });
   for (const lookup of [handleConductor, handleConductorAsync]) {
     assert.equal((await lookup(f.root, { workspacePath: f.clone })).conductor, null);
     assert.equal((await lookup(f.root, { workspacePath: f.path })).claimedBy, first);

@@ -135,7 +135,7 @@
                 {/if}
               {/if}
             {:else if section.kind === 'diagram'}
-              <Canvas {section} figures={figuresBySection.get(section.id) ?? []} drawing={Object.hasOwn(diagrams, section.id) ? diagrams[section.id] : undefined} />
+              <Canvas {dossier} {section} figures={figuresBySection.get(section.id) ?? []} drawing={Object.hasOwn(diagrams, section.id) ? diagrams[section.id] : undefined} />
             {:else if section.kind === 'outcome'}
               <Card><h3>Conclusion proposée</h3><ReportProse markdown={section.statement} /></Card>
             {/if}

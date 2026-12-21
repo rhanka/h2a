@@ -93,6 +93,7 @@ import { executeH2aRunWithAsyncSpawn, type H2aRunExecutor } from "./runtime/mcp/
 import { captureCentralAttachment } from "./runtime/mcp-central-context.js";
 import { ensureCentralForShim } from "./runtime/mcp-central-start.js";
 import { centralCompact, centralOperator, centralOperatorExitCode, centralFailureExitCode, centralResidueReport, parseCentralCompactArgs } from "./runtime/mcp-central-operator.js";
+import { BRIDGE_VERSION_RELOAD_HINT, detectBridgeVersionSkew } from "./runtime/mcp-version-alignment.js";
 import { resolveHostConfigRoot } from "./runtime/host-config-root.js";
 import { isNativeHost, NATIVE_HOSTS, REGISTRY_WAITING, stateRoot, vibeHome } from "./hosts/native-paths.js";
 import { convergeNativeHost } from "./hosts/native-convergence.js";
@@ -347,7 +348,9 @@ import {
   type H2AEnrollmentChallenge
 } from "./runtime/enrollment/index.js";
 import { conductorFor } from "./runtime/governance/conductor.js";
+import { grantConductorSeat, revokeConductorSeat } from "./runtime/governance/operator-seat-grant.js";
 import { reconcileDeadConductorClaim } from "./runtime/governance/reconcile.js";
+import { privateOperatorFile } from "./runtime/identity/operator-grant.js";
 import { CHILD_MARKERS } from "./runtime/trust/role-proof.js";
 import { resolveLocalWorkspace } from "./runtime/identity/workspace-id.js";
 import { conductorLaunchCheck } from "./runtime/governance/launch-check.js";
@@ -460,6 +463,7 @@ export interface H2ACliOptions {
   readonly doctorHostInstallations?: (
     options: HostInstallationDoctorOptions
   ) => HostInstallationDoctorReport;
+  readonly centralStatus?: () => Record<string, unknown> | undefined;
   readonly signal?: AbortSignal;
   readonly env?: NodeJS.ProcessEnv;
   /** Terminal facts for owner-only verbs (default: process.stdin/stdout isTTY). */
@@ -616,6 +620,8 @@ export function renderCliHelp(
     "  h2a agent switch <self> (--ready | --release | --claim) <envelope-id>",
     "  h2a subcontractor --help  (workspace trust, hooks, seats, launch and audit)",
     "  h2a conductor [--workspace <id|path>] [--root <path>]   (show the standing claim, live candidates and clone election)",
+    "  h2a conductor grant --instance <grantee> --workspace <id|path> --grantor <operator> --reason <text> [--grantor-signing-key <pem>] [--ttl-ms <ms> | --expires-at <iso>] [--session-id <id>] [--key-id <hex>] [--attachment-id <id>] [--root <path>]   (operator grant of piloting seat; default 4h, max 24h)",
+    "  h2a conductor revoke --grant <grantId> --grantor <operator> --reason <text> [--workspace <id|path>] [--grantor-signing-key <pem>] [--root <path>]   (revoke an operator grant immediately)",
     "  h2a conductor-launch-check [--workspace <id|path>] [--root <path>] [--idle-ms <ms>]   (DRY-RUN: polls track workspace-activity; recommends launching a conductor if work is stalled and none is live — h2a does NOT spawn; launch parked pending spawn policy + remote)",
     "  h2a conductor-launch --workspace <id|path> [--root <path>] [--idle-ms <ms>] [--confirm] [--remote <instance>] [--instance <self>]   (D3 EMIT: if stalled+no conductor, emits a launch-REQUEST envelope to a live remote agent — gated by --confirm + 1/30min/workspace cap; h2a NEVER spawns; remote does the actual spawn)",
     "  h2a doctor no-tmp [--audit]   (check lane processes; audit recent host temp entries and notify conductors)",
@@ -2491,6 +2497,7 @@ export async function runMcpServe(
     agentStartTime?: number;
     runExecutor?: H2aRunExecutor;
     focusBuildManager?: import("./runtime/mcp/focus-jobs.js").FocusBuildManager;
+    focusVersionStatus?: import("./runtime/mcp/focus-renderer-identity.js").FocusVersionStatusProvider;
     /**
      * The central's shared identity-worker gate. Every attachment of one central
      * must join the SAME gate, or the concurrency bound applies per attachment
@@ -2740,6 +2747,7 @@ export async function runMcpServe(
         runExecutor: request => executeH2aRunWithAsyncSpawn(request, spawn, undefined, readinessEnv)
       } : {}),
       ...(io.focusBuildManager ? { focusBuildManager: io.focusBuildManager } : {}),
+      ...(io.focusVersionStatus ? { focusVersionStatus: io.focusVersionStatus } : {}),
       ...(io.identityWorkerGate ? { identityWorkerGate: io.identityWorkerGate } : {}),
       stdin: io.stdin as never,
       stdout: io.stdout as never,
@@ -6295,7 +6303,8 @@ function cmdConductor(
   // command and DROP --workspace, silently defaulting to cwd. Prepend a
   // placeholder so all flags parse from the full argv in the no-subverb case.
   const sub =
-    argv[0] === "claim" || argv[0] === "release" || argv[0] === "reconcile" ? argv[0] : undefined;
+    argv[0] === "claim" || argv[0] === "release" || argv[0] === "reconcile" || argv[0] === "grant" || argv[0] === "revoke"
+      ? argv[0] : undefined;
   const { flags } = parseFlags(sub ? argv : ["", ...argv]);
   const cwd = streams.cwd ?? (() => process.cwd());
   const root = resolveRoot(flags, cwd);
@@ -6337,6 +6346,83 @@ function cmdConductor(
     } catch (error) {
       streams.stderr.write(`h2a conductor reconcile: ${(error as Error).message}\n`);
       return 1;
+    }
+  }
+
+  // Subverbs: grant / revoke — operator seat grant delegated to the fleet
+  // operator session (swarm). Signed with the grantor instance's active key;
+  // NO ownerTerminalRefusal (child/background session markers remain refused).
+  if (sub === "grant" || sub === "revoke") {
+    const env = options.env ?? process.env;
+    if (env.H2A_SESSION_CLASS === "background" || CHILD_MARKERS.some((k) => env[k]?.trim())) {
+      streams.stderr.write(`h2a conductor ${sub}: trust-caller-subagent-forbidden: child or background sessions cannot run operator ${sub}\n`);
+      return 2;
+    }
+    const grantorInstance = flags.grantor || env.H2A_INSTANCE;
+    if (!grantorInstance || !flags.reason) {
+      streams.stderr.write(`h2a conductor ${sub}: --grantor <operator> and --reason <text> are required\n`);
+      return 1;
+    }
+    if (sub === "grant" && !flags.instance) {
+      streams.stderr.write("h2a conductor grant: --instance <grantee> is required\n");
+      return 1;
+    }
+    if (sub === "revoke" && !flags.grant) {
+      streams.stderr.write("h2a conductor revoke: --grant <grantId> is required\n");
+      return 1;
+    }
+    const keyPath = flags["grantor-signing-key"] || identityKeyPaths(root, grantorInstance).privateKeyPath;
+    let privateKeyPem: string | undefined;
+    try {
+      privateKeyPem = privateOperatorFile(keyPath);
+    } catch (error) {
+      streams.stderr.write(`h2a conductor ${sub}: ${(error as Error).message}\n`);
+      return 2;
+    }
+    if (!privateKeyPem) {
+      streams.stderr.write(`h2a conductor ${sub}: grantor signing key not found: ${keyPath}\n`);
+      return 2;
+    }
+    const workspaceId = flags.workspace?.startsWith("ws:") ? flags.workspace : undefined;
+    const workspacePath = flags.workspace?.startsWith("ws:") ? undefined : flags.workspace || cwd();
+    const grantor = { instance: grantorInstance, privateKeyPem };
+    try {
+      if (sub === "grant") {
+        let ttlMs: number | undefined;
+        if (flags["ttl-ms"] !== undefined) {
+          ttlMs = Number(flags["ttl-ms"]);
+          if (!Number.isSafeInteger(ttlMs)) {
+            streams.stderr.write(`h2a conductor grant: invalid --ttl-ms: ${flags["ttl-ms"]}\n`);
+            return 1;
+          }
+        }
+        const result = grantConductorSeat({
+          root, grantor, instance: flags.instance!,
+          ...(workspaceId ? { workspaceId } : {}),
+          ...(workspacePath ? { workspacePath } : {}),
+          reason: flags.reason,
+          ...(ttlMs !== undefined ? { ttlMs } : {}),
+          ...(flags["expires-at"] ? { expiresAt: flags["expires-at"] } : {}),
+          ...(flags["session-id"] ? { sessionId: flags["session-id"] } : {}),
+          ...(flags["key-id"] ? { keyId: flags["key-id"] } : {}),
+          ...(flags["attachment-id"] ? { attachmentId: flags["attachment-id"] } : {}),
+          env
+        });
+        streams.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+        return 0;
+      }
+      const result = revokeConductorSeat({
+        root, grantor, grantId: flags.grant!,
+        ...(workspaceId ? { workspaceId } : {}),
+        ...(workspacePath ? { workspacePath } : {}),
+        reason: flags.reason,
+        env
+      });
+      streams.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+      return 0;
+    } catch (error) {
+      streams.stderr.write(`h2a conductor ${sub}: ${(error as Error).message}\n`);
+      return 2;
     }
   }
 
@@ -7006,6 +7092,40 @@ function cmdDoctor(
   }
 
   // ── Warning checks (do NOT flip report.ok) ──────────────────────────────
+
+  // (0) bridgeVersionDrift: live MCP bridge attachments differing from installed version
+  let centralStatus: Record<string, unknown> | undefined;
+  if (flags["skip-central"] !== "true") try { centralStatus = options.centralStatus?.(); } catch { centralStatus = undefined; }
+  if (centralStatus && centralStatus.running === true) {
+    const installedVersion = typeof centralStatus.installedVersion === "string"
+      ? centralStatus.installedVersion
+      : typeof centralStatus.servedVersion === "string"
+        ? centralStatus.servedVersion
+        : null;
+    const drift = Array.isArray(centralStatus.bridgeVersionDrift)
+      ? centralStatus.bridgeVersionDrift as Array<Record<string, unknown>>
+      : detectBridgeVersionSkew(centralStatus.transports, installedVersion);
+    checks.bridgeVersionDrift = {
+      ok: drift.length === 0,
+      installedVersion,
+      mismatchedCount: drift.length,
+      attachments: drift,
+      ...(drift.length > 0 ? { hint: BRIDGE_VERSION_RELOAD_HINT } : {})
+    };
+    if (drift.length > 0) {
+      const summary = drift
+        .map(d => `${d.instanceId ?? d.sessionId ?? d.attachmentId ?? "unknown"} (${d.bridgeVersion} vs ${d.installedVersion})`)
+        .join(", ");
+      warnings.push({
+        check: "bridgeVersionDrift",
+        hint: BRIDGE_VERSION_RELOAD_HINT,
+        attachments: drift,
+        message: `${drift.length} live MCP bridge attachment(s) differ from installed version (${installedVersion ?? "unknown"}) or report unknown version: ${summary}. Hint: ${BRIDGE_VERSION_RELOAD_HINT}`
+      });
+    }
+  } else {
+    checks.bridgeVersionDrift = { ok: true, skipped: true, message: "no running central matching this root" };
+  }
 
   // (a) rootSource: record where the root came from
   const rootInfo = resolveRootInfo(flags, cwd);

@@ -1,4 +1,4 @@
-import { fixtureCommit, seedClaimHistory } from "./helpers/claim-history.js";
+import { fixtureAttachment, fixtureCommit, seedClaimHistory, seedVerifiedClaim } from "./helpers/claim-history.js";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash, generateKeyPairSync } from "node:crypto";
@@ -123,6 +123,7 @@ function seedConductor(root, instance, name, workspacePath, workspaceId, at) {
       sessionId,
       heartbeatAt: at,
       startedAt: at,
+      ...fixtureAttachment(instance),
       interests: { scopes: [], negotiations: [] },
       subscribedTopics: [],
       workspace: { id: workspaceId, path: workspacePath, host: "codex", label: name },
@@ -351,8 +352,8 @@ test("conductorFor & ConductorClaimEvent: two clones isolated by gitCommonDir an
   const instB = "codex:clone-b:bbbbbbbbbbbb";
   const instMirrored = "codex:remote-a:cccccccccccc";
 
-  seedConductor(root, instA, "Cond-A", repoA, bindA.workspaceId, at);
-  seedConductor(root, instB, "Cond-B", repoB, bindB.workspaceId, at);
+  const sessA = seedConductor(root, instA, "Cond-A", repoA, bindA.workspaceId, at);
+  const sessB = seedConductor(root, instB, "Cond-B", repoB, bindB.workspaceId, at);
   // Mirrored presence pointing at repoA path must be excluded when gitCommonDir is set.
   writeFileSync(
     join(root, "presence", "session-mirrored.json"),
@@ -372,17 +373,19 @@ test("conductorFor & ConductorClaimEvent: two clones isolated by gitCommonDir an
   );
 
   // Claims stamped with each clone's gitCommonDir stay strictly isolated even on shared workspaceId.
-  seedClaimHistory(root, {
+  seedVerifiedClaim(root, {
     type: "claim",
     workspaceId: bindA.workspaceId,
     instance: instA,
+    sessionId: sessA.sessionId,
     at: "2026-01-01T00:00:00.000Z",
     gitCommonDir: bindA.gitCommonDir,
   });
-  seedClaimHistory(root, {
+  seedVerifiedClaim(root, {
     type: "claim",
     workspaceId: bindB.workspaceId,
     instance: instB,
+    sessionId: sessB.sessionId,
     at: "2026-01-01T00:01:00.000Z",
     gitCommonDir: bindB.gitCommonDir,
   });

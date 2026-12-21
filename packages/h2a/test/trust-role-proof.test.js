@@ -13,7 +13,7 @@
  * Fictitious instances/repos only; live pids are short-lived node children
  * spawned by this file and always reaped.
  */
-import { fixtureAttachment, fixtureProvider, fixtureCommit, seedClaimHistory } from "./helpers/claim-history.js";
+import { fixtureAttachment, fixtureProvider, fixtureCommit, seedClaimHistory, seedVerifiedClaim } from "./helpers/claim-history.js";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -125,7 +125,12 @@ function fixture(t) {
 }
 
 function liveMainRow(fx, alive, overrides = {}) {
+  const inst = overrides.instance ?? INSTANCE;
+  const attachment = Object.hasOwn(overrides, "providerTransport") || Object.hasOwn(overrides, "providerEvidence")
+    ? {}
+    : fixtureAttachment(inst);
   return row({
+    ...attachment,
     pid: alive.pid,
     startTime: alive.startTime,
     bootId: REAL_BOOT,
@@ -134,11 +139,12 @@ function liveMainRow(fx, alive, overrides = {}) {
   });
 }
 
-function seedClaim(fx, instance = INSTANCE) {
-  seedClaimHistory(fx.root, {
+function seedClaim(fx, instance = INSTANCE, sessionId = "sess:main") {
+  seedVerifiedClaim(fx.root, {
     type: "claim",
     workspaceId: fx.binding.workspaceId,
     instance,
+    sessionId,
     at: new Date().toISOString(),
     gitCommonDir: fx.binding.gitCommonDir,
   });
@@ -411,7 +417,7 @@ test("verifier rejects unclaimed and rival-claimed conductors, and duplicate nam
   rmSync(presencePath(fx.root, "sess:rival"));
   rmSync(presencePath(fx.root, "sess:main"));
   rmSync(join(fx.root, "governance", "conductor-claims.jsonl"));
-  seedClaim(fx);
+  seedClaim(fx, INSTANCE, "sess:named");
   writeRow(fx.root, liveMainRow(fx, alive, { sessionId: "sess:named", instance: INSTANCE, name: "boss" }));
   writeRow(fx.root, liveMainRow(fx, alive, { sessionId: "sess:named2", instance: OTHER, name: "boss" }));
   const dupName = verifyConductorRoleProofSync(mcpInput(fx, { sessionId: "sess:named" }));
@@ -438,6 +444,7 @@ test("verifier blocks another instance elected at the same main root under a leg
 
 function successorRow(fx, overrides = {}) {
   return row({
+    ...fixtureAttachment(overrides.instance ?? INSTANCE),
     sessionId: "sess:new",
     pid: process.pid,
     startTime: observeProcess(process.pid).startTime,
@@ -475,7 +482,7 @@ test("publishLocked: clean respawn supersedes a dead owner and keeps its claim",
   const fx = fixture(t);
   const dead = await deadProcess();
   writeRow(fx.root, liveMainRow(fx, dead, { sessionId: "sess:old" }));
-  seedClaim(fx);
+  seedClaim(fx, INSTANCE, "sess:new");
   const result = writePresenceSuperseding(fx.root, successorRow(fx));
   assert.equal(result.liveConflict, undefined);
   assert.deepEqual(result.superseded, ["sess:old"]);
@@ -582,7 +589,7 @@ test("hasCloserConductor is exported and detects an elected conductor between an
   const fx = fixture(t);
   const alive = spawnAlive(t);
   writeRow(fx.root, liveMainRow(fx, alive, { sessionId: "sess:inner", instance: OTHER }));
-  seedClaim(fx, OTHER);
+  seedClaim(fx, OTHER, "sess:inner");
   const live = listPresence(fx.root, { sweep: false });
   const ancestor = join(fx.dir, "repo").replace(/\/repo$/, "");
   assert.equal(ancestor, fx.dir);
@@ -686,14 +693,16 @@ test("B3: a second local clone that claimed earlier cannot refuse this clone's c
     bootId: REAL_BOOT,
     workspace: { id: fx.bindingB.workspaceId, path: fx.repoB, host: "codex", label: "clone-b" },
   }));
-  seedClaimHistory(fx.root, {
+  seedVerifiedClaim(fx.root, {
     type: "claim", workspaceId: fx.binding.workspaceId, instance: OTHER,
+    sessionId: "sess:clone-b",
     at: "2026-01-01T00:00:00.000Z", gitCommonDir: fx.bindingB.gitCommonDir,
   });
   const aliveA = spawnAlive(t);
   writeRow(fx.root, liveMainRow(fx, aliveA));
-  seedClaimHistory(fx.root, {
+  seedVerifiedClaim(fx.root, {
     type: "claim", workspaceId: fx.binding.workspaceId, instance: INSTANCE,
+    sessionId: "sess:main",
     at: "2026-01-01T00:01:00.000Z", gitCommonDir: fx.binding.gitCommonDir,
   });
   const result = verifyConductorRoleProofSync(mcpInput(fx));
@@ -771,8 +780,9 @@ test("B6: field case #936 stop then resume — the stopped CLI blocks neither th
     sessionId: "sess:main",
     launchContext: { cwd: fx.repo, command: "h2a run fixture", nativePty: { session: "h2a-fixture", cliPid: cli.pid } },
   }));
-  seedClaimHistory(fx.root, {
+  seedVerifiedClaim(fx.root, {
     type: "claim", workspaceId: fx.binding.workspaceId, instance: INSTANCE,
+    sessionId: "sess:main",
     at: "2026-01-01T00:00:00.000Z", gitCommonDir: fx.binding.gitCommonDir,
   });
   assert.equal(verifyConductorRoleProofSync(mcpInput(fx)).ok, true, "the live conductor proves its role");
@@ -788,6 +798,7 @@ test("B6: field case #936 stop then resume — the stopped CLI blocks neither th
 
   const resumed = spawnAlive(t);
   const written = writePresenceSuperseding(fx.root, row({
+    ...fixtureAttachment(INSTANCE),
     sessionId: "sess:resumed",
     instance: INSTANCE,
     pid: resumed.pid,
@@ -800,7 +811,10 @@ test("B6: field case #936 stop then resume — the stopped CLI blocks neither th
   const claimed = claim(fx.root, { instance: INSTANCE, workspaceId: fx.binding.workspaceId });
   assert.match(claimed.error, /trust-caller-unverified|conflict/);
   assert.equal(listConductorClaims(fx.root).length, 1);
-  assert.equal(verifyConductorRoleProofSync(mcpInput(fx, { sessionId: "sess:resumed" })).ok, true);
+  // A v1 claim is bound to its original sessionId ("sess:main"), so a new
+  // sessionId ("sess:resumed") cannot inherit the verified seat without re-claiming.
+  const resumedProof = verifyConductorRoleProofSync(mcpInput(fx, { sessionId: "sess:resumed" }));
+  assert.deepEqual([resumedProof.ok, resumedProof.code], [false, "trust-not-conductor"]);
 });
 
 test("B6: a lingering dead presence never outranks the live replacement", async (t) => {
@@ -808,8 +822,9 @@ test("B6: a lingering dead presence never outranks the live replacement", async 
   const dead = await deadProcess();
   const alive = spawnAlive(t);
   writeRow(fx.root, liveMainRow(fx, dead, { sessionId: "sess:stopped" }));
-  seedClaimHistory(fx.root, {
+  seedVerifiedClaim(fx.root, {
     type: "claim", workspaceId: fx.binding.workspaceId, instance: INSTANCE,
+    sessionId: "sess:main",
     at: "2026-01-01T00:00:00.000Z", gitCommonDir: fx.binding.gitCommonDir,
   });
   writeRow(fx.root, liveMainRow(fx, alive, { sessionId: "sess:live", instance: RESUMED }));
