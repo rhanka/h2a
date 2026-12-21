@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { Command } from "../../h2a-runtime/node_modules/commander/index.js";
+const { Command } = createRequire(new URL("../../h2a-runtime/package.json", import.meta.url))("commander");
 import {
   isRemoteControlEnabled,
   isRemoteControlKilledByEnv,
