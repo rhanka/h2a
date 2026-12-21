@@ -445,7 +445,7 @@ import { operatorBreak as operatorBreakToCore } from "./identity-operator-break.
 // load-time edge of this barrel — isolated installs of this package have
 // no core beside them.
 import { guardConvWriters } from "./conv-guard.js";
-import { swapPaneTool } from "./run-into.js";
+import { intoFlagRefusal, swapPaneTool } from "./run-into.js";
 import { nativeAgentPresence, NativeSessionEmptyPtyError } from "./native-agent-presence.js";
 import {
   handleClaudeHook,
@@ -7064,7 +7064,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
     )
     .option(
       "--into <pane>",
-      "replace the tool in an existing pane (native PTY or tmux session) and update its registry/pin entries in place",
+      "replace the tool in an existing pane (native PTY or tmux session) and update its registry/pin entries in place; the pane keeps its host, name and session class",
     )
     .option(
       "--launch-budget-ms <ms>",
@@ -7230,6 +7230,18 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
           process.exitCode = 2;
           return;
         }
+        if (opts.into !== undefined) {
+          const refusal = intoFlagRefusal({
+            headless: opts.headless, vibeHeadless, promptStdin: opts.promptStdin,
+            count: opts.count, name: opts.name, background: opts.background,
+            tmux: opts.tmux, json: opts.json, launchBudgetMs: opts.launchBudgetMs,
+          });
+          if (refusal) {
+            process.stderr.write(`[h2a] ${refusal}\n`);
+            process.exitCode = 2;
+            return;
+          }
+        }
         if (vibeHeadless) {
           if (opts.role !== undefined && opts.role !== "build" && opts.role !== "review") {
             process.stderr.write("[h2a] Vibe headless is reserved for delegated builds and reviews\n");
@@ -7277,23 +7289,39 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
           );
         }
         if (opts.into !== undefined) {
-          if (opts.headless || (opts.count !== undefined && opts.count !== "1") || opts.promptStdin) {
-            process.stderr.write("[h2a] --into requires a single interactive session without --headless or --prompt-stdin\n");
-            process.exitCode = 2;
-            return;
-          }
           const runModel = opts.model !== undefined ? (resolveGatewayModelAlias(opts.model) ?? opts.model) : undefined;
-          const swapped = await swapPaneTool({
+          const launchGatewayMode = resolveResumedGatewayMode(profile, gatewayMode, undefined, undefined);
+          // Persist the new launch's pins like enrollFromRun; `bare` is only
+          // known after gateway env injection inside buildArgs, so it fills
+          // this shared holder before the registry retool reads it.
+          const launchPins: {
+            model?: string; effort?: string; bare?: boolean;
+            gatewayMode?: "gateway" | "direct"; gatewayProvenance?: "explicit";
+          } = {
+            ...(runModel && (profile === "muse" || profile === "claude") ? { model: runModel } : {}),
+            ...(opts.effort && profile === "muse" ? { effort: opts.effort } : {}),
+            ...(gatewayMode !== "auto" ? { gatewayMode: launchGatewayMode, gatewayProvenance: "explicit" as const } : {}),
+          };
+          let swapped: Awaited<ReturnType<typeof swapPaneTool>>;
+          try {
+          swapped = await swapPaneTool({
             pane: opts.into,
             profile,
             command: localCliCommand(profile),
             ...(path ? { cwd: resolve(path) } : {}),
             ...(opts.resume !== undefined ? { convId: opts.resume } : {}),
+            ...(opts.force ? { force: true } : {}),
+            launchPins,
+            fetchRemoteSessions: async () => {
+              const url = getConfiguredRemoteOptional();
+              return url ? await listRemoteSessions(url) : [];
+            },
+            prepareResume: (targetCwd) => prepareClaudeResumeRestore(profile, opts.resume, [], targetCwd),
             buildArgs: async (targetCwd, targetName) => {
-              const launchGatewayMode = resolveResumedGatewayMode(profile, gatewayMode, undefined, undefined);
               await injectLlmMeshGatewayEnv(launchGatewayMode, true, targetName, profile);
               const preflight = resolveHumanTrustPreflight(profile, targetCwd);
               const useBare = resolveClaudeBare(profile, bareChoiceFromOptions(opts));
+              if (profile === "claude") launchPins.bare = useBare;
               const base = structuredLaunch && isAgentLaunchProfile(profile)
                 ? buildAgentLaunchArgs({
                     profile,
@@ -7310,22 +7338,23 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
               return [...base, ...trustPreflightArgs(preflight)];
             },
           });
+          } catch (error) {
+            process.stderr.write(`[h2a] cannot swap into ${opts.into}: ${(error as Error).message}\n`);
+            process.exitCode = 1;
+            return;
+          }
           if (!swapped.ok) {
-            process.stderr.write(`[h2a] cannot swap into ${opts.into}: ${swapped.reason}\n`);
+            process.stderr.write(swapped.swapped
+              ? `[h2a] warning: ${swapped.reason}\n`
+              : `[h2a] cannot swap into ${opts.into}: ${swapped.reason}\n`);
             process.exitCode = 1;
             return;
           }
           if (swapped.pinResult && !swapped.pinResult.ok) {
             process.stderr.write(`[h2a] warning: registry updated, but config pin update failed: ${swapped.pinResult.reason}\n`);
           }
-          if (opts.json) {
-            process.stdout.write(`${JSON.stringify({
-              ok: true, state: "swapped", pane: swapped.name, host: swapped.host,
-              profile, tool: swapped.entry.tool, id: swapped.entry.id,
-              ...(swapped.entry.convId ? { convId: swapped.entry.convId } : {}),
-              ...(swapped.entry.pid !== undefined ? { pid: swapped.entry.pid } : {}),
-            })}\n`);
-            return;
+          for (const warning of swapped.warnings ?? []) {
+            process.stderr.write(`[h2a] warning: ${warning}\n`);
           }
           process.stderr.write(`[h2a] swapped ${swapped.name} (${swapped.entry.id}) to ${swapped.entry.tool}${swapped.entry.convId ? ` (--resume ${swapped.entry.convId})` : ""}\n`);
           if (opts.attach !== false) {
