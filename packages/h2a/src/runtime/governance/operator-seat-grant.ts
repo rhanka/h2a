@@ -93,7 +93,7 @@ function activeKeyMatches(store: LocalStore, instance: string, keyId: string): s
   return undefined;
 }
 
-function verifyGrantRow(row: ConductorClaimEvent, store: LocalStore): boolean {
+export function verifyGrantRow(row: ConductorClaimEvent, store: LocalStore): boolean {
   if (!row.grantor || !row.grantee || !row.signature) return false;
   if (row.grantor.instance.includes("~")) return false;
   if (canonicalAddress(row.grantor.instance) === canonicalAddress(row.grantee.instance)) return false;
@@ -103,7 +103,7 @@ function verifyGrantRow(row: ConductorClaimEvent, store: LocalStore): boolean {
   return verifyCanonical(unsignedBody(row), row.signature, pem);
 }
 
-function verifyRevokeRow(row: ConductorClaimEvent, grant: ConductorClaimEvent, store: LocalStore): boolean {
+export function verifyRevokeRow(row: ConductorClaimEvent, grant: ConductorClaimEvent, store: LocalStore): boolean {
   if (!row.grantor || !grant.grantee || !row.signature) return false;
   if (row.grantor.instance.includes("~")) return false;
   if (canonicalAddress(row.grantor.instance) === canonicalAddress(grant.grantee.instance)) return false;
@@ -458,29 +458,44 @@ export function grantConductorSeat(input: GrantConductorSeatInput) {
   if (grantorKeyId === granteeKeyId) throw new Error("operator-grant-self-forbidden");
 
   const machineId = readTrustMachineId();
+  if (!machineId) throw new Error("claim-clone-ambiguous");
+  const matchesBindingId = (b: { workspaceId: string; legacyWorkspaceId: string }, id: string) =>
+    canonicalAddress(id) === canonicalAddress(b.workspaceId) ||
+    canonicalAddress(id) === canonicalAddress(b.legacyWorkspaceId);
   const sessions = listPresence(canonical, { sweep: false, now: nowMs });
-  const initialCandidates = sessions.filter(s =>
+  const liveForInstance = sessions.filter(s =>
     s.mirroredAt === undefined && s.state !== "closed" && s.state !== "expired" &&
     Date.parse(s.heartbeatAt) <= nowMs &&
     canonicalAddress(s.instance) === canonicalAddress(input.instance) &&
     s.workspace?.path !== undefined && s.workspace?.id !== undefined &&
-    (!input.workspaceId || canonicalAddress(s.workspace.id) === canonicalAddress(input.workspaceId)) &&
     liveOwnerOk(s, {})
   );
-  const wsPath = input.workspacePath ?? (initialCandidates.length === 1 ? initialCandidates[0]!.workspace!.path : undefined);
-  if (!wsPath || !machineId) throw new Error("claim-clone-ambiguous");
-  const binding = resolveLocalRepoBinding(wsPath, machineId, env);
-  if (!binding) throw new Error("claim-clone-ambiguous");
+  let binding = input.workspacePath ? resolveLocalRepoBinding(input.workspacePath, machineId, env) : undefined;
+  if (input.workspacePath && !binding) throw new Error("claim-clone-ambiguous");
+  if (!binding) {
+    const byCommon = new Map<string, NonNullable<ReturnType<typeof resolveLocalRepoBinding>>>();
+    for (const p of new Set(liveForInstance.map(s => s.workspace!.path!))) {
+      const b = resolveLocalRepoBinding(p, machineId, env);
+      if (!b || b.isLinkedWorktree || b.targetReal !== b.repoMainRoot) continue;
+      if (input.workspaceId && !matchesBindingId(b, input.workspaceId)) continue;
+      if (!byCommon.has(b.gitCommonDir)) byCommon.set(b.gitCommonDir, b);
+    }
+    if (byCommon.size === 1) binding = [...byCommon.values()][0]!;
+    else if (byCommon.size === 0 && liveForInstance.length === 1) {
+      binding = resolveLocalRepoBinding(liveForInstance[0]!.workspace!.path!, machineId, env);
+    }
+    if (!binding) throw new Error("claim-clone-ambiguous");
+  }
   if (binding.isLinkedWorktree || binding.targetReal !== binding.repoMainRoot) {
     throw new Error("trust-not-main-root");
   }
-  if (input.workspaceId && canonicalAddress(input.workspaceId) !== canonicalAddress(binding.workspaceId)) {
+  if (input.workspaceId && !matchesBindingId(binding, input.workspaceId)) {
     throw new Error("claim-clone-ambiguous");
   }
   const { workspaceId, gitCommonDir, legacyWorkspaceId, repoMainRoot } = binding;
-  const matching = initialCandidates.filter(s =>
+  const matching = liveForInstance.filter(s =>
     safeRealpath(s.workspace!.path!) === repoMainRoot &&
-    canonicalAddress(s.workspace!.id!) === canonicalAddress(workspaceId) &&
+    matchesBindingId(binding!, s.workspace!.id!) &&
     (!input.sessionId || s.sessionId === input.sessionId)
   );
   if (matching.length !== 1) throw new Error("trust-presence-not-live");
