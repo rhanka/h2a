@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { loadRegistry, type RegistryEntry } from "./registry.js";
-import { findPaneEntryIndex, swapPaneTool } from "./run-into.js";
+import { findPaneEntryIndex, intoFlagRefusal, retoolRegistryEntryInPlace, swapPaneTool } from "./run-into.js";
 
 const tempDirs: string[] = [];
 
@@ -313,6 +313,70 @@ describe("swapPaneTool (h2a run <cli> --into <pane>)", () => {
     const entries = readEntries(registryPath);
     expect(entries).toHaveLength(1);
     expect(entries[0]).toMatchObject({ id: "ops", tool: "agy", kind: "local-tmux", tmuxSession: "h2a-ops", convId: NEW_CONV, pid: 7777 });
+  });
+
+  it("refuses --into flag combinations a swap cannot honour, including every headless form", () => {
+    expect(intoFlagRefusal({})).toBeUndefined();
+    expect(intoFlagRefusal({ count: "1" })).toBeUndefined();
+    expect(intoFlagRefusal({ headless: true })).toContain("headless");
+    // Vibe build form: --prompt-stdin + detached + role build, no --headless flag.
+    expect(intoFlagRefusal({ vibeHeadless: true })).toContain("headless");
+    expect(intoFlagRefusal({ promptStdin: true })).toContain("--prompt-stdin");
+    expect(intoFlagRefusal({ count: "3" })).toContain("--count");
+    expect(intoFlagRefusal({ name: "other" })).toContain("--name");
+    expect(intoFlagRefusal({ background: true })).toContain("--background");
+    expect(intoFlagRefusal({ tmux: true })).toContain("--tmux");
+    expect(intoFlagRefusal({ json: true })).toContain("--json");
+    expect(intoFlagRefusal({ launchBudgetMs: "5000" })).toContain("--launch-budget-ms");
+  });
+
+  it("persists the [path] cwd override and the new launch pins in the same locked retool", () => {
+    const { registryPath } = makeEnv();
+    writeRegistry(registryPath, [claudeNativeRow()]);
+    const res = retoolRegistryEntryInPlace({
+      registryPath, pane: "kvm", tool: "muse", cwd: "/workspace/other", pid: 8888,
+      pidStartTime: 4242, pidBootId: "55555555-5555-4555-8555-555555555555",
+      launchPins: { model: "muse-wonder-full-1.0", effort: "high" },
+      now: "2026-12-21T22:00:00.000Z",
+    });
+    expect(res.ok).toBe(true);
+    const row = readEntries(registryPath)[0]!;
+    expect(row).toMatchObject({
+      cwd: "/workspace/other", tool: "muse", pid: 8888,
+      model: "muse-wonder-full-1.0", effort: "high",
+    });
+    expect(row).not.toHaveProperty("bare");
+    expect(row).not.toHaveProperty("gatewayMode");
+  });
+
+  it("deletes the dead pid triple when the respawn cannot report the new pid", () => {
+    const { registryPath } = makeEnv();
+    writeRegistry(registryPath, [claudeNativeRow()]);
+    const res = retoolRegistryEntryInPlace({ registryPath, pane: "kvm", tool: "agy", now: "2026-12-21T22:05:00.000Z" });
+    expect(res.ok).toBe(true);
+    const row = readEntries(registryPath)[0]!;
+    for (const gone of ["pid", "pidStartTime", "pidBootId"]) expect(row).not.toHaveProperty(gone);
+  });
+
+  it("clears a durable owner-stop posture on an explicit swap, like a named resume", () => {
+    const { registryPath } = makeEnv();
+    writeRegistry(registryPath, [claudeNativeRow({
+      restorePolicy: "manual", restorePolicyRevision: 3,
+      stopIntent: {
+        opId: "op-stop-1", revision: 3, state: "effect.succeeded",
+        requestedAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z", convId: OLD_CONV,
+      },
+    })]);
+    const res = retoolRegistryEntryInPlace({
+      registryPath, pane: "kvm", tool: "muse", pid: 9999, pidStartTime: 111, pidBootId: "66666666-6666-4666-8666-666666666666",
+      now: "2026-12-21T22:10:00.000Z",
+    });
+    expect(res.ok).toBe(true);
+    const row = readEntries(registryPath)[0]!;
+    expect(row.restorePolicy).toBe("auto");
+    expect(row.restorePolicyRevision).toBe(4);
+    expect(row.restorePolicyUpdatedAt).toBe("2026-12-21T22:10:00.000Z");
+    expect(row.stopIntent).toMatchObject({ opId: "op-stop-1", revision: 4, state: "effect.reconciled" });
   });
 
   it("flags ambiguous panes instead of guessing", () => {
