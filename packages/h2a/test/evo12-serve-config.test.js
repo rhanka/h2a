@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { buildHostedConfigFromEnv } from "../dist/runtime/mcp-http/serve.js";
+import { buildHostedConfigFromEnv } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-http/serve";
 
 test("buildHostedConfigFromEnv: requires PUBLIC_BASE_URL, defaults claude.ai redirects + port", () => {
   assert.throws(() => buildHostedConfigFromEnv({}), /PUBLIC_BASE_URL/);

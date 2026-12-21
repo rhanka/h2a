@@ -13,7 +13,7 @@ import {
   executeH2aRunWithSpawn,
   handleH2aRun,
   validateH2aRunRequest,
-} from "../dist/runtime/mcp/index.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/index";
 import {
   chainRelauncher,
   headlessDriver,
@@ -28,11 +28,11 @@ import {
   checkAgyTrustPrecheckSync,
   h2aTrustApprovalsPath,
   withAgyStartQueueAsync,
-} from "../dist/runtime/onboarding-core.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/onboarding-core";
 import { runTrustAgyCommand, runTrustInitBaselineCommand } from "../../h2a-runtime/dist/trust-cli.js";
 import { renderTerminalScreen } from "../../h2a-runtime/dist/native-terminal/screen.js";
-import { localTmuxLoopWakeDriver } from "../dist/runtime/loop/engine/adapters.js";
-import { createH2aPtyActuator } from "../dist/runtime/drive/pty-actuator.js";
+import { localTmuxLoopWakeDriver } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/loop/engine/adapters";
+import { createH2aPtyActuator } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/drive/pty-actuator";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 const BIN_JS = resolve(REPO_ROOT, "packages", "h2a", "dist", "bin.js");

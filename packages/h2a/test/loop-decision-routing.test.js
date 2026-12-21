@@ -5,10 +5,10 @@ import { join } from "node:path";
 import test from "node:test";
 
 import { EventStore, Track } from "@sentropic/track";
-import { buildActionSink } from "../dist/runtime/loop/engine/adapters.js";
-import { loopRefLocator, planLoopTick } from "../dist/runtime/loop/engine/decision.js";
-import { executePlan } from "../dist/runtime/loop/engine/execute.js";
-import { createObjectiveLoop } from "../dist/runtime/loop/index.js";
+import { buildActionSink } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/loop/engine/adapters";
+import { loopRefLocator, planLoopTick } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/loop/engine/decision";
+import { executePlan } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/loop/engine/execute";
+import { createObjectiveLoop } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/loop/index";
 
 const EMPTY_AGENTS = { degraded: false, agents: [] };
 const EMPTY_PRESENCE = { byInstance: new Map() };

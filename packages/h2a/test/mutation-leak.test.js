@@ -13,12 +13,12 @@ import {
   withPresenceMutationAsync,
   establishWriterControl,
   resolveMutationFlock,
-} from "../dist/runtime/handover/mutation.js";
-import { LaunchJournal } from "../dist/runtime/handover/launch-memo.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/mutation";
+import { LaunchJournal } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/launch-memo";
 import {
   handleH2aRun,
   executeH2aRunWithSpawn,
-} from "../dist/runtime/mcp/agent-launch.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/agent-launch";
 
 const IDENTITY = { machineId: "1".repeat(32), bootId: randomUUID(), pidNamespace: "1", nsNet: "1", pid: process.pid, startTime: 1 };
 

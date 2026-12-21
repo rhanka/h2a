@@ -11,7 +11,7 @@
  * `reassertPresence` directly.
  */
 import { seedClaimHistory } from "./helpers/claim-history.js";
-import { captureLegacyClaimCutoff } from "../dist/runtime/governance/index.js";
+import { captureLegacyClaimCutoff } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/governance/index";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { join } from "node:path";
@@ -19,11 +19,11 @@ import test from "node:test";
 
 import {
   listConductorClaims
-} from "../dist/runtime/governance/claims.js";
-import { conductorFor } from "../dist/runtime/governance/conductor.js";
-import { SessionRegistry } from "../dist/runtime/mcp/sessions.js";
-import { readPresence, writePresence } from "../dist/runtime/local-files/presence.js";
-import { localStorePaths, presenceFile } from "../dist/runtime/local-files/paths.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/governance/claims";
+import { conductorFor } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/governance/conductor";
+import { SessionRegistry } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/sessions";
+import { readPresence, writePresence } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/presence";
+import { localStorePaths, presenceFile } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/paths";
 
 const INSTANCE = "codex:swarm:cccccccccccc";
 const OTHER = "claude:swarm:dddddddddddd";

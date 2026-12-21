@@ -38,11 +38,11 @@ const DIST = join(HERE, "..", "dist");
 const BIN = join(DIST, "bin.js");
 
 const { runCli } = await import("../dist/index.js");
-const { UpgradeStore } = await import("../dist/runtime/upgrade/h4-store.js");
-const { publishState } = await import("../dist/runtime/handover/state.js");
-const { prefixLayout } = await import("../dist/runtime/handover/authority.js");
-const { createManifest } = await import("../src/runtime/handover/image.js");
-const { digest } = await import("../src/runtime/handover/wire.js");
+const { UpgradeStore } = await import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/upgrade/h4-store");
+const { publishState } = await import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/state");
+const { prefixLayout } = await import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/authority");
+const { createManifest } = await import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/image");
+const { digest } = await import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/wire");
 
 // ---------------------------------------------------------------------------
 // Native-signal accounting (case n): no upgrade path may stop, restart or
@@ -247,7 +247,7 @@ function mkFixture(t) {
 // state a second `upgrade --to` must start from. Without it the engine
 // (correctly) refuses a second begin with `upgrade_in_progress`.
 async function completeTransaction(fixture, upgradeId) {
-  const { readState, replaceState } = await import("../dist/runtime/handover/state.js");
+  const { readState, replaceState } = await import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/state");
   const path = join(fixture.managedRoot, "state", "upgrade", "transactions", `${upgradeId}.json`);
   const record = readState(path, "upgradeTransaction");
   assert.ok(record, "setup transaction must exist");
@@ -564,7 +564,7 @@ test("LOT-1 (k): upgrade --to selects build B and a reconnect loads B", async (t
   assert.equal(envelope.selectedVersion, "0.98.7");
   assert.equal(envelope.selectedBuildId, "build-b");
   // Durable selection names B.
-  const { resolveSelectedEntry } = await import("../dist/runtime/handover/selection.js");
+  const { resolveSelectedEntry } = await import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/selection");
   const resolved = resolveSelectedEntry(fixture.installation);
   assert.equal(resolved.selection.buildId, "build-b");
   assert.equal(resolved.selection.packageVersion, "0.98.7");
@@ -598,7 +598,7 @@ test("LOT-1 (l): upgrade --to a version without an H4 controller is refused pre-
   assert.match(bad.err, /controller_protocol_incompatible/, "refusal named");
   assert.deepEqual(snapshotTree(join(fixture.managedRoot, "state")), journalBefore2, "zero journal mutation");
   // Durable selection still names A.
-  const { resolveSelectedEntry } = await import("../dist/runtime/handover/selection.js");
+  const { resolveSelectedEntry } = await import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/selection");
   assert.equal(resolveSelectedEntry(fixture.installation).selection.buildId, "build-a");
   assert.equal(registry.tarballHits().length, 0);
 });
@@ -693,7 +693,7 @@ test("LOT-1 (m): mcp-serve --auto-upgrade converges through the H4 pass", { time
     }
     assert.fail(`detached worker produced no selection\n--- serve log ---\n${logTail}\n--- worker stamp ---\n${stamp}`);
   }
-  const { resolveSelectedEntry } = await import("../dist/runtime/handover/selection.js");
+  const { resolveSelectedEntry } = await import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/selection");
   assert.equal(resolveSelectedEntry(fixture.installation).selection.buildId, "build-b");
   assert.equal(registry.tarballHits().length, 0, "automatic pass fetches zero tarballs");
   assert.equal(

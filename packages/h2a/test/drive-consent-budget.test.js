@@ -7,10 +7,10 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { startEventLoopWorkProbe } from './helpers/event-loop-work.js';
 import { appendJournalEntry, createJournalEntry, createLocalStore, signCanonical } from '../dist/index.js';
-import { consentPairId } from '../dist/runtime/drive/consent.js';
-import { negotiationJournalFile } from '../dist/runtime/local-files/paths.js';
-import { MCP_IDENTITY_TIMEOUT_MS } from '../dist/runtime/mcp/identity-state.js';
-import { startCentralMcpServer } from '../dist/runtime/mcp-central.js';
+import { consentPairId } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/drive/consent';
+import { negotiationJournalFile } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/paths';
+import { MCP_IDENTITY_TIMEOUT_MS } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/identity-state';
+import { startCentralMcpServer } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central';
 
 function setup(t) {
   const root = fs.mkdtempSync(join(tmpdir(), 'consent-budget-'));

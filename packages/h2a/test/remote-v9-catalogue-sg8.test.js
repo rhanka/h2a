@@ -19,7 +19,7 @@ import {
   projectJoinedCatalogueRow,
   setSessionExcluded,
   setShareOptIn
-} from "../dist/runtime/remote-agent/index.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/index";
 
 const H2A_WIRE_FIXTURE = JSON.parse(
   readFileSync(new URL("./fixtures/sg8-h2a-to-wire-row.json", import.meta.url), "utf8")

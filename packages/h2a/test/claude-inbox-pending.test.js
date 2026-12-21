@@ -6,9 +6,9 @@ import { join } from "node:path";
 import test from "node:test";
 import { signEnvelope } from "@sentropic/h2a";
 import { createLocalStore, createMcpServer } from "../dist/index.js";
-import { recordIdentityAlias } from "../dist/runtime/identity/migration.js";
-import { inboxDir } from "../dist/runtime/local-files/paths.js";
-import { sharedNotificationPoller } from "../dist/runtime/mcp/notifications.js";
+import { recordIdentityAlias } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/identity/migration";
+import { inboxDir } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/paths";
+import { sharedNotificationPoller } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/notifications";
 
 const self = "claude:orchard:111111111111", sibling = "claude:orchard:222222222222";
 const unknown = { pending: null, asOf: null };

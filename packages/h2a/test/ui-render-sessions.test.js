@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { startCentralMcpServer, H2A_MCP_CENTRAL_ENDPOINT_ENV, loadUiRenderAssets } from "../dist/index.js";
-import { authenticatedHttpRequest } from "../dist/runtime/handover/authenticated-http.js";
+import { authenticatedHttpRequest } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/authenticated-http";
 
 // Same supported central path as ui-render-transports: the challenge/proof
 // envelope (unsigned direct posts are refused with 401). Shapes below are

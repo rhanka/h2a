@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { digest } from '../packages/h2a/src/runtime/handover/wire.js';
+import { digest } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/wire';
 
 const exec = promisify(execFile);
 const lockPath = fileURLToPath(new URL('./release/native-toolchain.lock.json', import.meta.url));

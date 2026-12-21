@@ -6,8 +6,8 @@ import { PassThrough } from "node:stream";
 import test from "node:test";
 
 import { createLocalStore, writePresence } from "../dist/index.js";
-import * as notificationsModule from "../dist/runtime/mcp/notifications.js";
-import { runMcpStdio } from "../dist/runtime/mcp/stdio.js";
+import * as notificationsModule from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/notifications";
+import { runMcpStdio } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/stdio";
 
 const { NotificationDispatcher } = notificationsModule;
 

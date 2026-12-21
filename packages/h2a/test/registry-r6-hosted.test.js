@@ -6,7 +6,7 @@ import test from "node:test";
 import { runCli } from "../dist/index.js";
 
 async function loadLib() {
-  return import("../dist/registry/hosted.js");
+  return import("@sentropic/cluster-mesh/workstation/local/h2a/registry/hosted");
 }
 
 function streams() {
@@ -19,7 +19,7 @@ function streams() {
   };
 }
 
-const { H2A_HOSTED_READONLY_TOOLS } = await import("../dist/runtime/mcp-http/readonly-allowlist.js");
+const { H2A_HOSTED_READONLY_TOOLS } = await import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-http/readonly-allowlist");
 
 async function loadManifests() {
   const { readFileSync } = await import("node:fs");

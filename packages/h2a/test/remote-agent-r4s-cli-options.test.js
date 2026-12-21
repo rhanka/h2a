@@ -5,11 +5,11 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { runCli, runRemoteSessionVerb } from "../dist/cli.js";
-import { generateNodeKey } from "../dist/runtime/remote-agent/index.js";
+import { generateNodeKey } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/index";
 import {
   killRunnerWorkerProcessGroup,
   readRemoteRunnerRecord
-} from "../dist/runtime/remote-agent/runner-control.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/runner-control";
 
 // The CLI this suite spawns, named EXPLICITLY: `process.argv[1]` in this process
 // is the test file, so an inherited entry would make every worker re-run it.

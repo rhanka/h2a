@@ -6,7 +6,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { createH2aRunLauncher, executeH2aRun, executeH2aRunWithAsyncSpawn } from "../packages/h2a/dist/runtime/mcp/agent-launch.js";
+import { createH2aRunLauncher, executeH2aRun, executeH2aRunWithAsyncSpawn } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/agent-launch";
 import { NativeTerminalClient } from "../packages/h2a-runtime/dist/native-terminal/client.js";
 import { stripAnsi } from "../packages/h2a-runtime/dist/native-terminal/op.js";
 import { paneIsReady } from "../packages/h2a-runtime/dist/prompt-delivery.js";

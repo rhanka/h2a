@@ -5,7 +5,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { runCli } from "../dist/index.js";
-import { cmdRegistryBridge } from "../dist/registry/cli-registry.js";
+import { cmdRegistryBridge } from "@sentropic/cluster-mesh/workstation/local/h2a/registry/cli-registry";
 // NOTE: bridgeCentralAttachmentAdmitted is imported dynamically inside the
 // LOT-3 tests so the pre-fix RED is scoped to them (missing export), not a
 // whole-file load failure.
@@ -325,7 +325,7 @@ async function serveBinary(t, dir, lock, env, lines, extraArgs = []) {
 }
 
 test("LOT-3 admission: shared-central attaches only with qualified Claude, enabled central and a local marker", async () => {
-  const { bridgeCentralAttachmentAdmitted } = await import("../dist/runtime/mcp-central-policy.js");
+  const { bridgeCentralAttachmentAdmitted } = await import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central-policy");
   await withTempDir(async (dir) => {
     let root = join(dir, "serve-root");
     mkdirSync(root, { recursive: true });

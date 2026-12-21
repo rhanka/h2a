@@ -6,8 +6,8 @@ import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { cmdRegistryBridge } from "../dist/registry/cli-registry.js";
-import { provisionBridgeLock } from "../dist/registry/bridge-lock.js";
+import { cmdRegistryBridge } from "@sentropic/cluster-mesh/workstation/local/h2a/registry/cli-registry";
+import { provisionBridgeLock } from "@sentropic/cluster-mesh/workstation/local/h2a/registry/bridge-lock";
 
 const SHIM_SCRIPT = fileURLToPath(new URL("../scripts/h2a-bridge-shim.mjs", import.meta.url));
 const BIN = fileURLToPath(new URL("../dist/bin.js", import.meta.url));
@@ -160,7 +160,7 @@ test("the bridge shim refuses to relay under the direct opt-in and names the dir
   // Provision the plugin-default lock so the shim currently RELAYS (spawns the
   // h2a child and exits with its code): the refusal must come from the new
   // direct-stdio guard, not from an unrelated earlier failure.
-  const { defaultPluginBridgeLockPath } = await import("../dist/registry/bridge-lock.js");
+  const { defaultPluginBridgeLockPath } = await import("@sentropic/cluster-mesh/workstation/local/h2a/registry/bridge-lock");
   await withEnv(f.env, async () => {
     provisionBridgeLock(defaultPluginBridgeLockPath("claude", "default"));
     const run = spawnSync(process.execPath, [SHIM_SCRIPT, "registry-bridge", "serve", "--host", "claude", "--profile", "default"], {
@@ -184,7 +184,7 @@ test("the bridge shim refuses to relay under the direct opt-in and names the dir
 });
 
 test("the central refusal text names the implemented direct opt-in and reconcile verb", async t => {
-  const { handleConductorClaim } = await import("../dist/runtime/mcp/handlers.js");
+  const { handleConductorClaim } = await import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/handlers");
   const f = fixture(t);
   const result = handleConductorClaim(f.root, { instance: "claude:fixture:aaaaaaaaaaaa", workspacePath: f.repo },
     { transport: "central", env: { H2A_SESSION_CLASS: "human" } });
@@ -205,7 +205,7 @@ test("the bridge shim serves MCP direct stdio in-process when h2a is a symlink t
     t.after(() => chmodSync(BIN, priorMode));
   }
   symlinkSync(BIN, join(binDir, "h2a"));
-  const { defaultPluginBridgeLockPath } = await import("../dist/registry/bridge-lock.js");
+  const { defaultPluginBridgeLockPath } = await import("@sentropic/cluster-mesh/workstation/local/h2a/registry/bridge-lock");
   await withEnv(f.env, async () => {
     provisionBridgeLock(defaultPluginBridgeLockPath("claude", "default"));
     const run = spawnSync(process.execPath, [SHIM_SCRIPT, "registry-bridge", "serve", "--host", "claude", "--profile", "default"], {

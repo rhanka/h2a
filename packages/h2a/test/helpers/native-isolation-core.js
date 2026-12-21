@@ -29,8 +29,8 @@ import fs, {
 import os from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { createHash } from "node:crypto";
-import { verifyImage } from "../../src/runtime/handover/image.js";
-import { digest } from "../../src/runtime/handover/wire.js";
+import { verifyImage } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/image";
+import { digest } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/wire";
 import { resolveAttestedAlias } from "../../../../scripts/test-sandbox-contract.mjs";
 
 const REPO_ROOT = resolve(import.meta.dirname, "../../../..");

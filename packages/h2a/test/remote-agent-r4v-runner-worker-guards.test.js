@@ -14,7 +14,7 @@ import {
   readRemoteRunnerRecord,
   resolveRunnerWorkerEntry,
   spawnRemoteRunnerWorker
-} from "../dist/runtime/remote-agent/runner-control.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/runner-control";
 
 // RULING H2A-RA §2.2 + diag-691. The lanes died of UNREAPED detached workers:
 // `up` spawned `process.argv[1]`, which inside a test is the TEST FILE, so every

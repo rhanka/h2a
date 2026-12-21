@@ -6,8 +6,8 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createServer } from 'node:net';
 import test from 'node:test';
-import { startCentralMcpServer } from '../dist/runtime/mcp-central.js';
-import { centralOperator } from '../dist/runtime/mcp-central-operator.js';
+import { startCentralMcpServer } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central';
+import { centralOperator } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central-operator';
 import { initialize, qualifiedShim, spawnShim } from './helpers/mh-l1-shim.js';
 
 function fixture() {

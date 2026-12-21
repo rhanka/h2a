@@ -38,10 +38,10 @@ import {
   verifySignedDriveInstruction,
   writePresence,
 } from "../dist/index.js";
-import { deletePresence, readPresence } from "../dist/runtime/local-files/presence.js";
+import { deletePresence, readPresence } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/presence";
 import { NativeTerminalClient } from "../../h2a-runtime/dist/native-terminal/client.js";
 import { enroll } from "../../h2a-runtime/dist/registry.js";
-import { resolveLiveIdentity } from "../dist/runtime/identity/live.js";
+import { resolveLiveIdentity } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/identity/live";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const H2A_BIN = join(HERE, "../dist/bin.js");

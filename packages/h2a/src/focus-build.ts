@@ -210,8 +210,8 @@ export interface FocusReleaseBundleOutcome {
 }
 
 import { inlineLocalImages } from './focus-inline-images.js';
-import { extractFocusRefusals, type FocusExtractedRefusal } from './runtime/mcp/focus-refusals.js';
-export { extractFocusRefusals, type FocusExtractedRefusal } from './runtime/mcp/focus-refusals.js';
+import { extractFocusRefusals, type FocusExtractedRefusal } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/focus-refusals';
+export { extractFocusRefusals, type FocusExtractedRefusal } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/focus-refusals';
 
 function readPackageVersion(): string {
   try {

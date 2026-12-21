@@ -8,7 +8,7 @@ import test, { after, before } from "node:test";
 import { promisify } from "node:util";
 import { sharedPackCandidates } from "./helpers/shared-pack-candidates.mjs";
 import { runCli } from "../dist/index.js";
-import { cmdRegistryBridge } from "../dist/registry/cli-registry.js";
+import { cmdRegistryBridge } from "@sentropic/cluster-mesh/workstation/local/h2a/registry/cli-registry";
 
 // LOT-4B shipped plugin declarations (SP-01 -> RQ-08, RQ-12, RQ-16, RQ-17).
 // The tarball is packed once per file run and shared by the extraction cases.
@@ -208,7 +208,7 @@ function writeLegacyPluginDir(dir) {
 test("LOT-4B (e): plugin install records the receipt and edits nothing", async () => {
   // NOTE: defaultPluginBridgeLockPath is imported dynamically so the
   // pre-fix RED is scoped to these tests, not a whole-file load failure.
-  const { defaultPluginBridgeLockPath } = await import("../dist/registry/bridge-lock.js");
+  const { defaultPluginBridgeLockPath } = await import("@sentropic/cluster-mesh/workstation/local/h2a/registry/bridge-lock");
   await withIsolatedHome(async () => {
     await withTempDir(async (dir) => {
       const config = join(dir, "mcp.json");
@@ -288,7 +288,7 @@ test("LOT-4B (e): plugin install after a file receipt refuses as duplicate mecha
 });
 
 test("LOT-4B (e): plugin install against a legacy mcp-serve plugin refuses", async () => {
-  const { defaultPluginBridgeLockPath } = await import("../dist/registry/bridge-lock.js");
+  const { defaultPluginBridgeLockPath } = await import("@sentropic/cluster-mesh/workstation/local/h2a/registry/bridge-lock");
   await withIsolatedHome(async () => {
     await withTempDir(async (dir) => {
       const config = join(dir, "mcp.json");
@@ -337,7 +337,7 @@ test("LOT-4B (e): the shipped claude plugin verifies through the plugin flow", a
 });
 
 test("LOT-4B (f): serve without --lock resolves the provisioned default lock", async () => {
-  const { defaultPluginBridgeLockPath } = await import("../dist/registry/bridge-lock.js");
+  const { defaultPluginBridgeLockPath } = await import("@sentropic/cluster-mesh/workstation/local/h2a/registry/bridge-lock");
   await withIsolatedHome(async () => {
     await withTempDir(async (dir) => {
       const config = join(dir, "mcp.json");
@@ -373,7 +373,7 @@ test("LOT-4B (f): serve without --lock resolves the provisioned default lock", a
 });
 
 test("LOT-4B (f): serve without --lock and no lock anywhere refuses missing_lock", async () => {
-  const { defaultPluginBridgeLockPath } = await import("../dist/registry/bridge-lock.js");
+  const { defaultPluginBridgeLockPath } = await import("@sentropic/cluster-mesh/workstation/local/h2a/registry/bridge-lock");
   await withIsolatedHome(async () => {
     const expected = defaultPluginBridgeLockPath("claude", "default");
     assert.ok(!existsSync(expected));
@@ -394,8 +394,8 @@ test("LOT-4B (f): serve without --lock and no lock anywhere refuses missing_lock
 });
 
 test("LOT-4B (g): shipped plugin bytes preserve the qualified tool set", async () => {
-  const { qualifiedToolId } = await import("../dist/registry/host-bootstrap.js");
-  const { H2A_CLI_MCP_TOOL_DESCRIPTORS } = await import("../dist/runtime/mcp/tools.js");
+  const { qualifiedToolId } = await import("@sentropic/cluster-mesh/workstation/local/h2a/registry/host-bootstrap");
+  const { H2A_CLI_MCP_TOOL_DESCRIPTORS } = await import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/tools");
   const names = H2A_CLI_MCP_TOOL_DESCRIPTORS.map((tool) => tool.name);
   const legacyEntry = { command: "h2a", args: ["mcp-serve", "--host", "claude", "--wake", "auto"] };
   for (const [host, rel] of [["claude", ".claude-plugin/registry.mcp.json"], ["codex", ".codex-plugin/registry.mcp.json"]]) {

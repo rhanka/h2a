@@ -5,7 +5,7 @@ import { join, resolve } from "node:path";
 import test from "node:test";
 import { pathToFileURL } from "node:url";
 
-import { scopedMkdtemp } from "../src/runtime/scoped-temp.mjs";
+import { scopedMkdtemp } from "@sentropic/h2a-runtime/scoped-temp";
 
 const REPO_ROOT = resolve(import.meta.dirname, "../../..");
 

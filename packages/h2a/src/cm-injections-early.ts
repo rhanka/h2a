@@ -1,0 +1,44 @@
+/**
+ * Load-time-read seams of the cluster-mesh local runtime (big-bang P9).
+ *
+ * Copied modules read these collections while they themselves evaluate —
+ * `H2A_CLI_MCP_TOOL_DESCRIPTORS` spreads `TRACK_READ_TOOL_DESCRIPTORS`
+ * (`runtime/mcp/tools`), `TRACK_READ_TOOL_NAMES` maps it
+ * (`runtime/mcp/server`), and `V2_FLAG_VERB` spreads `V2_KEYS`
+ * (`runtime/subcontractors/webjobs-cli-verbs`). They must therefore be
+ * registered before any copied module evaluates, from a leaf module whose
+ * only dependencies are the seam registry and the provider leaves — never
+ * from the main composition root, whose own dependency subtree evaluates
+ * copied modules first. `cm-injections.ts` imports this module first;
+ * registration here is fully synchronous (the webjobs leaves are small
+ * static modules, exactly as the pre-move subcontractor code imported
+ * them). Port types widen host payloads where the real implementations
+ * are narrower; the pass-through adapter only re-types the boundary.
+ */
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import {
+  hostPathsFromPackageRoot,
+  registerHostPaths,
+  registerTrackMcp,
+  registerWebjobs,
+  registerWebjobsAuth,
+  registerWebjobsProc,
+} from "@sentropic/cluster-mesh/workstation/local/h2a";
+import * as webjobs from "@sentropic/h2a-runtime/subcontractors/webjobs";
+import * as webjobsAuth from "@sentropic/h2a-runtime/subcontractors/webjobs-auth";
+import * as webjobsProc from "@sentropic/h2a-runtime/subcontractors/webjobs-proc";
+import { TRACK_READ_TOOL_DESCRIPTORS, callTrackReadTool } from "@sentropic/track/mcp";
+
+// Seam 18 (P8b): real h2a package-root asset/entrypoint paths. This
+// module compiles to `dist/cm-injections-early.js`, so the installed
+// `@sentropic/h2a` root (holding `dist/`, `focus-kit/`, `registry/`,
+// `vendor/`, `focus-app/`) is one level up.
+registerHostPaths(hostPathsFromPackageRoot(join(dirname(fileURLToPath(import.meta.url)), "..")));
+registerTrackMcp({
+  descriptors: TRACK_READ_TOOL_DESCRIPTORS,
+  callTool: (source, name, args) => callTrackReadTool(source as Parameters<typeof callTrackReadTool>[0], name, args),
+});
+registerWebjobs(webjobs);
+registerWebjobsAuth(webjobsAuth);
+registerWebjobsProc(webjobsProc);

@@ -52,11 +52,11 @@ import {
   readPresence,
   updatePresence,
   writePresence
-} from "../dist/runtime/local-files/presence.js";
-import { SessionRegistry } from "../dist/runtime/mcp/sessions.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/presence";
+import { SessionRegistry } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/sessions";
 // The PRODUCTION tail reader (the tests above inject their own), and the wiring
 // that decides whether to follow the host title at all.
-import { defaultHostNameReaders } from "../dist/runtime/identity/readers.js";
+import { defaultHostNameReaders } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/identity/readers";
 import { resolveAutoOpen } from "../dist/index.js";
 
 // ─── Helpers ──────────────────────────────────────────────────────────────

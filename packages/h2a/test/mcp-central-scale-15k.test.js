@@ -3,10 +3,10 @@ import fs, { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileS
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { canonicalBytes, digest, sign } from "../dist/runtime/handover/wire.js";
-import * as admission from "../dist/runtime/handover/admission.js";
-import { authenticatedHttpRequest } from "../dist/runtime/handover/authenticated-http.js";
-import { startCentralMcpServer } from "../dist/runtime/mcp-central.js";
+import { canonicalBytes, digest, sign } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/wire";
+import * as admission from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/admission";
+import { authenticatedHttpRequest } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/authenticated-http";
+import { startCentralMcpServer } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central";
 import { randomUUID } from "node:crypto";
 
 function mkFixture(prefix = "h2a-l5a-") {

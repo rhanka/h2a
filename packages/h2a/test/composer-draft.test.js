@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { paneIsReady } from "../dist/runtime/onboarding-core.js";
+import { paneIsReady } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/onboarding-core";
 
 // Invented rendered rows, including the blank spacer used by some terminal widths.
 const muse = "  muse-spark-1.3-contributor · high · ~/orchard";
@@ -15,7 +15,7 @@ const rule = "──────────────────";
 test("current_composer_draft_beats_ready_glyph_and_old_prompts", async () => {
   const screen = `❯\n${muse}\n◆ Result\n❯ unfinished note\n${muse}`;
   assert.equal(paneIsReady(screen, "muse"), true);
-  const { detectComposerDraft } = await import("../dist/runtime/composer-draft.js");
+  const { detectComposerDraft } = await import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/composer-draft");
   assert.equal(detectComposerDraft(screen, "muse"), "occupied");
   assert.equal(detectComposerDraft(screen), "occupied");
   assert.equal(detectComposerDraft(`❯ old question\n◆ Result\n ❯\n${muse}`, "muse"), "clear");
@@ -30,7 +30,7 @@ for (const [profile, prompt, footer, paste] of [
   ["vibe", ">", vibe, "[Pasted text #1 +4 lines]"],
 ]) {
   test(`${profile} bounds the active composer at the footer`, async () => {
-    const { detectComposerDraft } = await import("../dist/runtime/composer-draft.js");
+    const { detectComposerDraft } = await import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/composer-draft");
     const history = `${prompt} ${paste}\n${footer}\nCompleted.\n`;
     const clean = `${history}${prompt}  \r\n${footer}\r\n  \r\n`;
     assert.equal(detectComposerDraft(clean, profile), "clear");
@@ -60,7 +60,7 @@ for (const [profile, prompt, footer, paste] of [
 }
 
 test("unlabelled frames and clipped status lines still identify a composer", async () => {
-  const { detectComposerDraft } = await import("../dist/runtime/composer-draft.js");
+  const { detectComposerDraft } = await import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/composer-draft");
   for (const screen of [
     `${rule}\n❯ unfinished\n${rule}`, `❯\n${muse}\n❯`,
     box("│ > unfinished   │"), "❯\n  ⏵⏵ a", ">\n  ? fo", ">\n  shif",
@@ -70,7 +70,7 @@ test("unlabelled frames and clipped status lines still identify a composer", asy
 });
 
 test("a scrolled Muse draft survives a clipped or annotated footer", async () => {
-  const { detectComposerDraft } = await import("../dist/runtime/composer-draft.js");
+  const { detectComposerDraft } = await import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/composer-draft");
   for (const screen of [
     "  wrapped line 1\n  wrapped line 2\n  muse-spark-1.3 · high ·",
     `  wrapped line 1\n${muse} [Pasted text #3 +4 lines]`,
@@ -81,7 +81,7 @@ test("a scrolled Muse draft survives a clipped or annotated footer", async () =>
 });
 
 test("a trailing prompt cannot erase wrapped or scrolled input", async () => {
-  const { detectComposerDraft } = await import("../dist/runtime/composer-draft.js");
+  const { detectComposerDraft } = await import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/composer-draft");
   for (const first of ["❯ first line\nunindented continuation", "  line 2\n  line 3"]) {
     const screen = `${first}\n❯\n${muse}`;
     assert.equal(detectComposerDraft(screen, "muse"), "occupied");
@@ -90,7 +90,7 @@ test("a trailing prompt cannot erase wrapped or scrolled input", async () => {
 });
 
 test("agy requires matching rules and a complete two-line status", async () => {
-  const { detectComposerDraft } = await import("../dist/runtime/composer-draft.js");
+  const { detectComposerDraft } = await import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/composer-draft");
   const footer = " ? for shortcuts    auto  · Gemini 4 Hydrogen · xhigh\n         (Google AI Ultra)";
   const clean = ` ${rule}\n >\n ${rule}\n${footer}`;
   for (const profile of ["agy", undefined]) {
@@ -104,7 +104,7 @@ test("agy requires matching rules and a complete two-line status", async () => {
 });
 
 test("framed prompts require complete borders and no continuation", async () => {
-  const { detectComposerDraft } = await import("../dist/runtime/composer-draft.js");
+  const { detectComposerDraft } = await import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/composer-draft");
   for (const [profile, footer] of [["agy", shortcuts], ["vibe", vibe], ["claude", "? for shortcuts    ⏵⏵ auto mode on"]]) {
     const framed = (body) => `${box(body)}\n${footer}`;
     const clean = framed("│ >              │");
@@ -122,7 +122,7 @@ test("framed prompts require complete borders and no continuation", async () => 
 });
 
 test("only qualified layouts can return clear", async () => {
-  const { detectComposerDraft } = await import("../dist/runtime/composer-draft.js");
+  const { detectComposerDraft } = await import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/composer-draft");
   assert.equal(detectComposerDraft(` ❯\n\n${muse}`), "clear");
   assert.equal(detectComposerDraft(`›\n\n${codex}`, "codex"), "clear");
   assert.equal(detectComposerDraft("❯\nclaude · ~/orchard", "claude"), "clear");

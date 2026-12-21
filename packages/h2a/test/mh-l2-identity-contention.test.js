@@ -8,8 +8,8 @@ import { tmpdir } from 'node:os';
 import { fork, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
-import { identityKeyPaths, resolveLiveIdentityAsync } from '../dist/runtime/identity/live.js';
-import { establishWriterControl, updateWriterControl, withWriterMutation, writerDirectory } from '../dist/runtime/handover/mutation.js';
+import { identityKeyPaths, resolveLiveIdentityAsync } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/identity/live';
+import { establishWriterControl, updateWriterControl, withWriterMutation, writerDirectory } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/mutation';
 
 const test = (name, fn) => {
   if (!process.env.MH_L2_IDENTITY_CASE || name === process.env.MH_L2_IDENTITY_CASE) nodeTest(name, fn);

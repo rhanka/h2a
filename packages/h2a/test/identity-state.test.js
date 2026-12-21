@@ -20,7 +20,7 @@ import { labRoot } from "./helpers/mcp-fix-lab.js";
 import { qualifiedEnvironment } from "./helpers/qual-env.js";
 import test from "node:test";
 
-import { createIdentityController } from "../dist/runtime/mcp/index.js";
+import { createIdentityController } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/index";
 
 /** A worker double whose `onResolved` callback the test drives manually. */
 function fakeWorker() {

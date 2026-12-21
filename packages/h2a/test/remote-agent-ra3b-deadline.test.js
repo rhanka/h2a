@@ -8,7 +8,7 @@ import {
   createTerminalInput,
   nativeCatalogueSid,
   writeCatalogueIdsIndex
-} from "../dist/runtime/remote-agent/index.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/index";
 
 // RA-3b (BRIEF §7.1–§7.4, §7.6; RED test 6 + ADDENDUM M5): the workstation
 // enforces the per-lease deadline itself, with a suspend-aware clock, and

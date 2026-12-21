@@ -6,7 +6,7 @@ import {
   parseTrunkReadyAuthority,
   readTrunkReadyAuthority,
   serializeTrunkReadyAuthority
-} from "../dist/runtime/remote-agent/index.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/index";
 
 // H2A-RA r4 (BRIEF §4 `ready`, §7 deadlines, §10 non-resurrection), tests
 // RA-R4-10 and RA-R4-11.

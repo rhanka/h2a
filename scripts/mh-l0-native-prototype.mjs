@@ -5,7 +5,7 @@ import { createRequire } from 'node:module';
 import { mkdirSync, cpSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { createHash } from 'node:crypto';
-import { digest } from '../packages/h2a/src/runtime/handover/wire.js';
+import { digest } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/wire';
 const exec = promisify(execFile);
 const hash = (path) => `sha256:${createHash('sha256').update(readFileSync(path)).digest('hex')}`;
 

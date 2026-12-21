@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readlinkSync, readFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { npmLab } from './helpers/mh-l0-npm-lab.js';
-import { observeEntry, checkEntry } from '../src/runtime/handover/entry.js';
+import { observeEntry, checkEntry } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/entry';
 
 test('BX/U09 foundation: npm replaces a registered managed entry; all canonical-entry phases defer', async (t) => {
   const lab = await npmLab();

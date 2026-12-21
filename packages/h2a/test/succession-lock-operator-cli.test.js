@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
-import { makeLockRec, readLockHolder } from "../dist/runtime/local-files/succession-lock.js";
+import { makeLockRec, readLockHolder } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/succession-lock";
 
 const bin = fileURLToPath(new URL("../dist/bin.js", import.meta.url));
 function fixture(fn) {

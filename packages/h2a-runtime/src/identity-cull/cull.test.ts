@@ -15,7 +15,7 @@ import { withIdentityFenceSync } from "./identity-fence.js";
 // parser accepts as a live-holder lock (and release it back to absent).
 // Relative dist import on purpose: no package literal, test-only, the
 // shipped cull.js never names the core package.
-import { readIdentityLock } from "../../../h2a/dist/runtime/local-files/identity-fence.js";
+import { readIdentityLock } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/identity-fence";
 
 const scratchRoots: string[] = [];
 

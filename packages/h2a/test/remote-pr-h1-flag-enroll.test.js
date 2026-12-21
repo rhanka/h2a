@@ -16,8 +16,8 @@ import {
   runRemoteControlVerb,
   runRemoteControlVerbAsync,
   setShareOptIn
-} from "../dist/runtime/remote-agent/index.js";
-import { resolveRemoteControlEnabled } from "../dist/runtime/remote-agent/flag.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/index";
+import { resolveRemoteControlEnabled } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/flag";
 import { registerClusterCommand } from "../../h2a-runtime/dist/sentropic/cluster-registry.js";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");

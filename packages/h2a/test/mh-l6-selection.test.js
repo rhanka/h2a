@@ -3,10 +3,10 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { join } from 'node:path';
 import { installationFixture } from './helpers/mh-l6-installation.js';
-import { readState, publishState, replaceState } from '../src/runtime/handover/state.js';
-import { digest } from '../src/runtime/handover/wire.js';
-import { acquirePrefixLock } from '../dist/runtime/local-files/succession-lock.js';
-const { UpgradeStore } = await import('../dist/runtime/upgrade/h4-store.js').catch(e => {
+import { readState, publishState, replaceState } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/state';
+import { digest } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/wire';
+import { acquirePrefixLock } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/succession-lock';
+const { UpgradeStore } = await import('@sentropic/cluster-mesh/workstation/local/h2a/runtime/upgrade/h4-store').catch(e => {
   if (e.code !== 'ERR_MODULE_NOT_FOUND') throw e; return {};
 });
 const test = (name, fn) => { if (!process.env.MH_L6_CASE || name === process.env.MH_L6_CASE) nodeTest(name, fn); };

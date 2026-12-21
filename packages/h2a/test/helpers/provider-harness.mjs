@@ -27,8 +27,8 @@ if (process.argv[2] === "launcher") {
   execFileSync(process.execPath, [process.env.HARNESS, "server"], { stdio: "inherit" });
 } else {
   const { createMcpServer, listConductorClaims, listPresence } = await import("../../dist/index.js");
-  const { durableWorkspaceId } = await import("../../dist/runtime/identity/workspace-id.js");
-  const { canonicalBytes } = await import("../../dist/runtime/handover/wire.js");
+  const { durableWorkspaceId } = await import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/identity/workspace-id");
+  const { canonicalBytes } = await import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/wire");
   const fixture = JSON.parse(readFileSync("launch.json", "utf8"));
   const instance = `${host}:fixture:aaaaaaaaaaaa`, sessionId = "sess:fixture";
   let attemptId = "generation-1";

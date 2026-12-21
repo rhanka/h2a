@@ -3,12 +3,12 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { digest } from '../src/runtime/handover/wire.js';
-import { createManifest } from '../src/runtime/handover/image.js';
-import { publishState, readState, replaceState } from '../src/runtime/handover/state.js';
+import { digest } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/wire';
+import { createManifest } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/image';
+import { publishState, readState, replaceState } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/state';
 
 test('QF A+B starters should verify absolute selected entry, reject pause and refuse implicit old-image fallback', async () => {
-  const { resolveSelectedEntry, starterPlan } = await import('../src/runtime/handover/selection.js');
+  const { resolveSelectedEntry, starterPlan } = await import('@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/selection');
   const dir = fs.mkdtempSync(join(tmpdir(), 'mh-l2-selection-'));
   try {
     const images = join(dir, 'images'), state = join(dir, 'state');

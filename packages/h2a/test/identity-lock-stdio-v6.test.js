@@ -5,7 +5,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { resolveLiveIdentity } from '../dist/runtime/identity/live.js';
+import { resolveLiveIdentity } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/identity/live';
 
 test('B incident: the real MCP JSON-RPC stdio transport reaches identity_ready within ten seconds and reclaims the old identity',async()=>{
  const dir=fs.mkdtempSync(join(tmpdir(),'idlock-stdio-'));const root=join(dir,'store');let child;

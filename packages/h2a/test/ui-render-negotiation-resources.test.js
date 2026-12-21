@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { readInlineModule } from "../dist/runtime/mcp/ui-render/inline.js";
+import { readInlineModule } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/ui-render/inline";
 
 import {
   CATALOG_MIME_TYPE,

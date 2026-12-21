@@ -10,7 +10,7 @@ const test = (name, body) => {
 };
 async function api() {
   let module;
-  try { module = await import('../src/runtime/upgrade/physical-installation.js'); }
+  try { module = await import('@sentropic/cluster-mesh/workstation/local/h2a/runtime/upgrade/physical-installation'); }
   catch (error) { if (error.code !== 'ERR_MODULE_NOT_FOUND') throw error; }
   assert.equal(typeof module?.inspectLegacyInstallation, 'function', 'physical npm evidence must exist before adoption');
   return module;

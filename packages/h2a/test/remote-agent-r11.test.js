@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import * as remote from "../dist/runtime/remote-agent/index.js";
+import * as remote from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/index";
 import * as peerHelpers from "./helpers/remote-trunk-peer.js";
 
 function basePresence(overrides = {}) {

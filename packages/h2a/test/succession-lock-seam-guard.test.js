@@ -136,7 +136,7 @@ test("T-guard: dist, the npm pack tarball and package exports cannot load the se
     types: "./dist/runtime/agy-claude.d.ts",
     import: "./dist/runtime/agy-claude.js"
   });
-  const agyContract = await import("@sentropic/h2a/agy-claude");
+  const agyContract = await import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/agy-claude");
   assert.equal(typeof agyContract.normalizeAgyEffort, "function");
   for (const name of ["__test", "PrefixLockHooks", "PrefixLockHookContext"]) {
     assert.equal(Object.hasOwn(agyContract, name), false);

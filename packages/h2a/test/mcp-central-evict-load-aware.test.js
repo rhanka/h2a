@@ -10,17 +10,17 @@ import { setTimeout as delay } from "node:timers/promises";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import * as admission from "../dist/runtime/handover/admission.js";
-import { launchCentral } from "../dist/runtime/handover/launch.js";
-import { installationForEntry, physicalPrefixForEntry } from "../dist/runtime/handover/selection.js";
-import { centralDaemonEnvironment } from "../dist/runtime/mcp-central-start.js";
+import * as admission from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/admission";
+import { launchCentral } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/launch";
+import { installationForEntry, physicalPrefixForEntry } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/selection";
+import { centralDaemonEnvironment } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central-start";
 import { runCentralMcpServe } from "../dist/cli.js";
-import { scopedMkdtemp } from "../dist/runtime/scoped-temp.mjs";
-import { acquirePreclaim } from "../dist/runtime/handover/authority.js";
-import { establishWriterControl } from "../dist/runtime/handover/mutation.js";
-import { classifyDurableProcFrame } from "../dist/runtime/handover/proc-identity.js";
-import { publishState, replaceState } from "../dist/runtime/handover/state.js";
-import { digest } from "../dist/runtime/handover/wire.js";
+import { scopedMkdtemp } from "@sentropic/h2a-runtime/scoped-temp";
+import { acquirePreclaim } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/authority";
+import { establishWriterControl } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/mutation";
+import { classifyDurableProcFrame } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/proc-identity";
+import { publishState, replaceState } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/state";
+import { digest } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/wire";
 
 const linux = process.platform === "linux" ? {} : { skip: "central MCP requires Linux /proc semantics" };
 

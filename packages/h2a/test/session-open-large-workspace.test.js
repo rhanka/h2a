@@ -11,9 +11,9 @@ import { setTimeout as delay } from "node:timers/promises";
 import {
   appendJournalEntry, createEnvelope, createJournalEntry, createLocalStore, signCanonical, signEnvelope
 } from "../dist/index.js";
-import { consentPairId, consentScope } from "../dist/runtime/drive/consent.js";
-import { negotiationJournalFile } from "../dist/runtime/local-files/paths.js";
-import { runMcpStdio } from "../dist/runtime/mcp/stdio.js";
+import { consentPairId, consentScope } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/drive/consent";
+import { negotiationJournalFile } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/paths";
+import { runMcpStdio } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/stdio";
 import { startEventLoopWorkProbe } from "./helpers/event-loop-work.js";
 import { qualifiedEnvironment } from "./helpers/qual-env.js";
 

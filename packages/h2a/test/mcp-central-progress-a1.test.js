@@ -4,10 +4,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-import { createCentralProgress } from "../dist/runtime/central-progress.js";
-import { authenticatedHttpRequest } from "../dist/runtime/handover/authenticated-http.js";
-import { mutationLockAsync, readLockQueueSnapshot } from "../dist/runtime/handover/mutation.js";
-import { startCentralMcpServer } from "../dist/runtime/mcp-central.js";
+import { createCentralProgress } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/central-progress";
+import { authenticatedHttpRequest } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/authenticated-http";
+import { mutationLockAsync, readLockQueueSnapshot } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/mutation";
+import { startCentralMcpServer } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central";
 
 const IDLE_QUEUE = { depth: 0, holderSeq: 0, holderLabel: null };
 

@@ -9,7 +9,7 @@ import { createHash } from 'node:crypto';
 import { exerciseTypedIdReuse } from './mh-l1-transport.js';
 import { promisify } from 'node:util';
 import { createRequire, syncBuiltinESMExports } from 'node:module';
-import { verifyImage } from '../../src/runtime/handover/image.js';
+import { verifyImage } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/image';
 
 const exec = promisify(cp.execFile), json = path => JSON.parse(fs.readFileSync(path));
 const releaseArtifacts = new Map(), artifactRoots = new Set();

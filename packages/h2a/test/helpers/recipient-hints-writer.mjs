@@ -2,7 +2,7 @@
 import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
-import { rememberRecipient } from '../../dist/runtime/local-files/recipient-hints.js';
+import { rememberRecipient } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/recipient-hints';
 
 const [root, id, mode] = process.argv.slice(2);
 const dir = join(root, 'recipient-hints');

@@ -39,7 +39,7 @@ test("claude_never_builds_a_driver_with_stale_flags_or_targets", async t => {
   t.after(() => hook.deregister());
   const { runMcpServe } = await import("../dist/cli.js");
   const { calls } = await import(spy);
-  const { captureCentralAttachment } = await import("../dist/runtime/mcp-central-context.js");
+  const { captureCentralAttachment } = await import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central-context");
   for (const [host, wake] of [["codex", "auto"], ["claude", "auto"], ["claude", "native"],
     ["claude", "local-tmux"], ["claude", "logging"]]) {
     const dir = scratch(t);
@@ -90,9 +90,9 @@ exit 1
 });
 
 test("repair_preserves_upgrade_and_legacy_939", async t => {
-  const { centralResidueReport } = await import("../dist/runtime/mcp-central-operator.js");
-  const { provisionBridgeLock, rotateBridgeLock } = await import("../dist/registry/bridge-lock.js");
-  const { installBridgeEntry, renderBridgeEntry } = await import("../dist/registry/host-bootstrap.js");
+  const { centralResidueReport } = await import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central-operator");
+  const { provisionBridgeLock, rotateBridgeLock } = await import("@sentropic/cluster-mesh/workstation/local/h2a/registry/bridge-lock");
+  const { installBridgeEntry, renderBridgeEntry } = await import("@sentropic/cluster-mesh/workstation/local/h2a/registry/host-bootstrap");
   const dir = scratch(t);
   const configPath = join(dir, ".mcp.json"), lockPath = join(dir, "bridge.lock.json");
   const read = path => JSON.parse(readFileSync(path, "utf8"));

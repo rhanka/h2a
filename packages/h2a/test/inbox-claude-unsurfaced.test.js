@@ -9,9 +9,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { createLocalStore, writePresence } from "../dist/index.js";
-import { handleSend } from "../dist/runtime/mcp/handlers.js";
-import { NotificationDispatcher } from "../dist/runtime/mcp/notifications.js";
-import { SessionRegistry } from "../dist/runtime/mcp/sessions.js";
+import { handleSend } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/handlers";
+import { NotificationDispatcher } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/notifications";
+import { SessionRegistry } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/sessions";
 
 const SENDER = "claude:sender:111111111111";
 const TARGET = "claude:h2a:222222222222";

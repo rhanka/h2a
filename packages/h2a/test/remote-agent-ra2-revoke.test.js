@@ -14,7 +14,7 @@ import {
   setShareOptIn,
   writeCatalogueIdsIndex,
   typeShareRevocationSignal
-} from "../dist/runtime/remote-agent/index.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/index";
 
 // RA-2 (BRIEF §6, RED test 5): immediate revocation on `h2a remote off <sid>`.
 // Under the allowlist lock the entry is removed, then the running remote agent

@@ -14,28 +14,28 @@ import { PassThrough } from "node:stream";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { bridgeCentralMcpStdio } from "../dist/runtime/mcp-central-client.js";
-import { captureCentralAttachment } from "../dist/runtime/mcp-central-context.js";
-import { canonicalRootPath, currentIdentity, ownerLiveness } from "../dist/runtime/handover/admission.js";
-import { readCentralClientMarker } from "../dist/runtime/mcp-central-discovery.js";
-import { startCentralMcpServer } from "../dist/runtime/mcp-central.js";
-import { ensureCentralForRoot } from "../dist/runtime/mcp-central-start.js";
-import { centralOperator } from "../dist/runtime/mcp-central-operator.js";
-import { centralHandoverTool, runUnmanagedHandover, handoverTracePath } from "../dist/runtime/unmanaged-handover.js";
-import { provisionBridgeLock, readBridgeLock } from "../dist/registry/bridge-lock.js";
+import { bridgeCentralMcpStdio } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central-client";
+import { captureCentralAttachment } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central-context";
+import { canonicalRootPath, currentIdentity, ownerLiveness } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/admission";
+import { readCentralClientMarker } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central-discovery";
+import { startCentralMcpServer } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central";
+import { ensureCentralForRoot } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central-start";
+import { centralOperator } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central-operator";
+import { centralHandoverTool, runUnmanagedHandover, handoverTracePath } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/unmanaged-handover";
+import { provisionBridgeLock, readBridgeLock } from "@sentropic/cluster-mesh/workstation/local/h2a/registry/bridge-lock";
 import { configuration as memoryConfiguration, entry as memoryEntry, fixture as memoryFixture } from "./helpers/engram-memory-contract.js";
-import { ColdAdministration } from "../dist/runtime/handover/administration.js";
-import { HandoverGate, handoverRefusal } from "../dist/runtime/handover/unmanaged-gate.js";
-import { AttachmentParticipant } from "../dist/runtime/handover/participants.js";
-import { DriftSensor } from "../dist/runtime/handover/unmanaged-install.js";
-import { CatalogueView, describeCatalogue } from "../dist/runtime/handover/catalogue.js";
-import { readState, publishState, replaceState } from "../dist/runtime/handover/state.js";
-import { OwnershipRegistry, OperationLedger } from "../dist/runtime/handover/ownership.js";
-import { authenticatedHttpRequest, createAuthenticatedServer, readAuthenticationKey } from "../dist/runtime/handover/authenticated-http.js";
-import { ConnectionAuthentication, FrameVerifier } from "../dist/runtime/handover/authentication.js";
-import { embeddedTools } from "../dist/runtime/mcp-central-descriptor.js";
-import { digest } from "../dist/runtime/handover/wire.js";
-import { createLocalStore } from "../dist/runtime/local-files/index.js";
+import { ColdAdministration } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/administration";
+import { HandoverGate, handoverRefusal } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/unmanaged-gate";
+import { AttachmentParticipant } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/participants";
+import { DriftSensor } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/unmanaged-install";
+import { CatalogueView, describeCatalogue } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/catalogue";
+import { readState, publishState, replaceState } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/state";
+import { OwnershipRegistry, OperationLedger } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/ownership";
+import { authenticatedHttpRequest, createAuthenticatedServer, readAuthenticationKey } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/authenticated-http";
+import { ConnectionAuthentication, FrameVerifier } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/authentication";
+import { embeddedTools } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central-descriptor";
+import { digest } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/wire";
+import { createLocalStore } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/index";
 import { runCentralMcpServe } from "../dist/cli.js";
 import { qualificationRoot } from "./helpers/qual-env.js";
 
@@ -211,7 +211,7 @@ function openShim(world, index, { attachOnly, ensure, fetchCatalogue, session, a
     // Like the product shim: ensure() reuses a healthy central (or starts the
     // installed entry). A shim whose handshake timed out on a starved central
     // goes through it before retrying, so a throwing stub would strand it.
-    ...(attachOnly ? { attachOnly } : { ensure: ensure ?? (async () => { const { launchCentral } = await import("../dist/runtime/handover/launch.js");
+    ...(attachOnly ? { attachOnly } : { ensure: ensure ?? (async () => { const { launchCentral } = await import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/launch");
       await launchCentral({ directory: world.stateDirectory, root: world.root, installation: undefined,
         physicalPrefix: world.prefix, fallbackEntry: world.entry, environment: world.env }); }) }), stderr: { write() {} },
     ...(fetchCatalogue ? { fetchCatalogue } : {}) })
@@ -1083,7 +1083,7 @@ test("Day-1 legacy source (no handover route) drains via drain-status, verified 
   try {
     install(world, "0.0.5-uh.1");
     const legacy = await startLegacyCentral(world);
-    const { launchCentral } = await import("../dist/runtime/handover/launch.js");
+    const { launchCentral } = await import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/launch");
     // A shim's own ensure() resolves the installed entry, like the live bridge.
     const ensure = async () => { await launchCentral({ directory: world.stateDirectory, root: world.root, installation: undefined,
       physicalPrefix: world.prefix, fallbackEntry: world.entry, environment: world.env }); };

@@ -41,7 +41,7 @@ import {
 } from "./webjobs.js";
 import { canonicalJson, deriveWebjobSigner, enrolledKeyIds, enrollmentMap, grantAllows, signWebjobRequest,
   verifyWebjobRequest, webjobGrantScope } from "./webjobs-auth.js";
-import { operatorKeyId } from "../../../h2a/src/runtime/identity/operator-grant.js";
+import { operatorKeyId } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/identity/operator-grant";
 
 /* Scratch dir inside the package (never /tmp, never an overlay). */
 const SCRATCH_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", ".test-scratch", "webjobs");

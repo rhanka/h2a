@@ -9,7 +9,7 @@ import { getStaticTOMLValue, parseForESLint } from 'toml-eslint-parser';
 import YAML from 'yaml';
 import { hash, json } from './cleanse-artifact.mjs';
 import { mcpState, toolVisible } from './cleanse-host-state.mjs';
-import { UNMANAGED_HANDOVER_DEFAULTS } from '../../dist/runtime/unmanaged-handover.js';
+import { UNMANAGED_HANDOVER_DEFAULTS } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/unmanaged-handover';
 
 // Cold-start probe deadline derived from the product's unmanaged-install
 // startup budget (packages/h2a/src/runtime/unmanaged-handover.ts, matching

@@ -16,7 +16,7 @@ import {
   procStartInfo,
   readBootId,
   readHostId
-} from "../dist/runtime/local-files/succession-lock.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/succession-lock";
 
 const STATIC_COMMAND_ENV = { LC_ALL: "C", TZ: "UTC0" };
 let moduleCase = 0;

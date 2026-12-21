@@ -1,4 +1,4 @@
-import { withIdentityFence } from '../../dist/runtime/local-files/identity-fence.js';
+import { withIdentityFence } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/identity-fence';
 
 await withIdentityFence(process.argv[2], async () => {
   const keepAlive = setInterval(() => {}, 10_000);

@@ -30,8 +30,8 @@ import {
   planOrphanIdentityWorkerReap,
   reapOrphanIdentityWorkers,
   readProcTable
-} from "../dist/runtime/handover/identity-worker-reap.js";
-import { startCentralMcpServer } from "../dist/runtime/mcp-central.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/identity-worker-reap";
+import { startCentralMcpServer } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central";
 
 const WORKER = "/usr/lib/node_modules/@sentropic/h2a/dist/runtime/identity/worker.js";
 

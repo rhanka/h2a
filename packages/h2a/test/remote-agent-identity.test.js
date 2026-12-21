@@ -15,7 +15,7 @@ import { join, relative, resolve } from "node:path";
 import test from "node:test";
 
 import { runCli } from "../dist/index.js";
-import { generateNodeKey, loadNodeKey } from "../dist/runtime/remote-agent/index.js";
+import { generateNodeKey, loadNodeKey } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/index";
 import { computeExpectedWET2Fingerprint } from "./helpers/remote-trunk-peer.js";
 
 const H2A_BIN = join(process.cwd(), "packages/h2a/dist/bin.js");

@@ -2,7 +2,7 @@ import nodeTest from 'node:test';
 const test = (name, fn) => { if (!process.env.MH_L3_CASE || process.env.MH_L3_CASE === name) nodeTest(name, fn); };
 import assert from 'node:assert/strict';
 import { Hono } from 'hono';
-import { StreamableHTTPTransport } from '../dist/runtime/mcp/transport/streamable-http.js';
+import { StreamableHTTPTransport } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/transport/streamable-http';
 
 test('cancelled JSON POST should release its response immediately and discard late results before ID reuse', async () => {
   const transport = new StreamableHTTPTransport({ enableJsonResponse: true }), app = new Hono();

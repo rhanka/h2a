@@ -1,8 +1,8 @@
-import { readBridgeLock } from "../registry/bridge-lock.js";
-import { RegistryError } from "../registry/descriptors.js";
-import { MEMORY_PROVIDER_ID, type MemoryProviderRegistration } from "../registry/memory-provider.js";
-import type { ComposeDaemonOptions } from "../registry/sentropic-daemon.js";
-import { readCentralMemoryConfig } from "../runtime/mcp-central-policy.js";
+import { readBridgeLock } from "@sentropic/cluster-mesh/workstation/local/h2a/registry/bridge-lock";
+import { RegistryError } from "@sentropic/cluster-mesh/workstation/local/h2a/registry/descriptors";
+import { MEMORY_PROVIDER_ID, type MemoryProviderRegistration } from "@sentropic/cluster-mesh/workstation/local/h2a/registry/memory-provider";
+import type { ComposeDaemonOptions } from "@sentropic/cluster-mesh/workstation/local/h2a/registry/sentropic-daemon";
+import { readCentralMemoryConfig } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central-policy";
 
 const MEMORY_HOST_CONTRACT = "sentropic.h2a-memory-host/v1";
 const MEMORY_HOST_FACTORY = "createH2AMemoryHostAdapterV1";

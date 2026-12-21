@@ -36,7 +36,7 @@ import {
 } from "../dist/index.js";
 import { buildFocusDossierWithDiagnostics } from "../dist/focus-build.js";
 import { assertWithinBudget, loadRelativeBudget } from "./helpers/load-relative-budget.mjs";
-import { authenticatedHttpRequest } from "../dist/runtime/handover/authenticated-http.js";
+import { authenticatedHttpRequest } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/authenticated-http";
 const CENTRAL_PING_PATH = "/_h2a-central/ping";
 const TEMPLATE_PATH = fileURLToPath(new URL("../focus-kit/dossier.template.json", import.meta.url));
 const TWO_LEVEL_FIXTURE_PATH = fileURLToPath(new URL("./fixtures/focus-2level-27entities.json", import.meta.url));

@@ -5,7 +5,7 @@ const test = (name, body) => {
   if (!process.env.MH_L6_CASE || process.env.MH_L6_CASE === name) nodeTest(name, body);
 };
 async function api() {
-  const module = await import('../dist/runtime/upgrade/upgrade-cli.js').catch(error => {
+  const module = await import('@sentropic/cluster-mesh/workstation/local/h2a/runtime/upgrade/upgrade-cli').catch(error => {
     if (error.code !== 'ERR_MODULE_NOT_FOUND') throw error; return {};
   });
   assert.equal(typeof module?.parseUpgradeCommand, 'function', 'upgrade CLI parser required');

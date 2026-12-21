@@ -6,7 +6,7 @@ import { once } from 'node:events';
 import { hostname,tmpdir } from 'node:os';
 import { join,resolve } from 'node:path';
 import { fileURLToPath,pathToFileURL } from 'node:url';
-import { readIdentityLock } from '../dist/runtime/local-files/identity-fence.js';
+import { readIdentityLock } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/identity-fence';
 const helper=fileURLToPath(new URL('./helpers/identity-election-barrier.mjs',import.meta.url));
 let prefix;
 test.before(()=>{

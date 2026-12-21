@@ -9,11 +9,11 @@ const test = (name, body) => {
   if (!process.env.MH_L6_CASE || process.env.MH_L6_CASE === name) nodeTest(name, body);
 };
 async function api() {
-  const module = await import('../dist/runtime/upgrade/launcher-install.js').catch(error => {
+  const module = await import('@sentropic/cluster-mesh/workstation/local/h2a/runtime/upgrade/launcher-install').catch(error => {
     if (error.code !== 'ERR_MODULE_NOT_FOUND') throw error; return {};
   });
   assert.equal(typeof module?.installManagedLauncher, 'function', 'managed launcher installer required');
-  const bootstrap = await import('../dist/runtime/upgrade/bootstrap-session.js');
+  const bootstrap = await import('@sentropic/cluster-mesh/workstation/local/h2a/runtime/upgrade/bootstrap-session');
   return { ...module, openBootstrapSession: bootstrap.openBootstrapSession };
 }
 function legacy(t) {

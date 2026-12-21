@@ -21,11 +21,11 @@
 
 import { basename, dirname } from "node:path";
 
-import { breakIdentityLockAsOperator } from "./runtime/local-files/identity-fence.js";
+import { breakIdentityLockAsOperator } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/identity-fence";
 import {
   breakLockAsOperator,
   type OperatorBreakResult,
-} from "./runtime/local-files/succession-lock.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/succession-lock";
 
 export const OPERATOR_BREAK_VERB = "__operator-break";
 

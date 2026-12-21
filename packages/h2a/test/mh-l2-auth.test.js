@@ -1,16 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { marker } from './helpers/mh-l0-fixtures.js';
-import { digest } from '../src/runtime/handover/wire.js';
+import { digest } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/wire';
 import fs from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createServer } from 'node:http';
 
 test('M18c should never send an application body when a challenged TCP socket is replaced', async () => {
-  const { ConnectionAuthentication } = await import('../src/runtime/handover/authentication.js');
-  const { authenticatedHttpRequest } = await import('../src/runtime/handover/authenticated-http.js');
-  const { prepareAuthority, currentIdentity } = await import('../src/runtime/handover/admission.js');
+  const { ConnectionAuthentication } = await import('@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/authentication');
+  const { authenticatedHttpRequest } = await import('@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/authenticated-http');
+  const { prepareAuthority, currentIdentity } = await import('@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/admission');
   const dir = fs.mkdtempSync(join(tmpdir(), 'mh-l2-challenge-'));
   let server;
   try {
@@ -34,9 +34,9 @@ test('M18c should never send an application body when a challenged TCP socket is
 });
 
 test('authenticated SSE should preserve UTF-8 across fragmented source chunks before stdout forwarding', async () => {
-  const { ConnectionAuthentication } = await import('../src/runtime/handover/authentication.js');
-  const { authenticatedHttpRequest, createAuthenticatedServer } = await import('../src/runtime/handover/authenticated-http.js');
-  const { prepareAuthority, currentIdentity } = await import('../src/runtime/handover/admission.js');
+  const { ConnectionAuthentication } = await import('@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/authentication');
+  const { authenticatedHttpRequest, createAuthenticatedServer } = await import('@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/authenticated-http');
+  const { prepareAuthority, currentIdentity } = await import('@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/admission');
   const dir = fs.mkdtempSync(join(tmpdir(), 'mh-l2-unicode-')); let server;
   try {
     const frame = currentIdentity(), authority = await prepareAuthority({ directory: dir, root: dir, physicalPrefix: dir, frame });
@@ -56,7 +56,7 @@ test('authenticated SSE should preserve UTF-8 across fragmented source chunks be
 });
 
 test('M03/M18b/c should bind challenges and every frame, reject decoy, replay, expiry and saturation', async () => {
-  const { ConnectionAuthentication, FrameVerifier } = await import('../src/runtime/handover/authentication.js');
+  const { ConnectionAuthentication, FrameVerifier } = await import('@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/authentication');
   let now = 100;
   const m = marker(), key = Buffer.alloc(32, 0x76);
   const auth = new ConnectionAuthentication(m, key, { now: () => now, capacity: 2, validityMs: 10 });

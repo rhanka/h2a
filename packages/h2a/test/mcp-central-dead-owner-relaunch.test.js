@@ -9,13 +9,13 @@ import { PassThrough } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
 import test from "node:test";
 
-import { bridgeCentralMcpStdio } from "../dist/runtime/mcp-central-client.js";
-import { captureCentralAttachment } from "../dist/runtime/mcp-central-context.js";
-import { centralOperator } from "../dist/runtime/mcp-central-operator.js";
-import { ensureCentralForRoot } from "../dist/runtime/mcp-central-start.js";
-import { currentIdentity, observeProcess } from "../dist/runtime/handover/admission.js";
-import { MAX_DEAD_OWNER_RELAUNCH_ATTEMPTS } from "../dist/runtime/handover/shim-bridge.js";
-import { publishState, readState, replaceState } from "../dist/runtime/handover/state.js";
+import { bridgeCentralMcpStdio } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central-client";
+import { captureCentralAttachment } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central-context";
+import { centralOperator } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central-operator";
+import { ensureCentralForRoot } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central-start";
+import { currentIdentity, observeProcess } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/admission";
+import { MAX_DEAD_OWNER_RELAUNCH_ATTEMPTS } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/shim-bridge";
+import { publishState, readState, replaceState } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/state";
 
 const linux = process.platform === "linux" ? { timeout: 90_000 } : { skip: "central MCP requires Linux /proc semantics" };
 const until = async (what, probe, timeoutMs = 40_000) => {

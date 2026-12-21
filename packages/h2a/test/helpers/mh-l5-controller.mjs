@@ -1,9 +1,9 @@
 // Independent cold controller fixture. It has no live-transfer orchestration.
 import fs from 'node:fs';
 import { createInterface } from 'node:readline';
-import { currentIdentity } from '../../dist/runtime/handover/admission.js';
-import { digest } from '../../dist/runtime/handover/wire.js';
-import { authenticatedHttpRequest } from '../../dist/runtime/handover/authenticated-http.js';
+import { currentIdentity } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/admission';
+import { digest } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/wire';
+import { authenticatedHttpRequest } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/authenticated-http';
 const [markerPath] = process.argv.slice(2), marker = JSON.parse(fs.readFileSync(markerPath)), coordinator = currentIdentity();
 process.stdout.write(JSON.stringify({ id: 'ready', coordinator }) + '\n');
 const lines = createInterface({ input: process.stdin });

@@ -6,10 +6,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { appendJournalEntry, createJournalEntry, createLocalStore, signCanonical } from "../dist/index.js";
-import { consentPairId } from "../dist/runtime/drive/consent.js";
-import { preparePossession } from "../dist/runtime/identity/possession.js";
-import { observeLocks } from "../dist/runtime/local-files/locks.js";
-import { negotiationJournalFile } from "../dist/runtime/local-files/paths.js";
+import { consentPairId } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/drive/consent";
+import { preparePossession } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/identity/possession";
+import { observeLocks } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/locks";
+import { negotiationJournalFile } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/paths";
 
 test("R2: stamp-keyed consent cache avoids rescan, detects tamper, and keeps registry/.lock free of scans", (t) => {
   const root = fs.mkdtempSync(join(process.env.TMPDIR ?? tmpdir(), "h2a-r2-"));

@@ -24,8 +24,8 @@ import {
 } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { buildLaunchIndex } from "../../dist/runtime/local-files/launch-index.js";
-import { H2A_STORE_SCHEMA_FILE, H2A_STORE_SCHEMA_VERSION, readCliPackageVersion } from "../../dist/runtime/local-files/schema.js";
+import { buildLaunchIndex } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/launch-index";
+import { H2A_STORE_SCHEMA_FILE, H2A_STORE_SCHEMA_VERSION, readCliPackageVersion } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/schema";
 import { qualificationRoot, qualifiedEnvironment, assertQualifiedPath } from "./qual-env.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -467,7 +467,7 @@ export async function stopChildren(...handles) {
     for (const child of targets) central.active.delete(child);
     if (central.active.size === 0 && !central.stopped) {
       central.stopped = true;
-      const { centralOperator } = await import("../../dist/runtime/mcp-central-operator.js");
+      const { centralOperator } = await import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central-operator");
       await centralOperator("stop", { runtimeBase: central.runtime });
     }
   }

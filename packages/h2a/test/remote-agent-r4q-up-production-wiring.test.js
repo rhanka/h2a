@@ -8,7 +8,7 @@ import { runCli } from "../dist/cli.js";
 import {
   killRunnerWorkerProcessGroup,
   readRemoteRunnerRecord
-} from "../dist/runtime/remote-agent/runner-control.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/runner-control";
 
 // The CLI this suite spawns, named EXPLICITLY. `spawnRemoteRunnerWorker` used to
 // re-execute `process.argv[1]`, which here is THIS FILE: every worker re-ran the

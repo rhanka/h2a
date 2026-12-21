@@ -3,8 +3,8 @@ import fs, { chmodSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { startCentralMcpServer } from "../dist/runtime/mcp-central.js";
-import { publishState, readState, replaceState } from "../dist/runtime/handover/state.js";
+import { startCentralMcpServer } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central";
+import { publishState, readState, replaceState } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/state";
 
 function fixture(t) {
   const base = tmpdir();

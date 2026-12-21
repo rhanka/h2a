@@ -5,9 +5,9 @@ import { join, resolve } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { isRunnerAuthorityCurrent } from "../dist/runtime/remote-agent/runner-authority-store.js";
-import { stopDetachedRunner } from "../dist/runtime/remote-agent/runner-detached.js";
-import { remoteRunnerSocketPath } from "../dist/runtime/remote-agent/runner-control.js";
+import { isRunnerAuthorityCurrent } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/runner-authority-store";
+import { stopDetachedRunner } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/runner-detached";
+import { remoteRunnerSocketPath } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/runner-control";
 
 // RULING H2A-RA §2.3 (`RA-R4-13`, `RA-R4-14`) and addendum Q3: prove the
 // isolation at the EFFECT BOUNDARY, without a PTY. The real-PTY half stays an

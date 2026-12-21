@@ -18,7 +18,7 @@ import { join } from "node:path";
 import test from "node:test";
 
 import { readHostSessionName, runCli } from "../dist/index.js";
-import { writePresence } from "../dist/runtime/local-files/presence.js";
+import { writePresence } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/presence";
 
 // ─── Helpers ──────────────────────────────────────────────────────────────
 

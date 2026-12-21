@@ -23,8 +23,8 @@ import {
   runCli,
   withIdentityFence
 } from "../dist/index.js";
-import { createIdentityController } from "../dist/runtime/mcp/identity-state.js";
-import { createMcpServer } from "../dist/runtime/mcp/server.js";
+import { createIdentityController } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/identity-state";
+import { createMcpServer } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/server";
 
 const QUALIFIED_FS_TYPES = new Set(["ef53", "58465342", "9123683e", "f2f52010"]);
 const OTHER_BOOT_A = "00000000-0000-4000-8000-000000000001";

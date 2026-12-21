@@ -8,11 +8,11 @@ import { join } from 'node:path';
 import { PerformanceObserver } from 'node:perf_hooks';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { authenticatedHttpRequest } from '../dist/runtime/handover/authenticated-http.js';
-import { currentIdentity } from '../dist/runtime/handover/admission.js';
-import { endedOwner } from '../dist/runtime/handover/generation-end.js';
-import { LaunchJournal } from '../dist/runtime/handover/launch-memo.js';
-import { establishWriterControl, updateWriterControl, writerDirectory } from '../dist/runtime/handover/mutation.js';
+import { authenticatedHttpRequest } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/authenticated-http';
+import { currentIdentity } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/admission';
+import { endedOwner } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/generation-end';
+import { LaunchJournal } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/launch-memo';
+import { establishWriterControl, updateWriterControl, writerDirectory } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/mutation';
 import {
   MIGRATION_COMMIT_BATCH_SIZE,
   MIGRATION_MAX_SLICE_MS,
@@ -20,12 +20,12 @@ import {
   MIGRATION_SLICE_MEASURE_NAME,
   OperationLedger,
   OwnershipRegistry
-} from '../dist/runtime/handover/ownership.js';
-import { Participants } from '../dist/runtime/handover/participants.js';
-import { publishState, readState } from '../dist/runtime/handover/state.js';
-import { canonicalBytes, digest, sign } from '../dist/runtime/handover/wire.js';
-import { captureCentralAttachment } from '../dist/runtime/mcp-central-context.js';
-import { startCentralMcpServer } from '../dist/runtime/mcp-central.js';
+} from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/ownership';
+import { Participants } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/participants';
+import { publishState, readState } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/state';
+import { canonicalBytes, digest, sign } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/wire';
+import { captureCentralAttachment } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central-context';
+import { startCentralMcpServer } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central';
 
 const BIN_PATH = fileURLToPath(new URL('../dist/bin.js', import.meta.url));
 const OWNERSHIP_DIST = fileURLToPath(new URL('../dist/runtime/handover/ownership.js', import.meta.url));
@@ -1311,7 +1311,7 @@ test('NB-1/NB-2/NB-3: lock revalidation of owner/barrier/tx state, bounded order
     fs.mkdirSync(customRun, { recursive: true, mode: 0o700 });
     seedHistoricalState(stateDir, { root: customRoot, operations: 80 });
 
-    const { centralCompact } = await import('../dist/runtime/mcp-central-operator.js');
+    const { centralCompact } = await import('@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central-operator');
     const res = centralCompact({
       dryRun: true,
       env: { ...process.env, HOME: dir, XDG_RUNTIME_DIR: customRun, H2A_ROOT: customRoot, H2A_MCP_AUTHORITY: '' }

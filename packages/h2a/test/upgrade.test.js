@@ -21,7 +21,7 @@ import {
   H2A_UPGRADE_CHECK_TTL_MS,
   STALE_LOCK_ALERT_MS
 } from "../dist/index.js";
-import { me } from "../dist/runtime/local-files/succession-lock.js";
+import { me } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/succession-lock";
 
 const self = me();
 const supportsLivenessProof = ["linux", "darwin"].includes(process.platform)

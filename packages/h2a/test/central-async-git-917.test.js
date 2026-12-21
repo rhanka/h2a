@@ -23,9 +23,9 @@ import {
   legacyPathWorkspaceId,
   resolveLocalWorkspace,
   resolveLocalWorkspaceAsync
-} from "../dist/runtime/identity/workspace-id.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/identity/workspace-id";
 import { createLocalStore, createMcpServer, listConductorClaims } from "../dist/index.js";
-import { prefetchConductorTrackActivityAsync, handleConductorClaimAsync, sessionOpenRequestAsync } from "../dist/runtime/mcp/handlers.js";
+import { prefetchConductorTrackActivityAsync, handleConductorClaimAsync, sessionOpenRequestAsync } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/handlers";
 
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 const TMP_BASE = join(REPO_ROOT, "tmp", "central-async-git-917");

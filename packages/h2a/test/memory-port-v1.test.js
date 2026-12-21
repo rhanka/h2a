@@ -14,7 +14,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 
-import { MEMORY_PRODUCER_PORT_VERSION, validateMemoryNoteShape } from "../dist/runtime/memory/port-v1.js";
+import { MEMORY_PRODUCER_PORT_VERSION, validateMemoryNoteShape } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/memory/port-v1";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const PORT_SRC = join(HERE, "..", "src", "runtime", "memory", "port-v1.ts");

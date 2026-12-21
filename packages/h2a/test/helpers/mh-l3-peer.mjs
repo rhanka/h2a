@@ -5,13 +5,13 @@ import { join } from 'node:path';
 import { once } from 'node:events';
 import { createInterface } from 'node:readline';
 import { marker as fixtureMarker } from './mh-l0-fixtures.js';
-import { currentIdentity } from '../../src/runtime/handover/admission.js';
-import { createAuthenticatedServer } from '../../src/runtime/handover/authenticated-http.js';
-import { ConnectionAuthentication } from '../../src/runtime/handover/authentication.js';
-import { OwnershipRegistry, OperationLedger } from '../../src/runtime/handover/ownership.js';
-import { readState, replaceState } from '../../src/runtime/handover/state.js';
-import { digest } from '../../src/runtime/handover/wire.js';
-import { writerDirectory, updateWriterControl, withExecution, withWriterMutation } from '../../src/runtime/handover/mutation.js';
+import { currentIdentity } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/admission';
+import { createAuthenticatedServer } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/authenticated-http';
+import { ConnectionAuthentication } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/authentication';
+import { OwnershipRegistry, OperationLedger } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/ownership';
+import { readState, replaceState } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/state';
+import { digest } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/wire';
+import { writerDirectory, updateWriterControl, withExecution, withWriterMutation } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/mutation';
 
 const processIdentity = currentIdentity(), marker = { ...fixtureMarker(), processIdentity, pid: process.pid,
   publicationEpoch: { bootId: processIdentity.bootId, counter: 2 } };

@@ -12,9 +12,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-import { SessionRegistry } from "../dist/runtime/mcp/sessions.js";
-import { listPresence, readPresence } from "../dist/runtime/local-files/presence.js";
-import { currentIdentity } from "../dist/runtime/handover/admission.js";
+import { SessionRegistry } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/sessions";
+import { listPresence, readPresence } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/presence";
+import { currentIdentity } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/admission";
 
 const INSTANCE = "codex:swarm:cccccccccccc";
 const OTHER_INSTANCE = "codex:swarm:dddddddddddd";

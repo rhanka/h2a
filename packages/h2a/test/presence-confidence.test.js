@@ -14,7 +14,7 @@ import {
   createLocalStore,
   writePresence
 } from "../dist/index.js";
-import { handleDiscoverSessions, handleInbox } from "../dist/runtime/mcp/handlers.js";
+import { handleDiscoverSessions, handleInbox } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/handlers";
 
 // ── Core: deriveConnectionConfidence (pure) ──────────────────────────────────
 

@@ -2,7 +2,7 @@ import { hasFixturePrefix } from "../packages/h2a-runtime/src/scoped-temp.mjs";
 import fs from 'node:fs';
 import { createHash } from 'node:crypto';
 import { resolve, join } from 'node:path';
-import { digest } from '../packages/h2a/src/runtime/handover/wire.js';
+import { digest } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/wire';
 const worktree = resolve(new URL('../', import.meta.url).pathname), source = fs.realpathSync(process.argv[2]);
 const assets = fs.realpathSync(process.argv[3]);
 if (!hasFixturePrefix(source, "mh-l3-qualification-") || !hasFixturePrefix(assets, "mh-l6-toolchain-")) throw Error('private_qualification_required');

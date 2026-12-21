@@ -22,7 +22,7 @@ import {
   spawnRemoteRunnerWorker,
   startRemoteRunnerControlServer,
   writeRemoteRunnerRecord
-} from "../dist/runtime/remote-agent/runner-control.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/runner-control";
 
 // RULING remote-738-socket §5. The canonical socket identity S (r4z D1:
 // runtime base or config fallback, sha256 digest of the canonical config

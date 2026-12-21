@@ -1,7 +1,7 @@
 import {
   centralMcpClientEndpoint,
   type CentralMcpPathsOptions
-} from "../runtime/mcp-central-discovery.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central-discovery";
 
 export interface RenderMcpConfigOptions {
   /**

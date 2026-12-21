@@ -13,13 +13,13 @@ import {
 import {
   hasLivePresenceOwner,
   reapDeadPresenceBatch
-} from "../dist/runtime/local-files/presence.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/presence";
 import {
   createCatalogueProjector,
   nativeCatalogueSid,
   presenceCatalogueSid,
   setSessionExcluded
-} from "../dist/runtime/remote-agent/index.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/index";
 
 const PREV_BOOT = "11111111-2222-3333-4444-555555555555";
 const CURR_BOOT = "66666666-7777-8888-9999-aaaaaaaaaaaa";

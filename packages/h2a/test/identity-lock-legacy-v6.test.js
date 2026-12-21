@@ -8,10 +8,10 @@ import { spawn, spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { hostname } from 'node:os';
 import { reclaimOrMint, withIdentityFence, readIdentityLock } from '../dist/index.js';
-import { reclaimOrMintAsync } from '../dist/runtime/identity/bindings.js';
+import { reclaimOrMintAsync } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/identity/bindings';
 import { proofDeps } from './helpers/identity-proof-fixture.mjs';
 import { simulatedReboot } from './helpers/legacy-proc-fixture.mjs';
-import { identitySelf } from '../dist/runtime/local-files/identity-fence.js';
+import { identitySelf } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/identity-fence';
 const key={host:'claude',providerSessionId:'legacy-incident',workspaceId:'ws'};
 function setup(){const dir=fs.mkdtempSync(join(tmpdir(),'idlock-B-'));const root=join(dir,'store');fs.mkdirSync(join(root,'identity'),{recursive:true});return{dir,root,lock:join(root,'identity','.lock')};}
 function legacy(x){const source=pathToFileURL(join(process.env.IDLOCK_LANE,'base/packages/h2a/dist/runtime/identity/bindings.js')).href;

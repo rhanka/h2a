@@ -5,8 +5,8 @@ import { join } from "node:path";
 import test from "node:test";
 
 import { createHostedApp, oauthConfigFromEnv, rootForSub, safePathSegment } from "../dist/index.js";
-import { FileOAuthStore } from "../dist/runtime/mcp-http/oauth/file-store.js";
-import { SingleTenantOAuthProvider } from "../dist/runtime/mcp-http/oauth/single-tenant-provider.js";
+import { FileOAuthStore } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-http/oauth/file-store";
+import { SingleTenantOAuthProvider } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-http/oauth/single-tenant-provider";
 
 // EVO-12 P2 (mode 3) finale: the per-user /mcp serving. A real flow — issue a
 // code carrying the 39-auth `sub`, exchange it for a token, hit /mcp with that

@@ -3,7 +3,7 @@
  * queue and the settlements. `createIntent` stands for the web route group: a method of the fake, not a frame.
  */
 import { createServer } from "node:http";
-import { PANE_LINK_PUBLISH_MAX_BYTES } from "../../dist/runtime/remote-agent/link-port.js";
+import { PANE_LINK_PUBLISH_MAX_BYTES } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/link-port";
 
 export const FAKE_LINK_FRAME_TYPES = ["claim", "screen", "settle", "snapshot", "turns"];
 export function createFakeLinkPeer() {

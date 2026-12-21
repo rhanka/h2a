@@ -3,13 +3,13 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { acquirePrefixLock } from '../dist/runtime/local-files/succession-lock.js';
+import { acquirePrefixLock } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/succession-lock';
 
 const test = (name, body) => {
   if (!process.env.MH_L6_CASE || process.env.MH_L6_CASE === name) nodeTest(name, body);
 };
 async function api() {
-  const module = await import('../dist/runtime/upgrade/bootstrap-session.js').catch(error => {
+  const module = await import('@sentropic/cluster-mesh/workstation/local/h2a/runtime/upgrade/bootstrap-session').catch(error => {
     if (error.code !== 'ERR_MODULE_NOT_FOUND') throw error; return {};
   });
   assert.equal(typeof module?.openBootstrapSession, 'function', 'bootstrap session opener required');

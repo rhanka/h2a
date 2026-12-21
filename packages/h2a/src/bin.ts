@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /** Route MCP shims before importing the CLI, SDK, store or runtime. */
 import { readFileSync } from "node:fs";
-import { routeSelectedEntrypoint } from "./runtime/handover/selection.js";
+import { routeSelectedEntrypoint } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/selection";
 
 const argv = process.argv.slice(2);
 // Qualified Claude attachments default to central; explicit opt-outs remain authoritative.
@@ -36,21 +36,24 @@ try {
     // skip loading MCP shim/discovery modules at startup (zero startup MCP overhead).
     await import("./bin-heavy.js");
   } else {
-  const { canonicalCentralRoot, centralAttachOnly, centralRoutingEnabled, shouldUseCentralMcp } = await import("./runtime/mcp-central-policy.js");
-  const { runCentralShim } = await import("./runtime/mcp-central-shim.js");
-  const { readCentralMcpMarker } = await import("./runtime/mcp-central-discovery.js");
-  const { inspectFirstInitialize } = await import("./runtime/mcp-central-initialize.js");
-  const { isSupportedCentralHost, qualifiedHostInitialize } = await import("./runtime/mcp-central-qualification.js");
+  // MCP/central paths reach the cluster-mesh local runtime directly:
+  // register the 17 injected seams (fail-fast) before loading it.
+  await import("./cm-injections.js");
+  const { canonicalCentralRoot, centralAttachOnly, centralRoutingEnabled, shouldUseCentralMcp } = await import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central-policy");
+  const { runCentralShim } = await import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central-shim");
+  const { readCentralMcpMarker } = await import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central-discovery");
+  const { inspectFirstInitialize } = await import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central-initialize");
+  const { isSupportedCentralHost, qualifiedHostInitialize } = await import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central-qualification");
   if (argv[0] === "mcp-central-precheck" && flags.unmanaged === "true") {
     // Isolated trial of an unmanaged (npm -g) payload: disposable root and
     // runtime base, admissions closed, health + catalogue + protocol checked.
-    const { runUnmanagedPrecheckTrial } = await import("./runtime/unmanaged-handover.js");
+    const { runUnmanagedPrecheckTrial } = await import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/unmanaged-handover");
     const result = await runUnmanagedPrecheckTrial({ root: flags.root, runtimeBase: flags["runtime-base"], prefix: flags.prefix });
     process.stdout.write(JSON.stringify(result) + "\n");
   } else if (argv[0] === "mcp-central-precheck") {
-    const { readPrecheckManifest } = await import("./runtime/handover/precheck.js");
+    const { readPrecheckManifest } = await import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/precheck");
     const trial = readPrecheckManifest(flags["image-root"], flags["manifest-digest"]);
-    const { startCentralMcpServer } = await import("./runtime/mcp-central.js");
+    const { startCentralMcpServer } = await import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central");
     const started = await startCentralMcpServer({ root: flags.root, runtimeBase: flags["runtime-base"],
       physicalPrefix: flags["image-root"], precheck: true });
     if (started.kind !== "started") throw new Error("precheck_not_fresh");
@@ -63,9 +66,9 @@ try {
     // monolith, focus/serve.js, or phase-trace.js. Under a 16-session
     // relaunch storm every spawn pays this import cost before stdin is
     // read; the fast path keeps time-to-initialize bounded.
-    const { cmdRegistryBridge } = await import("./registry/cli-registry.js");
-    const { canonicalCentralRoot } = await import("./runtime/mcp-central-policy.js");
-    const { runCentralShim } = await import("./runtime/mcp-central-shim.js");
+    const { cmdRegistryBridge } = await import("@sentropic/cluster-mesh/workstation/local/h2a/registry/cli-registry");
+    const { canonicalCentralRoot } = await import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central-policy");
+    const { runCentralShim } = await import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central-shim");
     process.exitCode = await cmdRegistryBridge(argv.slice(1), {
       stdout: process.stdout, stderr: process.stderr, cwd: () => process.cwd()
     }, {
@@ -136,18 +139,18 @@ try {
     }
   } else if (argv[0] === "central" && argv[1] === "handover") {
     // Sanctioned unmanaged handover (owner CLI trigger; the Day-1 trigger).
-    const { runCentralHandoverCli } = await import("./runtime/unmanaged-handover.js");
+    const { runCentralHandoverCli } = await import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/unmanaged-handover");
     process.exitCode = await runCentralHandoverCli(flags, { stdout: process.stdout, stderr: process.stderr });
   } else if (argv[0] === "central" && argv[1] === "status") {
     // Status plus the passive drift view (servedVersion / installedVersion).
-    const { centralStatusReport } = await import("./runtime/unmanaged-handover.js");
-    const { centralOperatorExitCode } = await import("./runtime/mcp-central-operator.js");
+    const { centralStatusReport } = await import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/unmanaged-handover");
+    const { centralOperatorExitCode } = await import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central-operator");
     const result = await centralStatusReport(flags["runtime-base"] ? { runtimeBase: flags["runtime-base"] } : {});
     process.stdout.write(JSON.stringify(result, null, 2) + "\n");
     process.exitCode = centralOperatorExitCode(result);
   } else if (argv[0] === "central" && ["status", "stop", "residues", "compact"].includes(argv[1])) {
     if (argv[1] === "stop" && flags.force !== undefined) throw new Error("central stop has no force mode");
-    const { centralCompact, centralOperator, centralOperatorExitCode, centralResidueReport, parseCentralCompactArgs } = await import("./runtime/mcp-central-operator.js");
+    const { centralCompact, centralOperator, centralOperatorExitCode, centralResidueReport, parseCentralCompactArgs } = await import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central-operator");
     const result = argv[1] === "compact"
       ? centralCompact({ ...parseCentralCompactArgs(argv.slice(2)), env: process.env })
       : argv[1] === "residues"
@@ -168,7 +171,7 @@ try {
   const discardOnTTY = (isMcpInvocation || isMcpPrecheck) && process.stderr.isTTY === true;
   if (!discardOnTTY) process.stderr.write(line);
   if (argv[0] === "central" && !(error as Error).message.includes("no force mode")) {
-    const { centralFailureExitCode } = await import("./runtime/mcp-central-operator.js");
+    const { centralFailureExitCode } = await import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central-operator");
     process.exitCode = centralFailureExitCode(error);
   } else process.exitCode = 1;
 }

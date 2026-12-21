@@ -6,9 +6,9 @@ import { dirname, join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { fixture, json, descriptor } from './helpers/mh-l3-network.js';
 import { fixture as memoryFixture, entry as memoryEntry, configuration as memoryConfiguration } from './helpers/engram-memory-contract.js';
-import { registryPackageManifest } from '../dist/registry/manifest.js';
+import { registryPackageManifest } from '@sentropic/cluster-mesh/workstation/local/h2a/registry/manifest';
 import { trackRegistryPackageManifest } from '@sentropic/track/registry/manifest';
-import { canonicalJson, sha256Hex, validateRegistryEntry } from '../dist/registry/descriptors.js';
+import { canonicalJson, sha256Hex, validateRegistryEntry } from '@sentropic/cluster-mesh/workstation/local/h2a/registry/descriptors';
 
 // M-a1: Stop-the-line replay scenario for the 16-session relaunch storm.
 // Track 01MA8RTBVXPSEGMM0ZA28SJ53Q. Cross-family review follow-up (PR #1217):
@@ -74,7 +74,7 @@ async function waitFrame(f, predicate, timeoutMs = 20000) {
 // Shared-central registry-bridge fixture: an isolated HOME/RUNTIME with a
 // provisioned bridge lock whose h2a entry runs in shared-central mode.
 async function centralBridgeFixture(dir, { memory = false } = {}) {
-  const { provisionBridgeLock } = await import('../dist/registry/bridge-lock.js');
+  const { provisionBridgeLock } = await import('@sentropic/cluster-mesh/workstation/local/h2a/registry/bridge-lock');
   const home = join(dir, 'home'), runtimeBase = join(dir, 'runtime'), root = join(dir, 'root');
   const configDir = join(home, '.config', 'sentropic', 'h2a');
   for (const d of [home, runtimeBase, root, configDir]) mkdirSync(d, { recursive: true, mode: 0o700 });
@@ -94,7 +94,7 @@ async function centralBridgeFixture(dir, { memory = false } = {}) {
 // slow-path/timeout case; a policy that cannot be read or validated is a
 // fail-closed refusal, exactly as on the base commit.
 test('M-a4 BLOCKING: non-boolean h2a.central.autoStart refuses with exit 2 and a typed message', async () => {
-  const { cmdRegistryBridge } = await import('../dist/registry/cli-registry.js');
+  const { cmdRegistryBridge } = await import('@sentropic/cluster-mesh/workstation/local/h2a/registry/cli-registry');
   await scratch(async dir => {
     const f = await centralBridgeFixture(dir);
     await withEnv(f.env, async () => {
@@ -122,7 +122,7 @@ test('M-a4 BLOCKING: non-boolean h2a.central.autoStart refuses with exit 2 and a
 });
 
 test('M-a4 BLOCKING: unparseable config.json refuses with exit 2 (fail-closed)', async () => {
-  const { cmdRegistryBridge } = await import('../dist/registry/cli-registry.js');
+  const { cmdRegistryBridge } = await import('@sentropic/cluster-mesh/workstation/local/h2a/registry/cli-registry');
   await scratch(async dir => {
     const f = await centralBridgeFixture(dir);
     await withEnv(f.env, async () => {
@@ -155,11 +155,11 @@ test('M-a4 BLOCKING: unparseable config.json refuses with exit 2 (fail-closed)',
 // must fail the initialize with the typed refusal, as registry-memory-round3
 // documents.
 async function memoryShimSession(root, { lock, f, configured }) {
-  const central = await import('../dist/runtime/mcp-central.js');
-  const { bridgeCentralMcpStdio } = await import('../dist/runtime/mcp-central-client.js');
-  const { captureCentralAttachment } = await import('../dist/runtime/mcp-central-context.js');
-  const { bridgeLockDigest } = await import('../dist/registry/bridge-lock.js');
-  const { composeDaemonRegistry } = await import('../dist/registry/sentropic-daemon.js');
+  const central = await import('@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central');
+  const { bridgeCentralMcpStdio } = await import('@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central-client');
+  const { captureCentralAttachment } = await import('@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central-context');
+  const { bridgeLockDigest } = await import('@sentropic/cluster-mesh/workstation/local/h2a/registry/bridge-lock');
+  const { composeDaemonRegistry } = await import('@sentropic/cluster-mesh/workstation/local/h2a/registry/sentropic-daemon');
   const runtimeBase = join(root, 'runtime'), physicalPrefix = join(root, 'prefix');
   mkdirSync(runtimeBase, { mode: 0o700 }); mkdirSync(physicalPrefix, { mode: 0o700 });
   const server = await central.startCentralMcpServer({ root, runtimeBase, physicalPrefix, env: {},
@@ -370,7 +370,7 @@ test('M-a3/#1213 BLOCKING: bin.js registry-bridge serve under H2A_BRIDGE_DIRECT_
   await scratch(async dir => {
     // Valid lock + central disabled: without the opt-in the bridge refuses
     // (F-03); with the opt-in it must serve stdio in-process via runMcpServe.
-    const { provisionBridgeLock } = await import('../dist/registry/bridge-lock.js');
+    const { provisionBridgeLock } = await import('@sentropic/cluster-mesh/workstation/local/h2a/registry/bridge-lock');
     const home = join(dir, 'home');
     const root = join(home, 'h2a-workspace', '.h2a');
     const runtime = join(dir, 'runtime');
@@ -529,7 +529,7 @@ test('M-a1 part 2: transient central outage degrades the shim and self-heals wit
 // next test (slow-but-alive central → ensureReplacement never runs); the
 // source grep that used to sit here was removed per the PR #1217 re-review.
 test('M-a5 MAJOR: pre-ensure probe timeout scales with load (resolvePingPolicy)', async () => {
-  const { resolvePingPolicy, probeOwnerHealth } = await import('../dist/runtime/handover/admission.js');
+  const { resolvePingPolicy, probeOwnerHealth } = await import('@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/admission');
   // The policy itself: 3000ms at idle, scaled by loadavg1/cpuCount, capped at
   // 15000ms. A hardcoded 2s probe sits BELOW the idle budget and can time out
   // on a healthy central under storm load.
@@ -543,7 +543,7 @@ test('M-a5 MAJOR: pre-ensure probe timeout scales with load (resolvePingPolicy)'
   // unresponsive — so no eviction/ensure follows. The marker's process
   // identity is this test process (alive), so the probe reaches the pings.
   const { marker: baseMarker } = await import('./helpers/mh-l0-fixtures.js');
-  const { currentIdentity } = await import('../dist/runtime/handover/admission.js');
+  const { currentIdentity } = await import('@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/admission');
   const liveMarker = { ...baseMarker(), pid: process.pid, processIdentity: currentIdentity() };
   const authority = { frame: currentIdentity(), domain: { canonicalRoot: liveMarker.root } };
   const record = async load => {

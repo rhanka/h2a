@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { scopedMkdtemp } from '../dist/runtime/scoped-temp.mjs';
+import { scopedMkdtemp } from '@sentropic/h2a-runtime/scoped-temp';
 
 // The hook is a host-side script: it only reads stdin and spawns `rtk`.
 const hook = fileURLToPath(new URL('../hooks/rtk-safe-rewrite.mjs', import.meta.url));

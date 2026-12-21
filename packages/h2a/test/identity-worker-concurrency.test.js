@@ -17,7 +17,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { createIdentityController, createIdentityWorkerGate } from "../dist/runtime/mcp/identity-state.js";
+import { createIdentityController, createIdentityWorkerGate } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/identity-state";
 
 const tick = () => new Promise((resolve) => setTimeout(resolve, 1));
 

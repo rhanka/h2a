@@ -13,7 +13,7 @@ import {
   parseLockRec,
   readLockHolder,
   readLockRecord
-} from "../dist/runtime/local-files/succession-lock.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/succession-lock";
 
 const SELF = {
   host: "legacy-reader-machine",

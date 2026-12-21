@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 
+import "./cm-injections.js";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { homedir } from "node:os";
@@ -11,7 +12,7 @@ import {
   shouldDispatchBareInteractiveRestore,
   shouldDispatchRuntime
 } from "./bin-routing.js";
-import { createDiagnosticWriter, wrapDiagnosticStream } from "./runtime/mcp/diagnostic-log.js";
+import { createDiagnosticWriter, wrapDiagnosticStream } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/diagnostic-log";
 // R3 P1: the heavy CLI monolith (`./cli.js`, 7884 lines) plus focus serve
 // and phase-trace are loaded LAZILY per verb. `run`/`restore` (runtime
 // verbs) pay only light routing + the runtime import; they never load the
@@ -22,16 +23,16 @@ function cli(): Promise<CliModule> {
   cachedCli ??= import("./cli.js");
   return cachedCli;
 }
-type FocusServeModule = typeof import("./runtime/focus/serve.js");
+type FocusServeModule = typeof import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/focus/serve");
 let cachedFocusServe: Promise<FocusServeModule> | undefined;
 function focusServe(): Promise<FocusServeModule> {
-  cachedFocusServe ??= import("./runtime/focus/serve.js");
+  cachedFocusServe ??= import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/focus/serve");
   return cachedFocusServe;
 }
-type PhaseTraceModule = typeof import("./runtime/mcp/phase-trace.js");
+type PhaseTraceModule = typeof import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/phase-trace");
 let cachedPhaseTrace: Promise<PhaseTraceModule> | undefined;
 function phaseTrace(): Promise<PhaseTraceModule> {
-  cachedPhaseTrace ??= import("./runtime/mcp/phase-trace.js");
+  cachedPhaseTrace ??= import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/phase-trace");
   return cachedPhaseTrace;
 }
 
@@ -227,7 +228,7 @@ if (argv[0] === "__operator-break") {
   runAsync(
     "remote __runner-worker",
     (async () => {
-      const { runRemoteRunnerWorkerCli } = await import("./runtime/remote-agent/runner-worker.js");
+      const { runRemoteRunnerWorkerCli } = await import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/runner-worker");
       const flags = parseFlagsFrom(2);
       return runRemoteRunnerWorkerCli({
         root: flags["root"]!,
@@ -462,14 +463,14 @@ if (argv[0] === "__operator-break") {
     const paths = runtimeBase ? { runtimeBase } : {};
     let centralStatus: Record<string, unknown> | undefined;
     try {
-      const { centralMcpMarkerPath, readCentralClientMarker } = await import("./runtime/mcp-central-discovery.js");
+      const { centralMcpMarkerPath, readCentralClientMarker } = await import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central-discovery");
       const markerPath = centralMcpMarkerPath(paths);
       if (existsSync(markerPath)) {
         const marker = readCentralClientMarker(markerPath);
         const canonical = (p: string): string => { try { return realpathSync(p); } catch { return resolve(p); } };
         const doctorRoot = flagVal("root") ?? process.env.H2A_ROOT ?? join(homedir(), ".h2a");
         if (typeof marker.root === "string" && canonical(marker.root) === canonical(doctorRoot)) {
-          const { centralStatusReport } = await import("./runtime/unmanaged-handover.js");
+          const { centralStatusReport } = await import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/unmanaged-handover");
           centralStatus = await centralStatusReport(paths);
         }
       }

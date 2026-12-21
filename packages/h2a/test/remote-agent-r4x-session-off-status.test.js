@@ -8,9 +8,9 @@ import {
   REMOTE_RUNNER_REVOKE_ACK_TIMEOUT_MS,
   probeRunnerStatus,
   revokeSessionOnRunner
-} from "../dist/runtime/remote-agent/runner-session.js";
-import { writeRemoteRunnerRecord } from "../dist/runtime/remote-agent/runner-control.js";
-import { RUNNER_LOCK_FILENAME } from "../dist/runtime/remote-agent/runner-lock.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/runner-session";
+import { writeRemoteRunnerRecord } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/runner-control";
+import { RUNNER_LOCK_FILENAME } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/runner-lock";
 
 // RULING H2A-RA §2.3 (`off`) and §2.2 step 5 (`status`). Both verbs run in a
 // different process from the runner, so the durable files are not enough: `off`

@@ -30,7 +30,7 @@ const { MAX_ACTIVE_JOBS } = await import("./webjobs-compact.js");
 const { mutationEvent, scopedKeyFor } = await import("./webjobs-fold.js");
 const { jobIdFor, watermarkEvent } = await import("./webjobs-schema.js");
 const { deriveWebjobSigner } = await import("./webjobs-auth.js");
-const { operatorKeyId } = await import("../../../h2a/src/runtime/identity/operator-grant.js");
+const { operatorKeyId } = await import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/identity/operator-grant");
 
 const SCRATCH_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", ".test-scratch", "webjobs-seam");
 const T0 = Date.parse("2027-03-01T00:00:00.000Z");

@@ -17,8 +17,8 @@ import {
   localBootDeadline,
   withShareGateDecision,
   writeCatalogueIdsIndex
-} from "../dist/runtime/remote-agent/index.js";
-import { readBootMs } from "../dist/runtime/remote-agent/runner-authority-store.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/index";
+import { readBootMs } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/runner-authority-store";
 
 // REVUE DELTA PR #691 (REVIEW-q-691b.md), NO-GO. Six findings, closed here in
 // the order the reviewer wrote them, each through a PRODUCTION entry point:

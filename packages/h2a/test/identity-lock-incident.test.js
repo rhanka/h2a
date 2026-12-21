@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
-import { reclaimOrMint, reclaimOrMintAsync } from '../dist/runtime/identity/bindings.js';
+import { reclaimOrMint, reclaimOrMintAsync } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/identity/bindings';
 import { proofDeps } from './helpers/identity-proof-fixture.mjs';
 import { simulatedReboot } from './helpers/legacy-proc-fixture.mjs';
 for(const mode of ['sync','async'])test(`incident: ${mode} public binding path recovers a previous-boot legacy and preserves its existing identity`,async t=>{

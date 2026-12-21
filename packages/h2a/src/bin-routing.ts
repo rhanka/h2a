@@ -643,7 +643,7 @@ export async function dispatchRuntime(
   process.env.H2A_CORE_ENTRY = fileURLToPath(new URL("./bin.js", import.meta.url));
   const argv = deps.argv ?? process.argv;
   if (verb === "run") {
-    const { authorizeCliVibeDelegation } = await import("./runtime/governance/vibe-delegation.js");
+    const { authorizeCliVibeDelegation } = await import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/governance/vibe-delegation");
     return dispatch(argv, authorizeCliVibeDelegation);
   }
   return dispatch(argv);

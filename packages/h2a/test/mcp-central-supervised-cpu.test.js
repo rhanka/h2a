@@ -3,8 +3,8 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { authenticatedHttpRequest } from "../dist/runtime/handover/authenticated-http.js";
-import { startCentralMcpServer } from "../dist/runtime/mcp-central.js";
+import { authenticatedHttpRequest } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/authenticated-http";
+import { startCentralMcpServer } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central";
 
 function isolated() {
   const dir = mkdtempSync(join(tmpdir(), "h2a-supervised-cpu-"));

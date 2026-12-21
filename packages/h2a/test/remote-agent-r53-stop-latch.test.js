@@ -6,8 +6,8 @@ import test from "node:test";
 import {
   readRemoteControlServingState,
   resolveShareServingStatePath
-} from "../dist/runtime/remote-agent/serving-state.js";
-import { stopDetachedRunner } from "../dist/runtime/remote-agent/runner-detached.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/serving-state";
+import { stopDetachedRunner } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/runner-detached";
 
 // REVUE DELTA PR #691, tour 3, point 3 (fail-closed when the runner is out of
 // reach) -- the review's one-line fix: "sur `!stopped`, appeler

@@ -1,8 +1,8 @@
 import { existsSync, lstatSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { resolveHostConfigRoot, type ConfigurableHost } from '../runtime/host-config-root.js';
-import { currentCliVersion } from '../runtime/upgrade/index.js';
+import { resolveHostConfigRoot, type ConfigurableHost } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/host-config-root';
+import { currentCliVersion } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/upgrade/index';
 import { detectDirectHost } from './installation-doctor.js';
 import { NATIVE_HOSTS, nativeRoot, stateRoot, type NativeHost } from './native-paths.js';
 import { nativeHostDetected } from './native-inspection.js';

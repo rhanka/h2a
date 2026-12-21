@@ -8,15 +8,15 @@ import { createInterface } from "node:readline";
 import { randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
 
-import { startCentralMcpServer } from "../dist/runtime/mcp-central.js";
-import { authenticatedHttpRequest } from "../dist/runtime/handover/authenticated-http.js";
-import { readState } from "../dist/runtime/handover/state.js";
-import { captureCentralAttachment } from "../dist/runtime/mcp-central-context.js";
-import { bridgeCentralMcpStdio } from "../dist/runtime/handover/shim-bridge.js";
-import { centralStatusReport } from "../dist/runtime/unmanaged-handover.js";
-import { embeddedPackageVersion, embeddedTools } from "../dist/runtime/mcp-central-descriptor.js";
-import { describeCatalogue } from "../dist/runtime/handover/catalogue.js";
-import { H2A_CLI_MCP_TOOL_DESCRIPTORS } from "../dist/runtime/mcp/tools.js";
+import { startCentralMcpServer } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central";
+import { authenticatedHttpRequest } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/authenticated-http";
+import { readState } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/state";
+import { captureCentralAttachment } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central-context";
+import { bridgeCentralMcpStdio } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/shim-bridge";
+import { centralStatusReport } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/unmanaged-handover";
+import { embeddedPackageVersion, embeddedTools } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central-descriptor";
+import { describeCatalogue } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/catalogue";
+import { H2A_CLI_MCP_TOOL_DESCRIPTORS } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/tools";
 import { runCli } from "../dist/cli.js";
 
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "../../..");
@@ -89,7 +89,7 @@ async function initializeRaw(markerPath, marker, { attachment, headers = {} }) {
 }
 
 test("detectBridgeVersionSkew handles unknown, matching, mismatch, and legacy shimVersion", async () => {
-  const mod = await import("../dist/runtime/mcp-version-alignment.js");
+  const mod = await import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-version-alignment");
   assert.equal(mod.BRIDGE_VERSION_RELOAD_HINT, EXPECTED_HINT);
   assert.equal(typeof mod.normalizeBridgeVersion, "function");
   assert.equal(typeof mod.detectBridgeVersionSkew, "function");

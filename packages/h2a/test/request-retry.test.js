@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { requestWithRetry, transientFetchError, OFFER_ATTEMPT_BUDGETS_MS } from '../src/runtime/handover/request-retry.js';
+import { requestWithRetry, transientFetchError, OFFER_ATTEMPT_BUDGETS_MS } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/request-retry';
 
 const abortError = () => Object.assign(new Error('The operation was aborted'), { name: 'AbortError' });
 

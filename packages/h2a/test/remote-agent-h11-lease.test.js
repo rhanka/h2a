@@ -8,7 +8,7 @@ import { NativeTerminalClient } from "../../h2a-runtime/dist/native-terminal/cli
 import {
   createLeaseDeadlineClock, createTerminalInput, defaultConnectNativeControlPort, nativeCatalogueSid,
   revokeAllShareOptIns, setShareOptIn, withShareGateDecision
-} from "../dist/runtime/remote-agent/index.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/index";
 
 const now = 1_700_000_000_000;
 const sid = nativeCatalogueSid("fixture");

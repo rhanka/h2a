@@ -11,12 +11,12 @@ import { delimiter, dirname, join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { runMcpStdio } from "../dist/index.js";
-import { createCentralProtocolServer } from "../dist/runtime/mcp-central.js";
-import { CentralCallDrain } from "../dist/runtime/central-call-drain.js";
-import { AttachmentParticipant } from "../dist/runtime/handover/participants.js";
+import { createCentralProtocolServer } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central";
+import { CentralCallDrain } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/central-call-drain";
+import { AttachmentParticipant } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/participants";
 
-import { createMcpServer } from "../dist/runtime/mcp/server.js";
-import { handleH2aRun, createH2aRunLauncher, ensureH2aRunEnvPath, executeH2aRunWithAsyncSpawn, executeH2aRunWithSpawn } from "../dist/runtime/mcp/agent-launch.js";
+import { createMcpServer } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/server";
+import { handleH2aRun, createH2aRunLauncher, ensureH2aRunEnvPath, executeH2aRunWithAsyncSpawn, executeH2aRunWithSpawn } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/agent-launch";
 
 const request = { name: "worker", profile: "codex", workspace: process.cwd(), prompt: "one brief", background: true, gateway: "off", headless: false, h2aSidecar: true };
 

@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 // Pure wake targeting (freshness + cooldown gates). No tmux.
-import { planWakeTarget, priorActionAttemptsByAgent, priorWakeAtByAgent } from "../dist/runtime/loop/engine/adapters.js";
+import { planWakeTarget, priorActionAttemptsByAgent, priorWakeAtByAgent } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/loop/engine/adapters";
 
 const NOW = 10_000_000;
 

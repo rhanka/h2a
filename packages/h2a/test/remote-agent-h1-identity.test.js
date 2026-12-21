@@ -3,10 +3,10 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { setImmediate } from "node:timers/promises";
-import { createCatalogueProjector } from "../dist/runtime/remote-agent/catalogue-watch.js";
-import { setShareOptIn } from "../dist/runtime/remote-agent/share-allowlist.js";
-import { createTerminalBridge } from "../dist/runtime/remote-agent/terminal-bridge.js";
-import { nativeCatalogueSid } from "../dist/runtime/remote-agent/wire-ids.js";
+import { createCatalogueProjector } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/catalogue-watch";
+import { setShareOptIn } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/share-allowlist";
+import { createTerminalBridge } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/terminal-bridge";
+import { nativeCatalogueSid } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/wire-ids";
 
 const vector = new URL("../src/fixtures/session-content/v3/authority-native/vectors/SessionCaptureCapabilitiesV1.json", import.meta.url);
 const expected = {

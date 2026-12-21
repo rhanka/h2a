@@ -10,7 +10,7 @@ import {
   H2A_MCP_CENTRAL_ENDPOINT_ENV,
   startCentralMcpServer
 } from "../dist/index.js";
-import { authenticatedHttpRequest } from "../dist/runtime/handover/authenticated-http.js";
+import { authenticatedHttpRequest } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/authenticated-http";
 
 /**
  * GHSA-h7mg-cq63-vhpq — hono ≤ 4.13.15: the RegExpRouter built its wildcard

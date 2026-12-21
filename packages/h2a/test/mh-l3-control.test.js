@@ -1,7 +1,7 @@
 import nodeTest from 'node:test';
 const test = (name, fn) => { if (!process.env.MH_L3_CASE || process.env.MH_L3_CASE === name) nodeTest(name, fn); };
 import assert from 'node:assert/strict';
-import { ConnectionAuthentication } from '../src/runtime/handover/authentication.js';
+import { ConnectionAuthentication } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/authentication';
 import { marker } from './helpers/mh-l0-fixtures.js';
 
 test('control should retain separate challenge and nonce capacity when the application pool is full', () => {

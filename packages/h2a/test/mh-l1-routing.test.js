@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { createInterface } from 'node:readline';
 import test from 'node:test';
-import { shouldUseCentralMcp } from '../dist/runtime/mcp-central-policy.js';
+import { shouldUseCentralMcp } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central-policy';
 
 const initialize = (version = 'fixture-qualified', name = 'fixture-claude') => ({
   jsonrpc: '2.0', id: 'init', method: 'initialize', params: {
@@ -58,7 +58,7 @@ test('C01 should admit only an exact qualified client and preserve every existin
 });
 
 test('C01 should retain fragmented initialize and pipelined tail exactly once without emitting a response', async () => {
-  const { inspectFirstInitialize } = await import('../dist/runtime/mcp-central-initialize.js');
+  const { inspectFirstInitialize } = await import('@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central-initialize');
   const input = new PassThrough();
   const source = '\n' + JSON.stringify(initialize()) + '\r\n' + JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n';
   const reading = inspectFirstInitialize(input);

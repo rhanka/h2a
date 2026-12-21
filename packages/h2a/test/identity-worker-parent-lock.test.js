@@ -29,8 +29,8 @@ import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { withIdentityFence } from "../dist/runtime/local-files/identity-fence.js";
-import { withLockSync } from "../dist/runtime/local-files/locks.js";
+import { withIdentityFence } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/identity-fence";
+import { withLockSync } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/locks";
 
 const WORKER = fileURLToPath(new URL("../dist/runtime/identity/worker.js", import.meta.url));
 const FENCE = "identity/.lock";

@@ -1,8 +1,8 @@
 import { test as nodeTest } from 'node:test';
 import assert from 'node:assert/strict';
 import { installationFixture } from './helpers/mh-l6-installation.js';
-import { UpgradeStore } from '../dist/runtime/upgrade/h4-store.js';
-const { assessLegacyExclusion } = await import('../dist/runtime/upgrade/legacy-exclusion.js').catch(e => {
+import { UpgradeStore } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/upgrade/h4-store';
+const { assessLegacyExclusion } = await import('@sentropic/cluster-mesh/workstation/local/h2a/runtime/upgrade/legacy-exclusion').catch(e => {
   if (e.code !== 'ERR_MODULE_NOT_FOUND') throw e; return {};
 });
 const test = (name, fn) => { if (!process.env.MH_L6_CASE || name === process.env.MH_L6_CASE) nodeTest(name, fn); };

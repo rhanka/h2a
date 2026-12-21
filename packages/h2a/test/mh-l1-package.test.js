@@ -6,8 +6,8 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, existsSync } from 'node:f
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import test from 'node:test';
-import { digest } from '../src/runtime/handover/wire.js';
-import { verifyImage } from '../src/runtime/handover/image.js';
+import { digest } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/wire';
+import { verifyImage } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/image';
 import { exerciseTypedIdReuse } from './helpers/mh-l1-transport.js';
 import { pathToFileURL } from 'node:url';
 
@@ -55,7 +55,7 @@ test('MH-L1 prototype should pack/install twice offline with exact runtime, inte
       t.diagnostic(`npm install --prefix <${name}> --offline --umask=022 --ignore-scripts => ${result.stdout.trim()}`);
       const root = join(destination, 'node_modules', pkg.name);
       assert.ok(existsSync(join(root, 'npm-shrinkwrap.json')));
-      const { createManifest } = await import('../src/runtime/handover/image.js');
+      const { createManifest } = await import('@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/image');
       const { files, ...metadata } = a.manifest;
       const installed = createManifest(root, metadata);
       installedManifests.push(installed);

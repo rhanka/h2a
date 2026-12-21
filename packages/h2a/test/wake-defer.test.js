@@ -17,7 +17,7 @@ import {
   paneHasRecentHumanActivity,
   verifySignedDriveInstruction
 } from "../dist/index.js";
-import { paneHasRecentHumanActivityAsync } from "../dist/runtime/drumbeat/relaunchers.js";
+import { paneHasRecentHumanActivityAsync } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/drumbeat/relaunchers";
 
 test("the core and standalone wake-request use the same tmux activity guard", () => {
   const source = (path) => readFileSync(new URL(path, import.meta.url), "utf8");

@@ -9,7 +9,7 @@
 import { strict as assert } from "node:assert";
 import test from "node:test";
 
-import { preflightMemoryNote } from "../dist/runtime/memory/preflight.js";
+import { preflightMemoryNote } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/memory/preflight";
 
 function wellFormedNote(overrides = {}) {
   return {

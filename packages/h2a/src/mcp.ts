@@ -1,4 +1,4 @@
-import { BROWSER_TOOL_NAMES } from "./runtime/browser/tools.js";
+import { BROWSER_TOOL_NAMES } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/browser/tools";
 
 export const H2A_CLI_MCP_TOOL_NAMES = [
   "h2a_register_instance",

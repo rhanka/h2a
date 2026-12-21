@@ -7,7 +7,7 @@ import {
   DEFAULT_QUARANTINE_RETENTION,
   pruneLockQuarantines,
   withLockSync
-} from "../dist/runtime/local-files/locks.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/locks";
 
 function seedQuarantines(lockPath, count) {
   const created = [];

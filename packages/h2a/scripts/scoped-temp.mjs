@@ -1,8 +1,10 @@
 import { existsSync } from "node:fs";
 
-// Checkout scripts can run before TypeScript builds. Packaged scripts use the
-// same helper emitted in dist, so they have no dependency on another package.
-const source = new URL("../src/runtime/scoped-temp.mjs", import.meta.url);
+// Big-bang P9: scoped-temp left `src/runtime/` with the cluster-mesh port;
+// the canonical copy lives in `@sentropic/h2a-runtime` (a peer of this
+// package). Checkout scripts can run before TypeScript builds, so prefer the
+// sibling source file when present; packaged scripts use the subpath export.
+const source = new URL("../../h2a-runtime/src/scoped-temp.mjs", import.meta.url);
 export const { assertWorkPath, scopedLaunchEnv, scopedMkdtemp, scopedTempDir } = await import(
-  (existsSync(source) ? source : new URL("../dist/runtime/scoped-temp.mjs", import.meta.url)).href
+  existsSync(source) ? source.href : "@sentropic/h2a-runtime/scoped-temp"
 );

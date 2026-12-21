@@ -9,7 +9,7 @@
 import { strict as assert } from "node:assert";
 import test from "node:test";
 
-import { admitMemoryNote } from "../dist/runtime/memory/admit-client.js";
+import { admitMemoryNote } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/memory/admit-client";
 
 function wellFormedNote(overrides = {}) {
   return {

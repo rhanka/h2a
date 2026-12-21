@@ -4,8 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { runCli } from "../dist/index.js";
-import { cmdRegistryBridge, verifyPackedManifestSurface } from "../dist/registry/cli-registry.js";
-import { canonicalJson, sha256Hex } from "../dist/registry/descriptors.js";
+import { cmdRegistryBridge, verifyPackedManifestSurface } from "@sentropic/cluster-mesh/workstation/local/h2a/registry/cli-registry";
+import { canonicalJson, sha256Hex } from "@sentropic/cluster-mesh/workstation/local/h2a/registry/descriptors";
 
 // Round 2 (reviews Astra+Sol): admission bounds lost by H2a must refuse
 // before delegation — exit 2, delegate 0 — exactly as before H2a.
@@ -144,7 +144,7 @@ test("R2 admission: shipped manifest surface must match declared definitions", a
   const trackManifest = JSON.parse(
     readFileSync(new URL("../../track/registry/manifest.track.json", import.meta.url), "utf8")
   );
-  const { H2A_CLI_MCP_TOOL_DESCRIPTORS } = await import("../dist/runtime/mcp/tools.js");
+  const { H2A_CLI_MCP_TOOL_DESCRIPTORS } = await import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/tools");
   const { TRACK_READ_TOOL_DESCRIPTORS } = await import("@sentropic/track/mcp");
   const trackNames = new Set(TRACK_READ_TOOL_DESCRIPTORS.map((tool) => tool.name));
   const declaredH2a = H2A_CLI_MCP_TOOL_DESCRIPTORS.map((tool) => tool.name).filter((name) => !trackNames.has(name));
