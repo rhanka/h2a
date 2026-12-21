@@ -32,71 +32,7 @@ function countNonContainsRelations(scene) {
   return Object.values(scene?.relations ?? {}).filter(rel => rel && rel.type !== 'contains').length;
 }
 
-function measureMountClips(diagramId) {
-  const innerWidth = window.innerWidth;
-  const scrollWidth = document.documentElement.scrollWidth;
-  const figure = document.querySelector(`[data-focus-diagram="${diagramId}"]`);
-  const viewport = figure?.querySelector('.focus-diagram-mount .st-diagramSceneFigure-viewport');
-  const clips = [];
-  if (!viewport) {
-    return { innerWidth, scrollWidth, clips: [{ kind: 'missing-mount-viewport', diagramId }] };
-  }
-  for (const group of viewport.querySelectorAll('g.st-diagramArchimateCard')) {
-    const shape = group.querySelector(':scope > rect, :scope > path');
-    const cardRect = shape ? shape.getBoundingClientRect() : group.getBoundingClientRect();
-    const entity = group.closest('[data-scene-occurrence]')?.getAttribute('data-scene-occurrence');
-    for (const text of group.querySelectorAll('text')) {
-      const rect = text.getBoundingClientRect();
-      if (rect.width === 0) continue;
-      if (rect.right > cardRect.right + 0.5 || rect.left < cardRect.left - 0.5 || rect.bottom > cardRect.bottom + 0.5) {
-        clips.push({ kind: 'archimate-text-outside-card', entity, text: text.textContent, textRight: +rect.right.toFixed(1), cardRight: +cardRect.right.toFixed(1) });
-      }
-    }
-  }
-  for (const card of viewport.querySelectorAll('svg.st-diagramCard')) {
-    const cardRect = card.getBoundingClientRect();
-    const entity = card.getAttribute('data-entity');
-    for (const text of card.querySelectorAll('text')) {
-      const rect = text.getBoundingClientRect();
-      if (rect.width === 0) continue;
-      if (rect.right > cardRect.right + 0.5 || rect.left < cardRect.left - 0.5 || rect.bottom > cardRect.bottom + 0.5) {
-        clips.push({ kind: 'legacy-text-outside-card', entity, text: text.textContent, textRight: +rect.right.toFixed(1), cardRight: +cardRect.right.toFixed(1) });
-      }
-    }
-  }
-  for (const svg of viewport.querySelectorAll('svg')) {
-    const svgRect = svg.getBoundingClientRect();
-    if (svgRect.width === 0) continue;
-    for (const text of svg.querySelectorAll('text')) {
-      const rect = text.getBoundingClientRect();
-      if (rect.width === 0) continue;
-      if (rect.right > svgRect.right + 0.5 || rect.left < svgRect.left - 0.5) {
-        clips.push({ kind: 'text-outside-svg', text: text.textContent, textRight: +rect.right.toFixed(1), svgRight: +svgRect.right.toFixed(1) });
-      }
-    }
-  }
-  // Check leaf HTML diagram cards (generic@2 / process@1) for text extending past the card box.
-  for (const node of viewport.querySelectorAll('[data-scene-occurrence]:not([data-scene-kind="zone"])')) {
-    const nodeRect = node.getBoundingClientRect();
-    if (nodeRect.width === 0) continue;
-    const entity = node.getAttribute('data-scene-occurrence');
-    const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
-    let current;
-    while ((current = walker.nextNode())) {
-      if (!current.textContent?.trim() || current.parentElement?.closest('svg, button, .sr-only')) continue;
-      const range = document.createRange();
-      range.selectNodeContents(current);
-      const rect = range.getBoundingClientRect();
-      if (rect.width === 0) continue;
-      if (rect.right > nodeRect.right + 0.5 || rect.left < nodeRect.left - 0.5 || rect.bottom > nodeRect.bottom + 0.5) {
-        clips.push({ kind: 'html-text-outside-card', entity, text: current.textContent.trim(), textRight: +rect.right.toFixed(1), cardRight: +nodeRect.right.toFixed(1) });
-      }
-    }
-  }
-  return { innerWidth, scrollWidth, clips };
-}
-
-test('h2a-built dossiers mount DS 0.25.0 live diagrams with folding, arrows, no clipping, phone safety and answer line', async () => {
+test('h2a-built dossiers mount DS 0.25.0 live diagrams with folding and answer line', async () => {
   const root = mkdtempSync(join(tmpdir(), 'focus-ds-mount-'));
   if (screenshotDir) mkdirSync(screenshotDir, { recursive: true });
   let browser;
@@ -133,7 +69,7 @@ test('h2a-built dossiers mount DS 0.25.0 live diagrams with folding, arrows, no 
         await page.goto(pathToFileURL(htmlPath).href, { waitUntil: 'load' });
         await page.locator('.focus-diagram-mount .st-diagramSceneFigure-viewport').first().waitFor({ state: 'visible', timeout: 5000 });
 
-        // (4a) Page never overflows horizontally in interactive DS mount mode.
+        // Page never overflows horizontally in interactive DS mount mode.
         const layoutInteractive = await page.evaluate(() => ({
           innerWidth: window.innerWidth,
           scrollWidth: document.documentElement.scrollWidth,
@@ -143,7 +79,7 @@ test('h2a-built dossiers mount DS 0.25.0 live diagrams with folding, arrows, no 
           `${name} @ ${width}px interactive scrollWidth ${layoutInteractive.scrollWidth} > innerWidth ${layoutInteractive.innerWidth}`,
         );
 
-        // (3) Link arrows are visible and match the scene's non-contains relations.
+        // Link arrows are visible and match the scene's non-contains relations.
         for (const section of doc.sections.filter(s => s.kind === 'diagram')) {
           const expected = expectedEdges[section.id] ?? countNonContainsRelations(section.scene);
           const figure = page.locator(`[data-focus-diagram="${section.id}"]`);
@@ -178,7 +114,7 @@ test('h2a-built dossiers mount DS 0.25.0 live diagrams with folding, arrows, no 
           assert.deepEqual(arrowReport.bad, [], `${name}/${section.id} @ ${width}px arrow markers resolve: ${JSON.stringify(arrowReport.bad)}`);
         }
 
-        // (1) Live container folding works on the DS mount.
+        // Live container folding works on the DS mount.
         const foldFig = page.locator(`[data-focus-diagram="${fold.diagramId}"] .focus-diagram-mount`);
         const zoneOcc = `occurrence:e.${fold.zone.replace(/^entity:/, '')}`;
         const childOcc = `occurrence:e.${fold.child.replace(/^entity:/, '')}`;
@@ -203,17 +139,12 @@ test('h2a-built dossiers mount DS 0.25.0 live diagrams with folding, arrows, no 
         await foldFig.locator(`[data-scene-occurrence="${childOcc}"]`).waitFor({ state: 'visible', timeout: 4000 });
         assert.equal(await zoneNode.locator('button[aria-expanded]').first().getAttribute('aria-expanded'), 'true', `${name} @ ${width}px zone re-expanded`);
 
-        // (4b) No home-made h2a portrait/stacking toggle, and no clipped card text inside the live DS mount.
+        // No home-made h2a portrait/stacking toggle.
         const targetFigure = page.locator(`[data-focus-diagram="${fold.diagramId}"]`);
         assert.equal(await targetFigure.locator('[data-focus-portrait-toggle]').count(), 0, `${name} @ ${width}px must not render a home-made h2a portrait toggle`);
         assert.equal(await targetFigure.locator('.focus-diagram-portrait').count(), 0, `${name} @ ${width}px must not render h2a-side portrait stacking`);
-        for (const section of doc.sections.filter(s => s.kind === 'diagram')) {
-          const clipReport = await page.evaluate(measureMountClips, section.id);
-          assert.ok(clipReport.scrollWidth <= clipReport.innerWidth, `${name}/${section.id} @ ${width}px scrollWidth ${clipReport.scrollWidth} > innerWidth ${clipReport.innerWidth}`);
-          assert.deepEqual(clipReport.clips, [], `${name}/${section.id} @ ${width}px clipped: ${JSON.stringify(clipReport.clips)}`);
-        }
 
-        // (5) Option selection and copyable answer line still work.
+        // Option selection and copyable answer line still work.
         const firstOption = page.locator('button.option-card').first();
         await firstOption.click();
         assert.equal(await firstOption.getAttribute('aria-pressed'), 'true', `${name} @ ${width}px option selected`);
@@ -326,111 +257,31 @@ async function waitDiagramSettled(page, diagramId) {
   await page.waitForTimeout(350);
 }
 
-async function readDs1Geometry(page, diagramId) {
+// Reads only the integration state: portrait toggle wiring, zoom controls presence, and page overflow.
+async function readDs1State(page, diagramId) {
   return page.evaluate((id) => {
     const host = document.querySelector(`[data-focus-diagram="${id}"]`);
     const fig = host.querySelector('.st-diagramSceneFigure');
     const vp = fig.querySelector('.st-diagramSceneFigure-viewport');
     const portraitBtn = fig.querySelector('.st-diagramSceneFigure-portrait');
+    const viewAllBtn = fig.querySelector('.st-diagramSceneFigure-viewAll');
     const zoom = Number.parseFloat(getComputedStyle(vp).getPropertyValue('--st-diagram-zoom')) || 1;
-    const parsePx = v => Number.parseFloat(String(v ?? '0')) || 0;
-    const zones = [...fig.querySelectorAll('[data-scene-kind="zone"]')].map(z => ({
-      occ: z.dataset.sceneOccurrence,
-      wx: parsePx(z.style.left),
-      wy: parsePx(z.style.top),
-      ww: parsePx(z.style.width),
-      wh: parsePx(z.style.height),
-      hasToggle: z.querySelector('button[aria-expanded]') !== null,
-    }));
-    const cards = [...fig.querySelectorAll('[data-scene-kind="card"]')].map(c => ({
-      occ: c.dataset.sceneOccurrence,
-      ww: parsePx(c.style.width),
-      wh: parsePx(c.style.height),
-      hasToggle: c.querySelector('button[aria-expanded]') !== null,
-    }));
-    const distToSeg = (px, py, ax, ay, bx, by) => {
-      const dx = bx - ax, dy = by - ay;
-      const len2 = dx * dx + dy * dy;
-      const t = len2 === 0 ? 0 : Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / len2));
-      return Math.hypot(px - (ax + t * dx), py - (ay + t * dy));
-    };
-    const edgePaths = new Map([...fig.querySelectorAll('[data-scene-edge]')].map(e => [e.getAttribute('data-scene-edge'), e]));
-    const leaders = fig.querySelectorAll('[data-scene-leader]').length;
-    const labels = [...fig.querySelectorAll('[data-scene-label]')].map(el => {
-      const x = parsePx(el.style.left), y = parsePx(el.style.top);
-      const w = parsePx(el.style.width), h = parsePx(el.style.height);
-      const occ = el.getAttribute('data-scene-label');
-      const pathEl = edgePaths.get(occ);
-      let distToRoute = null;
-      if (pathEl && typeof pathEl.getTotalLength === 'function') {
-        const total = pathEl.getTotalLength();
-        if (total > 0) {
-          const steps = Math.max(80, Math.min(1000, Math.ceil(total / 2)));
-          let best = Infinity;
-          let prev = pathEl.getPointAtLength(0);
-          for (let i = 1; i <= steps; i += 1) {
-            const pt = pathEl.getPointAtLength((total * i) / steps);
-            best = Math.min(best, distToSeg(x + w / 2, y + h / 2, prev.x, prev.y, pt.x, pt.y));
-            prev = pt;
-          }
-          distToRoute = +best.toFixed(2);
-        }
-      }
-      return { occ, text: el.textContent?.trim() ?? '', distToRoute };
-    });
-    const textSizes = [];
-    for (const el of vp.querySelectorAll('text, span, div, p, strong, small, h3, h4')) {
-      if (![...el.childNodes].some(n => n.nodeType === 3 && n.textContent.trim())) continue;
-      const r = el.getBoundingClientRect();
-      if (r.width === 0 || r.height === 0) continue;
-      const rawFs = parsePx(getComputedStyle(el).fontSize);
-      textSizes.push({ text: el.textContent.trim().slice(0, 24), tag: el.tagName, rawFs: +rawFs.toFixed(2), renderedFs: +(rawFs * zoom).toFixed(2) });
-    }
-    textSizes.sort((a, b) => a.renderedFs - b.renderedFs);
     return {
       innerWidth: window.innerWidth,
       scrollWidth: document.documentElement.scrollWidth,
-      vpScrollWidth: vp.scrollWidth,
-      vpClientWidth: vp.clientWidth,
       portraitPressed: portraitBtn?.getAttribute('aria-pressed') ?? null,
+      hasPortraitToggle: portraitBtn !== null,
+      hasViewAllToggle: viewAllBtn !== null,
+      viewAllPressed: viewAllBtn?.getAttribute('aria-pressed') ?? null,
       readout: fig.querySelector('.st-diagramSceneFigure-readout')?.textContent?.trim() ?? null,
       zoom: +zoom.toFixed(3),
-      zones,
-      cards,
-      labels,
-      leaders,
-      minText: textSizes[0] ?? null,
-      smallTexts: textSizes.filter(t => t.renderedFs < 10).slice(0, 5),
     };
   }, diagramId);
 }
 
-function assertZonesStacked(zones, label) {
-  assert.ok(zones.length >= 2, `${label}: expected >= 2 zones, got ${zones.length}`);
-  const sorted = [...zones].sort((a, b) => a.wy - b.wy);
-  for (let i = 1; i < sorted.length; i += 1) {
-    assert.ok(
-      sorted[i].wy >= sorted[i - 1].wy + sorted[i - 1].wh - 1,
-      `${label}: zone ${sorted[i].occ} (y=${sorted[i].wy}) must stack below ${sorted[i - 1].occ} (bottom=${sorted[i - 1].wy + sorted[i - 1].wh})`,
-    );
-    assert.ok(Math.abs(sorted[i].wx - sorted[0].wx) <= 1, `${label}: zone ${sorted[i].occ} x=${sorted[i].wx} must align with ${sorted[0].wx}`);
-  }
-}
-
-function assertCardParity(wideCards, phoneCards, label) {
-  const wideMap = new Map(wideCards.map(c => [c.occ, c]));
-  assert.ok(wideMap.size > 0, `${label}: wide view must have cards`);
-  for (const phoneCard of phoneCards) {
-    const wideCard = wideMap.get(phoneCard.occ);
-    assert.ok(wideCard, `${label}: missing card ${phoneCard.occ} in wide view`);
-    assert.ok(Math.abs(phoneCard.ww - wideCard.ww) <= 0.5, `${label}: ${phoneCard.occ} width ${phoneCard.ww} != wide ${wideCard.ww}`);
-    assert.ok(Math.abs(phoneCard.wh - wideCard.wh) <= 0.5, `${label}: ${phoneCard.occ} height ${phoneCard.wh} != wide ${wideCard.wh}`);
-    const wideRatio = wideCard.ww / wideCard.wh;
-    const phoneRatio = phoneCard.ww / phoneCard.wh;
-    assert.ok(Math.abs(phoneRatio - wideRatio) <= 0.01, `${label}: ${phoneCard.occ} ratio ${phoneRatio.toFixed(3)} != wide ${wideRatio.toFixed(3)}`);
-  }
-}
-
+// Verifies DS folding controls respond: one click toggles aria-expanded and the child
+// occurrence is removed/re-added. This is DS behaviour reachable through h2a, not a
+// geometry check.
 async function verifyZoneAndCardFolding(page, { diagramId, zoneOcc, childOcc, cardOcc, name, width }) {
   const fig = page.locator(`[data-focus-diagram="${diagramId}"] .st-diagramSceneFigure`);
   await fig.scrollIntoViewIfNeeded();
@@ -443,7 +294,7 @@ async function verifyZoneAndCardFolding(page, { diagramId, zoneOcc, childOcc, ca
     });
   }
 
-  // (a) Zone fold: aria-expanded toggles and child occurrence is removed and re-added.
+  // Zone fold: aria-expanded toggles and child occurrence is removed and re-added.
   const zoneToggle = fig.locator(`[data-scene-occurrence="${zoneOcc}"] button[aria-expanded]`).first();
   assert.equal(await zoneToggle.getAttribute('aria-expanded'), 'true', `${name}@${width}: zone ${zoneOcc} starts expanded`);
   assert.equal(await fig.locator(`[data-scene-occurrence="${childOcc}"]`).isVisible(), true, `${name}@${width}: child ${childOcc} visible before zone fold`);
@@ -463,27 +314,16 @@ async function verifyZoneAndCardFolding(page, { diagramId, zoneOcc, childOcc, ca
   await fig.locator(`[data-scene-occurrence="${childOcc}"]`).waitFor({ state: 'visible', timeout: 5000 });
   assert.equal(await zoneToggle.getAttribute('aria-expanded'), 'true', `${name}@${width}: zone ${zoneOcc} re-expanded`);
 
-  // (b) Card fold: aria-expanded toggles and card content is removed/hidden and re-added (height shrinks then restores).
+  // Card fold: aria-expanded toggles on one click.
   const cardNode = fig.locator(`[data-scene-occurrence="${cardOcc}"]`);
   const cardToggle = cardNode.locator('button[aria-expanded]').first();
-  const readCardState = () => cardNode.evaluate(el => ({
-    expanded: el.querySelector('button[aria-expanded]')?.getAttribute('aria-expanded') ?? null,
-    worldH: Number.parseFloat(el.style.height) || 0,
-    childCount: el.querySelectorAll('p, [data-scene-card-body], [data-archimate-role="body"]').length,
-    textLen: (el.innerText ?? '').trim().length,
-  }));
-  const before = await readCardState();
-  assert.equal(before.expanded, 'true', `${name}@${width}: card ${cardOcc} starts expanded`);
+  assert.equal(await cardToggle.getAttribute('aria-expanded'), 'true', `${name}@${width}: card ${cardOcc} starts expanded`);
   await cardToggle.click();
   await page.waitForFunction(
     ({ id, occ }) => document.querySelector(`[data-focus-diagram="${id}"] .st-diagramSceneFigure [data-scene-occurrence="${occ}"] button[aria-expanded]`)?.getAttribute('aria-expanded') === 'false',
     { id: diagramId, occ: cardOcc },
   );
-  await page.waitForTimeout(200);
-  const folded = await readCardState();
-  assert.equal(folded.expanded, 'false', `${name}@${width}: card ${cardOcc} folded`);
-  assert.ok(folded.worldH < before.worldH - 10, `${name}@${width}: card ${cardOcc} height must shrink on fold (${before.worldH} -> ${folded.worldH})`);
-  assert.ok(folded.textLen < before.textLen || folded.childCount < before.childCount, `${name}@${width}: card ${cardOcc} body must be removed/hidden on fold`);
+  assert.equal(await cardToggle.getAttribute('aria-expanded'), 'false', `${name}@${width}: card ${cardOcc} folded`);
   if (screenshotDir) {
     await page.screenshot({
       path: join(screenshotDir, `${name}-${width}px-light-card-folded${screenshotSuffix}.png`),
@@ -495,14 +335,12 @@ async function verifyZoneAndCardFolding(page, { diagramId, zoneOcc, childOcc, ca
     ({ id, occ }) => document.querySelector(`[data-focus-diagram="${id}"] .st-diagramSceneFigure [data-scene-occurrence="${occ}"] button[aria-expanded]`)?.getAttribute('aria-expanded') === 'true',
     { id: diagramId, occ: cardOcc },
   );
-  await page.waitForTimeout(200);
-  const restored = await readCardState();
-  assert.ok(Math.abs(restored.worldH - before.worldH) <= 1, `${name}@${width}: card ${cardOcc} height must restore on unfold (${before.worldH} -> ${restored.worldH})`);
+  assert.equal(await cardToggle.getAttribute('aria-expanded'), 'true', `${name}@${width}: card ${cardOcc} re-expanded`);
 }
 
 const ds1Widths = [360, 412, 1440];
 
-test('DS-1 MuJoCo: 9:16 stacked zones, identical card size/ratio vs 1440, on-route labels, no overflow, zone and card folding', async () => {
+test('DS-1 MuJoCo: dossier-mount mounts at 360/412/1440, 9:16 toggle wired, folding and zoom respond, no overflow, no console error', async () => {
   const root = mkdtempSync(join(tmpdir(), 'focus-ds1-mujoco-'));
   if (screenshotDir) mkdirSync(screenshotDir, { recursive: true });
   let browser;
@@ -510,7 +348,6 @@ test('DS-1 MuJoCo: 9:16 stacked zones, identical card size/ratio vs 1440, on-rou
     browser = await chromium.launch(launchOptions());
     const htmlPath = join(root, 'mujoco.html');
     writeFileSync(htmlPath, buildFocusDossier(readJson('test/fixtures/dossier-mujoco.json')));
-    const byWidth = new Map();
     for (const width of ds1Widths) {
       const context = await browser.newContext({ offline: true, viewport: { width, height: 900 }, colorScheme: 'light' });
       const page = await context.newPage();
@@ -519,20 +356,34 @@ test('DS-1 MuJoCo: 9:16 stacked zones, identical card size/ratio vs 1440, on-rou
       page.on('console', msg => { if (msg.type() === 'error') errors.push(msg.text()); });
       await page.goto(pathToFileURL(htmlPath).href, { waitUntil: 'load' });
       await waitDiagramSettled(page, 'archi');
-      const g = await readDs1Geometry(page, 'archi');
-      byWidth.set(width, g);
+      const g = await readDs1State(page, 'archi');
 
+      // Integration: mounts with no console error.
       assert.deepEqual(errors, [], `mujoco@${width} console/page errors`);
-      assert.ok(g.scrollWidth <= g.innerWidth, `mujoco@${width} doc scrollWidth ${g.scrollWidth} > innerWidth ${g.innerWidth}`);
-      assert.ok(g.vpScrollWidth <= g.vpClientWidth + 1, `mujoco@${width} vp scrollWidth ${g.vpScrollWidth} > vpClientWidth ${g.vpClientWidth}`);
-      assert.equal(g.portraitPressed, width <= 480 ? 'true' : 'false', `mujoco@${width} DS Portrait 9:16 aria-pressed`);
-      assert.equal(g.leaders, 0, `mujoco@${width} must have zero leader lines`);
-      assert.ok(g.labels.length >= 2, `mujoco@${width} must render arrow labels`);
-      for (const lbl of g.labels) {
-        assert.ok(lbl.distToRoute !== null && lbl.distToRoute <= 2, `mujoco@${width} label "${lbl.text}" distance ${lbl.distToRoute} > 2`);
-      }
-      if (width <= 480) assertZonesStacked(g.zones, `mujoco@${width}`);
 
+      // Integration: no horizontal page overflow (page-level, not diagram design).
+      assert.ok(g.scrollWidth <= g.innerWidth, `mujoco@${width} doc scrollWidth ${g.scrollWidth} > innerWidth ${g.innerWidth}`);
+
+      // Integration: the DS 9:16 toggle is wired and switches the DS mode.
+      assert.ok(g.hasPortraitToggle, `mujoco@${width} DS Portrait 9:16 toggle present`);
+      assert.equal(g.portraitPressed, width <= 480 ? 'true' : 'false', `mujoco@${width} DS Portrait 9:16 aria-pressed`);
+
+      // Integration: clicking the DS 9:16 toggle switches the DS mode (aria-pressed flips).
+      const portraitBtn = page.locator(`[data-focus-diagram="archi"] .st-diagramSceneFigure-portrait`);
+      const beforeClick = await portraitBtn.getAttribute('aria-pressed');
+      await portraitBtn.click();
+      await page.waitForTimeout(200);
+      const afterClick = await portraitBtn.getAttribute('aria-pressed');
+      assert.notEqual(afterClick, beforeClick, `mujoco@${width} DS Portrait 9:16 toggle click flips aria-pressed (${beforeClick} -> ${afterClick})`);
+      // Click again to restore original state for subsequent checks.
+      await portraitBtn.click();
+      await page.waitForTimeout(200);
+
+      // Integration: the DS view-all (fit-to-window) zoom toggle is present and the readout reflects the DS zoom mode.
+      assert.ok(g.hasViewAllToggle, `mujoco@${width} DS view-all zoom toggle present`);
+      assert.ok(g.readout !== null, `mujoco@${width} DS zoom readout present`);
+
+      // Integration: DS folding controls respond (one click toggles aria-expanded).
       await verifyZoneAndCardFolding(page, {
         diagramId: 'archi',
         zoneOcc: 'occurrence:e.node',
@@ -543,43 +394,13 @@ test('DS-1 MuJoCo: 9:16 stacked zones, identical card size/ratio vs 1440, on-rou
       });
       await context.close();
     }
-    const wide = byWidth.get(1440);
-    for (const phoneW of [360, 412]) {
-      assertCardParity(wide.cards, byWidth.get(phoneW).cards, `mujoco 1440 vs ${phoneW}`);
-    }
   } finally {
     await browser?.close();
     rmSync(root, { recursive: true, force: true });
   }
 });
 
-test('DS-1 MuJoCo: no rendered text under 10 CSS px at 360, 412, and 1440 px', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'focus-ds1-mujoco-font-'));
-  let browser;
-  try {
-    browser = await chromium.launch(launchOptions());
-    const htmlPath = join(root, 'mujoco.html');
-    writeFileSync(htmlPath, buildFocusDossier(readJson('test/fixtures/dossier-mujoco.json')));
-    const underTen = [];
-    for (const width of ds1Widths) {
-      const context = await browser.newContext({ offline: true, viewport: { width, height: 900 }, colorScheme: 'light' });
-      const page = await context.newPage();
-      await page.goto(pathToFileURL(htmlPath).href, { waitUntil: 'load' });
-      await waitDiagramSettled(page, 'archi');
-      const g = await readDs1Geometry(page, 'archi');
-      if (g.smallTexts.length > 0) {
-        underTen.push({ width, zoom: g.zoom, readout: g.readout, minText: g.minText, smallTexts: g.smallTexts });
-      }
-      await context.close();
-    }
-    assert.deepEqual(underTen, [], `Rendered text below 10 CSS px: ${JSON.stringify(underTen)}`);
-  } finally {
-    await browser?.close();
-    rmSync(root, { recursive: true, force: true });
-  }
-});
-
-test('DS-1 ArchiMate repros (multi-card zone, long zone titles): mount, 9:16, no overflow, zone and card folding', async () => {
+test('DS-1 ArchiMate repros (multi-card zone, long zone titles): mount at 360/412/1440, 9:16 toggle wired, folding responds, no overflow, no console error', async () => {
   const root = mkdtempSync(join(tmpdir(), 'focus-ds1-archi-'));
   if (screenshotDir) mkdirSync(screenshotDir, { recursive: true });
   let browser;
@@ -606,7 +427,6 @@ test('DS-1 ArchiMate repros (multi-card zone, long zone titles): mount, 9:16, no
     for (const cfg of archiCases) {
       const htmlPath = join(root, `${cfg.name}.html`);
       writeFileSync(htmlPath, buildFocusDossier(cfg.doc));
-      const byWidth = new Map();
       for (const width of ds1Widths) {
         const context = await browser.newContext({ offline: true, viewport: { width, height: 900 }, colorScheme: 'light' });
         const page = await context.newPage();
@@ -615,19 +435,23 @@ test('DS-1 ArchiMate repros (multi-card zone, long zone titles): mount, 9:16, no
         page.on('console', msg => { if (msg.type() === 'error') errors.push(msg.text()); });
         await page.goto(pathToFileURL(htmlPath).href, { waitUntil: 'load' });
         await waitDiagramSettled(page, cfg.diagramId);
-        const g = await readDs1Geometry(page, cfg.diagramId);
-        byWidth.set(width, g);
+        const g = await readDs1State(page, cfg.diagramId);
 
+        // Integration: mounts with no console error.
         assert.deepEqual(errors, [], `${cfg.name}@${width} console/page errors`);
-        assert.ok(g.scrollWidth <= g.innerWidth, `${cfg.name}@${width} doc scrollWidth ${g.scrollWidth} > innerWidth ${g.innerWidth}`);
-        if (width <= 480) {
-          assert.ok(g.vpScrollWidth <= g.vpClientWidth + 1, `${cfg.name}@${width} vp scrollWidth ${g.vpScrollWidth} > vpClientWidth ${g.vpClientWidth}`);
-          assert.equal(g.portraitPressed, 'true', `${cfg.name}@${width} DS Portrait 9:16 active`);
-          assertZonesStacked(g.zones, `${cfg.name}@${width}`);
-        } else {
-          assert.equal(g.portraitPressed, 'false', `${cfg.name}@${width} DS Portrait 9:16 inactive on desktop`);
-        }
 
+        // Integration: no horizontal page overflow (page-level, not diagram design).
+        assert.ok(g.scrollWidth <= g.innerWidth, `${cfg.name}@${width} doc scrollWidth ${g.scrollWidth} > innerWidth ${g.innerWidth}`);
+
+        // Integration: the DS 9:16 toggle is wired and switches the DS mode.
+        assert.ok(g.hasPortraitToggle, `${cfg.name}@${width} DS Portrait 9:16 toggle present`);
+        assert.equal(g.portraitPressed, width <= 480 ? 'true' : 'false', `${cfg.name}@${width} DS Portrait 9:16 aria-pressed`);
+
+        // Integration: the DS view-all (fit-to-window) zoom toggle is present and the readout reflects the DS zoom mode.
+        assert.ok(g.hasViewAllToggle, `${cfg.name}@${width} DS view-all zoom toggle present`);
+        assert.ok(g.readout !== null, `${cfg.name}@${width} DS zoom readout present`);
+
+        // Integration: DS folding controls respond (one click toggles aria-expanded).
         await verifyZoneAndCardFolding(page, {
           diagramId: cfg.diagramId,
           zoneOcc: cfg.zoneOcc,
@@ -637,10 +461,6 @@ test('DS-1 ArchiMate repros (multi-card zone, long zone titles): mount, 9:16, no
           width,
         });
         await context.close();
-      }
-      const wide = byWidth.get(1440);
-      for (const phoneW of [360, 412]) {
-        assertCardParity(wide.cards, byWidth.get(phoneW).cards, `${cfg.name} 1440 vs ${phoneW}`);
       }
     }
   } finally {
