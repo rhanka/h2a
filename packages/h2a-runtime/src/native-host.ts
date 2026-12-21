@@ -46,7 +46,7 @@ import { nativeAgentPid, type NativeLaunchForeground } from "./native-agent-pres
 import { applicationForeground, type NativePaneStopFence } from "./native-terminal/protocol.js";
 import type { NativeTerminalClient } from "./native-terminal/client.js";
 import type { NativeTerminalSessionState } from "./native-terminal/host.js";
-import { finalizeOwnerStopIntent, recordOwnerStopIntent, type OwnerStopTarget } from "./registry.js";
+import { coerceRegistryTool, finalizeOwnerStopIntent, recordOwnerStopIntent, type OwnerStopTarget } from "./registry.js";
 import {
   detectHostModal,
   paneHasBlockingActivity,
@@ -830,9 +830,10 @@ function buildNativeAgentCommand(
   slug: string,
   metadata: NativeLaunchMetadata,
 ): string[] {
-  const advertisePresence = ["codex", "muse", "agy", "vibe"].includes(profile);
+  const canonicalProfile = coerceRegistryTool(profile) ?? profile;
+  const advertisePresence = ["codex", "muse", "agy", "vibe"].includes(canonicalProfile);
   const presenceArgs = advertisePresence
-    ? [profile, label ?? slug, `${profile}:${metadata.resumeId ? `resume:${metadata.resumeId}` : randomUUID()}`]
+    ? [canonicalProfile, label ?? slug, `${canonicalProfile}:${metadata.resumeId ? `resume:${metadata.resumeId}` : randomUUID()}`]
     : [];
   return metadata.terminateOnAgentExit
     ? [
