@@ -1205,6 +1205,11 @@ export function softRespawnNativeSessionIfIncarnation(
   }>,
   metadata: NativeLaunchMetadata = {},
 ): NativeSoftRespawnResult {
+  if (metadata.credentialInjection) {
+    throw new Error(
+      "credential injection is unsupported on soft respawn: respawn-if-incarnation carries no --redact-file scrubber; stop and relaunch instead",
+    );
+  }
   const slug = slugify(label);
   const name = fence.name;
   const isAgy = isAgyNativeLaunch(profile, command, args);
@@ -1222,7 +1227,6 @@ export function softRespawnNativeSessionIfIncarnation(
   env["H2A_NATIVE_TERMINAL"] = "1";
   env["H2A_NATIVE_PTY_SESSION"] = name;
   stampDirectRoutingScrub(env);
-  applyCredentialEnv(env, metadata.credentialInjection);
   if (metadata.sessionClass !== undefined) {
     env[SESSION_CLASS_ENV] = metadata.sessionClass;
   }
@@ -1266,7 +1270,7 @@ export function softRespawnNativeSessionIfIncarnation(
       throw new Error(`fenced soft respawn failed for ${slug}`);
     }
     const agentPid = nativeAgentPid({ ...applicationForeground(record), pid: record.pid });
-    observeProvider(record.pid, providerForeground(record));
+    observeProvider(record.pid, providerForeground(record), record);
     return {
       name,
       slug,
