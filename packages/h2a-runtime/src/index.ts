@@ -2385,6 +2385,8 @@ const LOCAL_CLI: Readonly<Record<string, string>> = {
   antigravity: "agy",
   muse: "muse",
   "muse-code": "muse",
+  vibe: "vibe",
+  "mistral-vibe": "vibe",
   gemini: "gemini",
   "gemini-cli": "gemini",
   mistral: "mistral",
@@ -6165,7 +6167,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
   program
     .command("resume [slug]")
     .description(
-      "Resume a LOCAL session. Known sessions come from the registry; use --claude/--codex from a repo to open that CLI's resume flow.",
+      "Resume a LOCAL session. Known sessions come from the registry; use --claude/--codex/--muse/--agy/--vibe from a repo to open that CLI's resume flow.",
     )
     .option(
       "--claude [convId]",
@@ -6176,8 +6178,20 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
       "resume/enroll a Codex conversation from the current directory; omit convId to let Codex show its selector",
     )
     .option(
+      "--muse [convId]",
+      "resume/enroll a Muse conversation from the current directory; omit convId to let Muse show its selector",
+    )
+    .option(
+      "--agy [convId]",
+      "resume/enroll an Antigravity conversation from the current directory; omit convId to let agy show its selector",
+    )
+    .option(
+      "--vibe [convId]",
+      "resume/enroll a Vibe conversation from the current directory; omit convId to continue the most recent session",
+    )
+    .option(
       "--last",
-      "with --claude/--codex, resume the last conversation for the current directory instead of showing a selector",
+      "with --claude/--codex/--muse/--agy/--vibe, resume the last conversation for the current directory instead of showing a selector",
     )
     .option(
       "--attach",
@@ -6290,28 +6304,23 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
         // NOTE: tmux availability is checked AFTER host resolution below — a
         // `--tmux` flag must not block acting on an existing session whose
         // recorded host does not need tmux at all.
-        const explicitProfile =
-          opts.claude !== undefined
-            ? "claude"
-            : opts.codex !== undefined
-              ? "codex"
-              : undefined;
-        if (opts.claude !== undefined && opts.codex !== undefined) {
+        const explicitProfiles = (
+          ["claude", "codex", "muse", "agy", "vibe"] as const
+        ).filter((name) => opts[name] !== undefined);
+        if (explicitProfiles.length > 1) {
           process.stderr.write(
-            "[h2a] pass only one of --claude or --codex.\n",
+            "[h2a] pass only one of --claude, --codex, --muse, --agy, or --vibe.\n",
           );
           process.exitCode = 1;
           return;
         }
+        const explicitProfile = explicitProfiles[0];
+        const explicitRaw = explicitProfile ? opts[explicitProfile] : undefined;
         const explicitConvId =
-          typeof opts.claude === "string"
-            ? opts.claude.trim()
-            : typeof opts.codex === "string"
-              ? opts.codex.trim()
-              : undefined;
+          typeof explicitRaw === "string" ? explicitRaw.trim() : undefined;
         if (opts.last && !explicitProfile) {
           process.stderr.write(
-            "[h2a] --last is only valid with --claude or --codex.\n",
+            "[h2a] --last is only valid with --claude, --codex, --muse, --agy, or --vibe.\n",
           );
           process.exitCode = 1;
           return;
@@ -6325,7 +6334,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
         }
         if (slug === undefined && !explicitProfile) {
           process.stderr.write(
-            "[h2a] resume needs a known session name, or `h2a resume --claude [conversation-id]` / `h2a resume --codex [conversation-id]` from the repo directory.\n",
+            "[h2a] resume needs a known session name, or `h2a resume --claude|--codex|--muse|--agy|--vibe [conversation-id]` from the repo directory.\n",
           );
           process.exitCode = 1;
           return;
@@ -6654,7 +6663,6 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
         ) {
           const gatewayEnvStatus =
             explicitProfile === "claude" &&
-            (profile === "claude" || profile === "claude-code") &&
             liveActTarget.kind === "local-tmux" &&
             process.env.ANTHROPIC_BASE_URL &&
             process.env.ANTHROPIC_AUTH_TOKEN

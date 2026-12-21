@@ -1476,11 +1476,31 @@ describe("S2 step 1 — relaunch tokens mirror tabCommand, profile by profile an
     ).toBeUndefined();
   });
 
-  it("should report the agy resume argv as not verified", () => {
-    expect(resumeArgvVerified("agy")).toBe(false);
-    expect(resumeArgvVerified("antigravity")).toBe(false);
-    for (const tool of ["claude", "codex", "muse", "vibe"]) {
+  it("should report muse, agy and vibe resume argvs as verified and unverified profiles as false", () => {
+    for (const tool of ["claude", "codex", "muse", "agy", "antigravity", "vibe"]) {
       expect(resumeArgvVerified(tool)).toBe(true);
+    }
+    for (const tool of ["gemini", "gemini-cli", "mistral", "mistralcli", "opencode", "shell"]) {
+      expect(resumeArgvVerified(tool)).toBe(false);
+    }
+  });
+
+  it("should emit `h2a run <tool> <cwd> --resume <id>` for muse, agy and vibe", () => {
+    for (const tool of ["muse", "agy", "vibe"] as const) {
+      const sid = "22222222-2222-4222-8222-222222222209";
+      const tab: LayoutTab = {
+        cwd: "/src/demo",
+        label: `${tool}-sess`,
+        tool,
+        sid,
+        hostKind: "local-native",
+      };
+      const tokens = tabRunInvocation(tab);
+      expect(tokens).toEqual({
+        env: ["H2A_SESSION_HOST=native"],
+        args: ["run", tool, "/src/demo", "--resume", sid, "--name", `${tool}-sess`],
+        cwd: "/src/demo",
+      });
     }
   });
 });
