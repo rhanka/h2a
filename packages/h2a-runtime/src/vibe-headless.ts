@@ -1,6 +1,6 @@
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { execFileSync, spawn } from "node:child_process";
-import { accessSync, closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
+import { accessSync, closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, delimiter, dirname, join, resolve } from "node:path";
 import { StringDecoder } from "node:string_decoder";
@@ -36,8 +36,28 @@ const FAILURE_CODE = "vibe-headless-refused";
 const VIBE_KEY_VAR = "MISTRAL_API_KEY";
 /** Bound on proving a SIGKILLed Vibe process group is gone before teardown. */
 const GROUP_REAP_MS = 5_000;
+export const DEFAULT_VIBE_COMPLETION_MARKER = "DONE";
+export const DEFAULT_VIBE_MAX_RESUMES = 4;
+export const MAX_VIBE_RESUMES = 10;
+const MAX_COMPLETION_MARKER_LEN = 128;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export type VibeDelegationCheck = (lane: string, main: string) => void;
+
+type VibeCompletionGuard = {
+  readonly sessionId: string;
+  readonly completionMarker: string;
+  readonly maxResumes: number;
+};
+
+type VibeAttemptRecord = {
+  readonly attempt: number;
+  readonly mode: "initial" | "resume";
+  readonly sessionId: string;
+  readonly exitCode: number | null;
+  readonly signal: NodeJS.Signals | null;
+  readonly markerFound: boolean;
+};
 
 /**
  * Exclusive workspace claim, held from before the launch until the supervisor
@@ -53,6 +73,8 @@ type VibeReservation = {
   readonly holder: number;
   readonly token: string;
   readonly delegation: { readonly depth: number };
+  /** Completion contract + fixed session identity for bounded intent-stop resume. */
+  readonly guard?: VibeCompletionGuard;
   /** Supervisor pid, stamped by the supervisor itself once it proves the claim; reap liveness prefers it over `holder`. */
   supervisor?: number;
 };
@@ -66,6 +88,10 @@ type VibeRun = {
   idleTimeoutMs?: number;
   /** Total budget for the run; independent of the idle stall watchdog. */
   maxDurationMs?: number;
+  /** Expected end marker on the final line of a completed attempt (default "DONE"). */
+  completionMarker?: string;
+  /** Bounded automatic --resume attempts on exit 0 without completion marker (default 4). */
+  maxResumes?: number;
   detached: boolean;
   h2aSidecar: boolean;
   delegation?: { delegatorInstance: string };
@@ -75,6 +101,75 @@ type VibeRun = {
   /** Live-session probe used by the exclusive reservation; defaults to no occupant. */
   liveSessions?: (lane: string) => readonly string[];
 };
+
+function vibeCompletionMarker(value: string = DEFAULT_VIBE_COMPLETION_MARKER): string {
+  if (typeof value !== "string" || value.length === 0 || value.length > MAX_COMPLETION_MARKER_LEN ||
+      /[\0\r\n]/.test(value) || value.trim() !== value) {
+    throw new Error(`Vibe completion marker must be a trimmed non-empty string of at most ${MAX_COMPLETION_MARKER_LEN} characters without newlines`);
+  }
+  return value;
+}
+
+function initialPromptWithMarker(prompt: string, marker: string): string {
+  return `${prompt}${prompt.endsWith("\n") ? "" : "\n"}\n`
+    + `Finish your final response with ${marker} on its own line once the task is complete.\n`;
+}
+
+function vibeMaxResumes(value: number = DEFAULT_VIBE_MAX_RESUMES): number {
+  if (!Number.isSafeInteger(value) || value < 0 || value > MAX_VIBE_RESUMES) {
+    throw new Error(`Vibe max resumes must be an integer between 0 and ${MAX_VIBE_RESUMES}`);
+  }
+  return value;
+}
+
+/**
+ * True only when the attempt's last non-empty output line matches `marker`
+ * (either directly in plain text or in the last non-metadata assistant JSONL
+ * event). Trailing user/system/tool events or mid-line mentions never count.
+ */
+export function vibeOutputHasCompletionMarker(output: string, marker: string = DEFAULT_VIBE_COMPLETION_MARKER): boolean {
+  const lines = output.split(/\r?\n/);
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i]!.trim();
+    if (!line) continue;
+    if (line === marker) return true;
+    if (line.startsWith("{")) {
+      let parsed: unknown;
+      try { parsed = JSON.parse(line); } catch { return false; }
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        const record = parsed as Record<string, unknown>;
+        const role = typeof record.role === "string" ? record.role : undefined;
+        if (role === "user" || role === "system" || role === "tool") return false;
+        const text = typeof record.content === "string" ? record.content
+          : typeof record.result === "string" ? record.result
+            : typeof record.text === "string" ? record.text
+              : typeof (record.message as { content?: unknown } | undefined)?.content === "string"
+                ? (record.message as { content: string }).content
+                : undefined;
+        if (text !== undefined) {
+          const textLines = text.split(/\r?\n/).map(entry => entry.trim()).filter(Boolean);
+          return textLines.length > 0 && textLines[textLines.length - 1] === marker;
+        }
+        continue;
+      }
+    }
+    return false;
+  }
+  return false;
+}
+
+function readOutputSlice(fd: number, start: number, end: number): string {
+  const length = end - start;
+  if (length <= 0) return "";
+  const buffer = Buffer.allocUnsafe(length);
+  let offset = 0;
+  while (offset < length) {
+    const read = readSync(fd, buffer, offset, length - offset, start + offset);
+    if (read === 0) break;
+    offset += read;
+  }
+  return buffer.subarray(0, offset).toString("utf8");
+}
 
 function vibeIdleTimeout(value: number = DEFAULT_IDLE_MS): number {
   if (!Number.isSafeInteger(value) || value < 1_000 || value > MAX_IDLE_MS) {
@@ -350,10 +445,11 @@ function assertNoOccupant(lane: string, liveSessions: readonly string[]): void {
  * up would otherwise wedge the worktree forever: a claim whose holder is gone
  * is reaped once, then re-created with `wx` semantics.
  */
-function reserveWorktree(lane: string, main: string, temp: string, depth: number): VibeReservation {
+function reserveWorktree(lane: string, main: string, temp: string, depth: number, guard?: VibeCompletionGuard): VibeReservation {
   const active = join(temp, "vibe-active");
   const claim = join(active, "claim");
-  const reservation: VibeReservation = { lane, main, holder: process.pid, token: randomToken(), delegation: { depth } };
+  const reservation: VibeReservation = { lane, main, holder: process.pid, token: randomToken(), delegation: { depth },
+    ...(guard ? { guard } : {}) };
   try { mkdirSync(active, { mode: 0o700 }); }
   catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
@@ -429,10 +525,19 @@ export function vibeTimeLimitSeconds(maxDurationMs: number): number {
 }
 
 export function buildVibeHeadlessArgs(promptFile: string, workspace: string, model?: string, effort?: string,
-  maxDurationMs: number = DEFAULT_BUILD_DURATION_MS): string[] {
+  maxDurationMs: number = DEFAULT_BUILD_DURATION_MS, sessionId?: string): string[] {
   if (model !== undefined) assertAgentLaunchModel(model);
+  if (sessionId !== undefined && !UUID_RE.test(sessionId)) throw new Error("Vibe headless sessionId must be a UUID");
   return ["--prompt-file", promptFile, ...(model ? ["--model", model] : []),
     ...(effort ? ["--thinking", effort] : []), "--workdir", workspace, "--auto-approve",
+    "--output", "streaming", "--time-limit", String(vibeTimeLimitSeconds(maxDurationMs)),
+    ...(sessionId ? ["--session-id", sessionId] : [])];
+}
+
+export function buildVibeHeadlessResumeArgs(promptFile: string, workspace: string, sessionId: string,
+  maxDurationMs: number = DEFAULT_BUILD_DURATION_MS): string[] {
+  if (!UUID_RE.test(sessionId)) throw new Error("Vibe headless sessionId must be a UUID");
+  return ["--prompt-file", promptFile, "--resume", sessionId, "--workdir", workspace, "--auto-approve",
     "--output", "streaming", "--time-limit", String(vibeTimeLimitSeconds(maxDurationMs))];
 }
 
@@ -451,6 +556,8 @@ export async function launchVibeHeadless(run: VibeRun, authorize?: VibeDelegatio
     assertAgentLaunchPrompt(run.prompt);
     const idleMs = vibeIdleTimeout(run.idleTimeoutMs);
     const maxDurationMs = vibeMaxDuration(run.maxDurationMs);
+    const completionMarker = vibeCompletionMarker(run.completionMarker);
+    const maxResumes = vibeMaxResumes(run.maxResumes);
     const { lane, main } = dedicatedRunWorktree(run.workspace);
     authorize(lane, main);
     // An occupied worktree and a re-enabled MCP layer are both refused before
@@ -471,14 +578,16 @@ export async function launchVibeHeadless(run: VibeRun, authorize?: VibeDelegatio
     const runs = localDirectory(localDirectory(lane, ".h2a"), "runs");
     const directory = join(runs, run.name);
     const promptFile = join(directory, "prompt");
-    const args = buildVibeHeadlessArgs(promptFile, lane, run.model, run.effort, maxDurationMs);
-    const reservation = reserveWorktree(lane, main, temp, depth);
+    const sessionId = randomUUID();
+    const guard: VibeCompletionGuard = { sessionId, completionMarker, maxResumes };
+    const args = buildVibeHeadlessArgs(promptFile, lane, run.model, run.effort, maxDurationMs, sessionId);
+    const reservation = reserveWorktree(lane, main, temp, depth, guard);
     reserved = join(temp, "vibe-active");
     reservedToken = reservation.token;
     // Exclusive name reservation shared by MCP and CLI. A prior receipt is immutable.
     mkdirSync(directory, { mode: 0o700 });
     runDir = directory;
-    writeFileSync(promptFile, run.prompt, { mode: 0o600, flag: "wx" });
+    writeFileSync(promptFile, initialPromptWithMarker(run.prompt, completionMarker), { mode: 0o600, flag: "wx" });
     // The key reaches the supervisor through this private file only.
     writeFileSync(join(directory, "api-key"), apiKey, { mode: 0o600, flag: "wx" });
     const child = spawn(process.execPath, [fileURLToPath(import.meta.url), directory, String(idleMs),
@@ -560,7 +669,9 @@ export async function reapVibeGroup(group: number | undefined, deps: {
  * the same workspace guard, the same claim identity and a run directory that
  * belongs to the lane it claims to supervise.
  */
-function proveReservation(directory: string, serialized: string): { lane: string; main: string; active: string; token: string } {
+function proveReservation(directory: string, serialized: string): {
+  lane: string; main: string; active: string; token: string; guard?: VibeCompletionGuard;
+} {
   const refusal = "Vibe headless supervisor requires a valid worktree reservation";
   let reservation: VibeReservation;
   try { reservation = JSON.parse(serialized) as VibeReservation; }
@@ -583,19 +694,271 @@ function proveReservation(directory: string, serialized: string): { lane: string
   if (!delegation || !Number.isSafeInteger(delegation.depth) || !canDelegateAtDepth(delegation.depth)) {
     throw new Error("Vibe headless supervisor requires an authorized conductor or swarm with delegation budget");
   }
+  let guard: VibeCompletionGuard | undefined;
+  if (claim.guard !== undefined) {
+    if (!claim.guard || typeof claim.guard.sessionId !== "string" || !UUID_RE.test(claim.guard.sessionId)) throw new Error(refusal);
+    guard = { sessionId: claim.guard.sessionId,
+      completionMarker: vibeCompletionMarker(claim.guard.completionMarker),
+      maxResumes: vibeMaxResumes(claim.guard.maxResumes) };
+  }
   const runs = join(lane, ".h2a", "runs");
   if (dirname(directory) !== runs) throw new Error(refusal);
-  return { lane, main, active, token: reservation.token };
+  return { lane, main, active, token: reservation.token, ...(guard ? { guard } : {}) };
+}
+
+type GuardedRunOutcome = {
+  state: "done" | "incomplete" | "failed" | "stalled";
+  exitCode: number | null;
+  signal: NodeJS.Signals | null;
+  error: string | undefined;
+  gateRebuffed: boolean;
+  attempts: VibeAttemptRecord[];
+};
+
+async function runGuardedVibeAttempts(opts: {
+  stdoutFd: number;
+  stderrFd: number;
+  resumePromptFile: string;
+  workdir: string;
+  command: string;
+  initialArgs: readonly string[];
+  idleMs: number;
+  maxDurationMs: number;
+  gate: string | undefined;
+  guard: VibeCompletionGuard | undefined;
+  apiKey: string | undefined;
+  childEnv: NodeJS.ProcessEnv;
+  getInterrupted: () => boolean;
+  setInterrupt: (fn: (() => void) | undefined) => void;
+}): Promise<GuardedRunOutcome> {
+  const { stdoutFd, stderrFd, resumePromptFile, workdir, command, initialArgs,
+    idleMs, maxDurationMs, gate, guard, apiKey, childEnv, getInterrupted, setInterrupt } = opts;
+  let state: GuardedRunOutcome["state"] = "failed";
+  let exitCode: number | null = null;
+  let signal: NodeJS.Signals | null = null;
+  let error: string | undefined;
+  let gateRebuffed = false;
+  let groupGone = true;
+  const attempts: VibeAttemptRecord[] = [];
+  const wrapped = vibeGateCommand(gate, command, [...initialArgs]);
+  let stopReason: "stalled" | "time-limit" | "interrupted" | undefined;
+  let escalation: ReturnType<typeof setTimeout> | undefined;
+  let activeInterrupt: (() => void) | undefined;
+  // One wall budget bounds the initial attempt and every resume combined.
+  const deadline = performance.now() + maxDurationMs;
+  const wallTimer = setTimeout(() => {
+    stopReason ??= "time-limit";
+    activeInterrupt?.();
+  }, maxDurationMs);
+  const maxAttempts = guard ? guard.maxResumes + 1 : 1;
+  try {
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      if (stopReason || getInterrupted()) {
+        stopReason ??= "interrupted";
+        state = "failed";
+        error = `Vibe stopped: ${stopReason}${stopReason === "time-limit" ? ` (maxDurationMs=${maxDurationMs})` : ""}`;
+        break;
+      }
+      const mode: "initial" | "resume" = attempt === 0 ? "initial" : "resume";
+      const attemptStart = fstatSync(stdoutFd).size;
+      let attemptWrapped = wrapped;
+      if (mode === "resume" && guard) {
+        const remainingMs = Math.max(1, Math.floor(deadline - performance.now()));
+        writeFileSync(resumePromptFile,
+          `Continue the previous task from where you stopped without restating intentions. ` +
+          `Perform the required tool calls and finish your final response with ${guard.completionMarker} on its own line.\n`,
+          { mode: 0o600 });
+        attemptWrapped = vibeGateCommand(gate, command,
+          buildVibeHeadlessResumeArgs(resumePromptFile, workdir, guard.sessionId, remainingMs));
+      }
+      const outWriter = scrubbedWriter(stdoutFd, apiKey);
+      const errWriter = scrubbedWriter(stderrFd, apiKey);
+      const child = spawn(attemptWrapped.command, [...attemptWrapped.args],
+        { detached: true, stdio: ["ignore", "pipe", "pipe"], env: childEnv });
+      child.stdout!.on("data", (chunk: Buffer) => outWriter.write(chunk));
+      child.stderr!.on("data", (chunk: Buffer) => errWriter.write(chunk));
+      const killGroup = (sig: NodeJS.Signals) => {
+        if (!child.pid) return;
+        try { process.kill(-child.pid, sig); }
+        catch (killError) { if ((killError as NodeJS.ErrnoException).code !== "ESRCH") throw killError; }
+      };
+      let stopping = false;
+      const stop = (reason: NonNullable<typeof stopReason>) => {
+        if (stopping) return;
+        stopping = true;
+        stopReason ??= reason;
+        killGroup("SIGTERM");
+        escalation = setTimeout(() => killGroup("SIGKILL"), KILL_GRACE_MS);
+      };
+      activeInterrupt = () => stop(stopReason === "time-limit" ? "time-limit" : "interrupted");
+      setInterrupt(activeInterrupt);
+      if (stopReason || getInterrupted()) {
+        stop(stopReason ?? "interrupted");
+      }
+      const isStalled = createVibeIdleWatchdog(idleMs);
+      const watchdog = setInterval(() => {
+        if (!child.pid || stopReason) return;
+        const bytes = fstatSync(stdoutFd).size + fstatSync(stderrFd).size;
+        const cpu = readProcessTreeCpuMs(child.pid, procReaderDeps(child.pid));
+        if (isStalled(performance.now(), cpu, bytes)) stop("stalled");
+      }, Math.min(1_000, Math.floor(idleMs / 4)));
+      try {
+        [exitCode, signal] = await new Promise<[number | null, NodeJS.Signals | null]>((resolveExit, reject) => {
+          child.once("error", reject);
+          child.once("close", (code, sig) => resolveExit([code, sig]));
+        });
+      } finally {
+        outWriter.flush();
+        errWriter.flush();
+        clearInterval(watchdog);
+        clearTimeout(escalation);
+        escalation = undefined;
+        activeInterrupt = undefined;
+        setInterrupt(undefined);
+        killGroup("SIGKILL");
+        groupGone = await reapVibeGroup(child.pid);
+      }
+      const attemptOutput = guard ? readOutputSlice(stdoutFd, attemptStart, fstatSync(stdoutFd).size) : "";
+      const markerFound = guard ? vibeOutputHasCompletionMarker(attemptOutput, guard.completionMarker) : false;
+      if (guard) {
+        attempts.push({ attempt: attempt + 1, mode, sessionId: guard.sessionId, exitCode, signal, markerFound });
+      }
+      if (stopReason === "time-limit") {
+        state = "failed";
+        error = `Vibe stopped: time-limit (maxDurationMs=${maxDurationMs})`;
+        break;
+      }
+      if (stopReason === "stalled") {
+        state = "stalled";
+        error = `Vibe stalled for ${idleMs} ms with no CPU or output progress`;
+        break;
+      }
+      if (stopReason) { error = `Vibe stopped: ${stopReason}`; break; }
+      if (gate !== undefined && exitCode === VIBE_GATE_TIMEOUT_EXIT) {
+        gateRebuffed = true;
+        error = `the Vibe fleet gate waited past its timeout (exit ${exitCode}); Vibe was not started, wait for a lane to finish and launch again`;
+        break;
+      }
+      if (exitCode !== 0) { error = `Vibe exited with ${signal ?? `code ${exitCode}`}`; break; }
+      if (!groupGone) { error = `Vibe child process group did not exit within ${GROUP_REAP_MS} ms after SIGKILL`; break; }
+      if (!guard) {
+        if (fstatSync(stdoutFd).size === 0) error = "Vibe exited successfully without output";
+        else state = "done";
+        break;
+      }
+      if (markerFound) { state = "done"; break; }
+      if (attempt < guard.maxResumes && performance.now() < deadline) {
+        writeSync(stderrFd, scrubSecret(`[h2a] vibe-headless: attempt ${attempt + 1}/${maxAttempts} (session ${guard.sessionId}) `
+          + `exited 0 without completion marker "${guard.completionMarker}"; resuming session `
+          + `(retry ${attempt + 1}/${guard.maxResumes})\n`, apiKey));
+        continue;
+      }
+      state = "incomplete";
+      error = `Vibe exited 0 without completion marker "${guard.completionMarker}" after ${attempts.length} attempt(s) `
+        + `(${Math.max(0, attempts.length - 1)} resume(s))`;
+      break;
+    }
+  } finally {
+    clearTimeout(wallTimer);
+    clearTimeout(escalation);
+  }
+  return { state, exitCode, signal, error, gateRebuffed, attempts };
+}
+
+function writeVibeReceipt(finalPath: string, outcome: GuardedRunOutcome, idleMs: number, maxDurationMs: number,
+  guard: VibeCompletionGuard | undefined, beforeRename?: () => void): void {
+  const temporary = `${finalPath}.pending`;
+  writeFileSync(temporary, `${JSON.stringify({ kind: outcome.state === "done" ? "h2a.run.completion" : "h2a.run.failure",
+    version: 1, state: outcome.state, exitCode: outcome.exitCode, signal: outcome.signal,
+    maxDurationMs, idleTimeoutMs: idleMs,
+    ...(guard ? { sessionId: guard.sessionId, completionMarker: guard.completionMarker,
+      maxResumes: guard.maxResumes, resumes: Math.max(0, outcome.attempts.length - 1), attempts: outcome.attempts } : {}),
+    ...(outcome.error ? { error: outcome.error,
+      code: outcome.gateRebuffed ? VIBE_GATE_TIMEOUT_CODE : outcome.state === "stalled" ? "vibe-stalled"
+        : outcome.state === "incomplete" ? "vibe-incomplete" : "vibe-process-failed",
+      retrySafe: false } : {}) })}\n`,
+  { mode: 0o600, flag: "wx" });
+  beforeRename?.();
+  renameSync(temporary, finalPath);
+}
+
+function extractDelegatePrompt(promptFile: string, args: readonly string[]): { prompt: string; extraArgs: string[] } {
+  const extraArgs: string[] = [];
+  let argPrompt: string | undefined;
+  for (let i = 0; i < args.length; i++) {
+    const token = args[i]!;
+    if (token === "-p" || token === "--prompt") {
+      if (!promptFile && i + 1 < args.length) argPrompt = args[++i]!;
+      else if (promptFile && i + 1 < args.length) i++;
+      continue;
+    }
+    extraArgs.push(token);
+  }
+  const prompt = promptFile ? readFileSync(promptFile, "utf8") : (argPrompt ?? "");
+  return { prompt, extraArgs };
+}
+
+async function superviseDelegate(resultPath: string, stdoutPath: string, promptFile: string,
+  command: string, args: string[]): Promise<void> {
+  const directory = dirname(resultPath);
+  const stderrPath = join(directory, "stderr.log");
+  const resumePromptFile = join(directory, "resume-prompt");
+  const initialPromptFile = `${resultPath}.initial-prompt`;
+  const idleMs = DEFAULT_IDLE_MS;
+  const maxDurationMs = DEFAULT_BUILD_DURATION_MS;
+  const guard: VibeCompletionGuard = {
+    sessionId: randomUUID(),
+    completionMarker: DEFAULT_VIBE_COMPLETION_MARKER,
+    maxResumes: DEFAULT_VIBE_MAX_RESUMES,
+  };
+  const apiKey = process.env[VIBE_KEY_VAR]?.trim() || undefined;
+  let outcome: GuardedRunOutcome = { state: "failed", exitCode: null, signal: null,
+    error: undefined, gateRebuffed: false, attempts: [] };
+  let stdoutFd: number | undefined;
+  let stderrFd: number | undefined;
+  let interrupt: (() => void) | undefined;
+  let interrupted = false;
+  const onSignal = () => { if (interrupt) interrupt(); else interrupted = true; };
+  process.on("SIGTERM", onSignal);
+  process.on("SIGINT", onSignal);
+  try {
+    const { prompt, extraArgs } = extractDelegatePrompt(promptFile, args);
+    assertAgentLaunchPrompt(prompt);
+    writeFileSync(initialPromptFile, initialPromptWithMarker(prompt, guard.completionMarker), { mode: 0o600 });
+    stdoutFd = openSync(stdoutPath, "w+", 0o600);
+    stderrFd = openSync(stderrPath, "w", 0o600);
+    const initialArgs = [...buildVibeHeadlessArgs(initialPromptFile, process.cwd(), undefined, undefined, maxDurationMs, guard.sessionId), ...extraArgs];
+    outcome = await runGuardedVibeAttempts({
+      stdoutFd, stderrFd, resumePromptFile, workdir: process.cwd(), command, initialArgs,
+      idleMs, maxDurationMs, gate: undefined, guard, apiKey, childEnv: { ...process.env },
+      getInterrupted: () => interrupted, setInterrupt: fn => { interrupt = fn; },
+    });
+  } catch (cause) {
+    outcome.error = scrubSecret((cause as Error).message, apiKey);
+  } finally {
+    if (stdoutFd !== undefined) closeSync(stdoutFd);
+    if (stderrFd !== undefined) closeSync(stderrFd);
+    rmSync(initialPromptFile, { force: true });
+    rmSync(resumePromptFile, { force: true });
+    if (promptFile) rmSync(promptFile, { force: true });
+    try { writeVibeReceipt(resultPath, outcome, idleMs, maxDurationMs, guard); }
+    finally {
+      process.removeListener("SIGTERM", onSignal);
+      process.removeListener("SIGINT", onSignal);
+    }
+  }
+  if (outcome.state !== "done") {
+    process.exitCode = outcome.exitCode && outcome.exitCode !== 0 ? outcome.exitCode : 1;
+  }
 }
 
 async function supervise(directory: string, idleMs: number, maxDurationMs: number, serialized: string, args: string[]): Promise<void> {
   const stdout = join(directory, "output.log");
   const stderr = join(directory, "stderr.log");
-  let state: "done" | "failed" | "stalled" = "failed";
-  let exitCode: number | null = null;
-  let signal: NodeJS.Signals | null = null;
-  let error: string | undefined;
-  let gateRebuffed = false;
+  const resumePromptFile = join(directory, "resume-prompt");
+  let outcome: GuardedRunOutcome = { state: "failed", exitCode: null, signal: null,
+    error: undefined, gateRebuffed: false, attempts: [] };
+  let guard: VibeCompletionGuard | undefined;
   const keyFile = join(directory, "api-key");
   let apiKey: string | undefined;
   let shimDir: string | undefined;
@@ -603,7 +966,6 @@ async function supervise(directory: string, idleMs: number, maxDurationMs: numbe
   let stderrFd: number | undefined;
   let active: string | undefined;
   let token: string | undefined;
-  let groupGone = true;
   // Release exactly once, on every exit path: a cleanup throw, a failed publish
   // and a signal at any point all free the worktree (#767), token-checked so a
   // successor that reaped a dead holder never loses its own claim.
@@ -636,6 +998,7 @@ async function supervise(directory: string, idleMs: number, maxDurationMs: numbe
     const proven = proveReservation(directory, serialized);
     active = proven.active;
     token = proven.token;
+    guard = proven.guard;
     // The supervisor owns `.tmp/vibe-active` now: it publishes the liveness the next launch reaps on.
     stampSupervisor(proven.active, proven.token);
     const key = readKeyFile(keyFile) ?? fromEnvironment;
@@ -656,7 +1019,6 @@ async function supervise(directory: string, idleMs: number, maxDurationMs: numbe
     // The gate wraps the exact Vibe argv but never receives the key: a private
     // `vibe` shim, first on its PATH, injects it as the gate execs Vibe.
     const gate = resolveVibeGate(process.env);
-    const wrapped = vibeGateCommand(gate, "vibe", args);
     let childEnv: NodeJS.ProcessEnv = { ...process.env, [VIBE_KEY_VAR]: apiKey };
     if (gate !== undefined) {
       const realVibe = executableOnPath("vibe", process.env.PATH);
@@ -670,99 +1032,30 @@ async function supervise(directory: string, idleMs: number, maxDurationMs: numbe
     }
     // The supervisor is the only writer of this run's private files, and the
     // only reader of the child's streams: both are expurged before writing.
-    stdoutFd = openSync(stdout, "wx", 0o600);
+    stdoutFd = openSync(stdout, "wx+", 0o600);
     stderrFd = openSync(stderr, "wx", 0o600);
-    const outWriter = scrubbedWriter(stdoutFd, apiKey);
-    const errWriter = scrubbedWriter(stderrFd, apiKey);
     if (gate === undefined) rmSync(keyFile, { force: true });
-    const child = spawn(wrapped.command, [...wrapped.args], { detached: true, stdio: ["ignore", "pipe", "pipe"], env: childEnv });
-    child.stdout!.on("data", (chunk: Buffer) => outWriter.write(chunk));
-    child.stderr!.on("data", (chunk: Buffer) => errWriter.write(chunk));
-    const killGroup = (sig: NodeJS.Signals) => {
-      if (!child.pid) return;
-      try { process.kill(-child.pid, sig); }
-      catch (killError) { if ((killError as NodeJS.ErrnoException).code !== "ESRCH") throw killError; }
-    };
-    let stopReason: "stalled" | "time-limit" | "interrupted" | undefined;
-    let escalation: ReturnType<typeof setTimeout> | undefined;
-    const stop = (reason: NonNullable<typeof stopReason>) => {
-      if (stopReason) return;
-      stopReason = reason;
-      killGroup("SIGTERM");
-      escalation = setTimeout(() => killGroup("SIGKILL"), KILL_GRACE_MS);
-    };
-    interrupt = () => stop("interrupted");
-    if (interrupted) interrupt?.();
-    const isStalled = createVibeIdleWatchdog(idleMs);
-    const watchdog = setInterval(() => {
-      if (!child.pid || stopReason) return;
-      const bytes = fstatSync(stdoutFd!).size + fstatSync(stderrFd!).size;
-      const cpu = readProcessTreeCpuMs(child.pid, procReaderDeps(child.pid));
-      if (isStalled(performance.now(), cpu, bytes)) stop("stalled");
-    }, Math.min(1_000, Math.floor(idleMs / 4)));
-    // The stop happens AT the deadline: the grace delay below only bounds the
-    // cleanup of a process that ignored SIGTERM.
-    const wallTimer = setTimeout(() => stop("time-limit"), maxDurationMs);
-    try {
-      [exitCode, signal] = await new Promise<[number | null, NodeJS.Signals | null]>((resolveExit, reject) => {
-        child.once("error", reject);
-        child.once("close", (code, sig) => resolveExit([code, sig]));
-      });
-    } finally {
-      outWriter.flush();
-      errWriter.flush();
-      clearInterval(watchdog);
-      clearTimeout(wallTimer);
-      clearTimeout(escalation);
-      // Reap any remaining command descendants in the Vibe process group,
-      // then wait (bounded) until the group is actually gone: publishing
-      // while a descendant still writes into the worktree lets callers race
-      // their own teardown against a live child.
-      killGroup("SIGKILL");
-      groupGone = await reapVibeGroup(child.pid);
-    }
-    // A budget that is up is a failure even when the process exits cleanly
-    // while it is being stopped: only the deadline itself decides success.
-    if (stopReason === "time-limit") {
-      state = "failed";
-      error = `Vibe stopped: time-limit (maxDurationMs=${maxDurationMs})`;
-    } else if (stopReason === "stalled") {
-      state = "stalled";
-      error = `Vibe stalled for ${idleMs} ms with no CPU or output progress`;
-    } else if (stopReason) error = `Vibe stopped: ${stopReason}`;
-    // Exit 75 is the gate's wait timeout: Vibe never started, so the run is
-    // refused with a typed code and is never retried. A bare Vibe exits 75 too
-    // (a provider failure), which is only a process failure.
-    else if (gate !== undefined && exitCode === VIBE_GATE_TIMEOUT_EXIT) {
-      gateRebuffed = true;
-      error = `the Vibe fleet gate waited past its timeout (exit ${exitCode}); Vibe was not started, wait for a lane to finish and launch again`;
-    } else if (exitCode !== 0) error = `Vibe exited with ${signal ?? `code ${exitCode}`}`;
-    // An unproven reap is never a success: a live descendant must not be handed back.
-    else if (!groupGone) error = `Vibe child process group did not exit within ${GROUP_REAP_MS} ms after SIGKILL`;
-    else if (fstatSync(stdoutFd).size === 0) error = "Vibe exited successfully without output";
-    else state = "done";
+    outcome = await runGuardedVibeAttempts({
+      stdoutFd, stderrFd, resumePromptFile, workdir: proven.lane, command: "vibe", initialArgs: args,
+      idleMs, maxDurationMs, gate, guard, apiKey, childEnv,
+      getInterrupted: () => interrupted, setInterrupt: fn => { interrupt = fn; },
+    });
   } catch (cause) {
-    error = scrubSecret((cause as Error).message, apiKey);
+    outcome.error = scrubSecret((cause as Error).message, apiKey);
   }
   const final = join(directory, "result.json");
-  const temporary = `${final}.pending`;
   // One exit path from cleanup to publish: a throw anywhere here still frees the worktree.
   try {
     if (stdoutFd !== undefined) closeSync(stdoutFd);
     if (stderrFd !== undefined) closeSync(stderrFd);
     rmSync(join(directory, "prompt"), { force: true });
+    rmSync(resumePromptFile, { force: true });
     try { rmSync(keyFile, { force: true }); }
-    catch { error ??= `${VIBE_KEY_VAR} private handoff file could not be removed`; state = "failed"; }
+    catch { outcome.error ??= `${VIBE_KEY_VAR} private handoff file could not be removed`; outcome.state = "failed"; }
     if (shimDir !== undefined) rmSync(shimDir, { recursive: true, force: true });
-    if (active) recordLane({ id: basename(directory), cwd: process.cwd(), close_reason: state });
-    writeFileSync(temporary, `${JSON.stringify({ kind: state === "done" ? "h2a.run.completion" : "h2a.run.failure",
-      version: 1, state, exitCode, signal, maxDurationMs, idleTimeoutMs: idleMs,
-      ...(error ? { error, code: gateRebuffed ? VIBE_GATE_TIMEOUT_CODE : state === "stalled" ? "vibe-stalled" : "vibe-process-failed",
-        retrySafe: false } : {}) })}\n`,
-    { mode: 0o600, flag: "wx" });
+    if (active) recordLane({ id: basename(directory), cwd: process.cwd(), close_reason: outcome.state });
     // The receipt is the next caller's licence: publish it only once the reservation is gone.
-    release();
-    renameSync(temporary, final);
+    writeVibeReceipt(final, outcome, idleMs, maxDurationMs, guard, release);
   } finally {
     try { release(); } finally {
       process.removeListener("SIGTERM", onSignal);
@@ -772,8 +1065,16 @@ async function supervise(directory: string, idleMs: number, maxDurationMs: numbe
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
-  const [, , directory, idleMs, maxDurationMs, serialized, ...args] = process.argv;
-  if (directory && idleMs && maxDurationMs && serialized) {
-    await supervise(directory, Number(idleMs), vibeMaxDuration(Number(maxDurationMs)), serialized, args);
+  const args = process.argv.slice(2);
+  if (args[0] === "--delegate") {
+    const [, resultPath, stdoutPath, promptFile, command, ...rest] = args;
+    if (resultPath && stdoutPath !== undefined && promptFile !== undefined && command) {
+      await superviseDelegate(resultPath, stdoutPath, promptFile, command, rest);
+    }
+  } else {
+    const [directory, idleMs, maxDurationMs, serialized, ...rest] = args;
+    if (directory && idleMs && maxDurationMs && serialized) {
+      await supervise(directory, Number(idleMs), vibeMaxDuration(Number(maxDurationMs)), serialized, rest);
+    }
   }
 }

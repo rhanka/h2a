@@ -1611,6 +1611,18 @@ export const embeddedTools = [
           "maximum": 10800000,
           "description": "Headless Vibe total run budget in milliseconds. Defaults to 3600000 (60 min) for role build and headless role review. The hard ceiling is 10800000 (180 min) and longer or non-positive values are refused. Independent of idleTimeoutMs; the effective limit is reported in result.json and in every repeated h2a_run status."
         },
+        "completionMarker": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "description": "Headless Vibe completion marker required on the final output line (default DONE). An exit 0 without this marker triggers bounded session resume instead of reporting success."
+        },
+        "maxResumes": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 10,
+          "description": "Headless Vibe bounded automatic --resume attempts of the same session when exit 0 lacks the completion marker (default 4, max 10). After the bound, the run reports state incomplete."
+        },
         "agent": {
           "type": "string",
           "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$",
@@ -2827,4 +2839,4 @@ export const embeddedTools = [
     }
   }
 ];
-export const embeddedPackageVersion = "0.98.13-rc.14";
+export const embeddedPackageVersion = "0.98.13-rc.15";
