@@ -2433,21 +2433,40 @@ export function localResumeArgs(
       return args;
     }
     case "codex":
-    case "muse":
-    case "muse-code":
       return [
         "resume",
         ...(opts.last && !convId ? ["--last"] : []),
         ...(convId ? [convId] : []),
       ];
+    case "muse":
+    case "muse-code": {
+      // Owner rule: no implicit picker/most-recent for muse — an explicit
+      // conversation id, or an explicit --last (`muse resume --last`).
+      if (!convId && !opts.last) {
+        throw new Error("muse resume requires a conversation id (or --last for the most recent session)");
+      }
+      return [
+        "resume",
+        ...(opts.last && !convId ? ["--last"] : []),
+        ...(convId ? [convId] : []),
+      ];
+    }
     case "agy":
-    case "antigravity":
-      return ["--resume", ...(convId ? [convId] : [])];
+    case "antigravity": {
+      // agy has no selector: a bare `--resume` fails (`flag needs an
+      // argument`). Most-recent is `--continue`, only on explicit --last.
+      if (convId) return ["--resume", convId];
+      if (opts.last) return ["--continue"];
+      throw new Error("agy resume requires a conversation id (or --last, which maps to agy --continue)");
+    }
     case "vibe":
-    case "mistral-vibe":
-      // vibe: explicit id → --resume <id>; bare/most-recent → -c (never a
-      // bare --resume: that would open the interactive picker).
-      return convId ? ["--resume", convId] : ["-c"];
+    case "mistral-vibe": {
+      // vibe: explicit id → --resume <id>; explicit --last → -c. Never an
+      // implicit bare --resume (picker) or -c (most recent) without --last.
+      if (convId) return ["--resume", convId];
+      if (opts.last) return ["-c"];
+      throw new Error("vibe resume requires a conversation id (or --last, which maps to vibe -c)");
+    }
     default:
       return [];
   }
@@ -6179,19 +6198,19 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
     )
     .option(
       "--muse [convId]",
-      "resume/enroll a Muse conversation from the current directory; omit convId to let Muse show its selector",
+      "resume/enroll a Muse conversation from the current directory; convId is required — pass --last (muse resume --last) for the most recent session",
     )
     .option(
       "--agy [convId]",
-      "resume/enroll an Antigravity conversation from the current directory; omit convId to let agy show its selector",
+      "resume/enroll an Antigravity conversation from the current directory; convId is required — pass --last (agy --continue) for the most recent conversation",
     )
     .option(
       "--vibe [convId]",
-      "resume/enroll a Vibe conversation from the current directory; omit convId to continue the most recent session",
+      "resume/enroll a Vibe conversation from the current directory; convId is required — pass --last (vibe -c) for the most recent session",
     )
     .option(
       "--last",
-      "with --claude/--codex/--muse/--agy/--vibe, resume the last conversation for the current directory instead of showing a selector",
+      "with --claude/--codex/--muse/--agy/--vibe, resume the most recent conversation for the current directory (codex/muse: resume --last; agy: --continue; vibe: -c) instead of naming a conversation id",
     )
     .option(
       "--attach",
@@ -6332,9 +6351,31 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
           process.exitCode = 1;
           return;
         }
+        // Owner rule: muse/agy/vibe never resume implicitly (no picker, no
+        // silent most-recent) — they take an explicit conversation id, or an
+        // explicit --last mapped to each CLI's most-recent form.
+        if (
+          (explicitProfile === "muse" ||
+            explicitProfile === "agy" ||
+            explicitProfile === "vibe") &&
+          !explicitConvId &&
+          !opts.last
+        ) {
+          const lastForm =
+            explicitProfile === "muse"
+              ? "muse resume --last"
+              : explicitProfile === "agy"
+                ? "agy --continue"
+                : "vibe -c";
+          process.stderr.write(
+            `[h2a] resume --${explicitProfile} requires a conversation id: pass \`h2a resume --${explicitProfile} <conversation-id>\`, or add --last to resume the most recent conversation explicitly (${lastForm}).\n`,
+          );
+          process.exitCode = 1;
+          return;
+        }
         if (slug === undefined && !explicitProfile) {
           process.stderr.write(
-            "[h2a] resume needs a known session name, or `h2a resume --claude|--codex|--muse|--agy|--vibe [conversation-id]` from the repo directory.\n",
+            "[h2a] resume needs a known session name, or `h2a resume --claude|--codex [conversation-id]` / `--muse|--agy|--vibe <conversation-id>` (or --last) from the repo directory.\n",
           );
           process.exitCode = 1;
           return;

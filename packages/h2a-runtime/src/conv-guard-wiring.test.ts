@@ -1261,6 +1261,63 @@ describe("h2a resume <slug>", () => {
     );
   });
 
+  it.each([
+    { flag: "--muse", profile: "muse", command: "muse", expectedArgs: ["resume", "--last"] },
+    { flag: "--agy", profile: "agy", command: "agy", expectedArgs: ["--continue"] },
+    { flag: "--vibe", profile: "vibe", command: "vibe", expectedArgs: ["-c"] },
+  ])("resumes $profile's most recent session with $flag --last", async ({ flag, profile, command, expectedArgs }) => {
+    const cwd = process.cwd();
+    const expectedSlug = (cwd.split("/").filter(Boolean).pop() ?? "session")
+      .replace(/^h2a-/, "");
+
+    const exitCode = await main(["node", "remote", "resume", flag, "--last"]);
+
+    expect(exitCode).toBe(0);
+    expect(startLocalSession).toHaveBeenCalledWith(
+      profile,
+      command,
+      cwd,
+      expectedArgs,
+      expectedSlug,
+      undefined,
+      { attachedTerminal: true, sessionClass: "background", refuseExisting: true },
+    );
+  });
+
+  it.each([
+    { flag: "--muse", profile: "muse" },
+    { flag: "--agy", profile: "agy" },
+    { flag: "--vibe", profile: "vibe" },
+  ])("refuses bare $flag without a conversation id or --last", async ({ flag, profile }) => {
+    const exitCode = await main(["node", "remote", "resume", flag]);
+
+    expect(exitCode).toBe(1);
+    expect(startLocalSession).not.toHaveBeenCalled();
+    expect(stderrText()).toContain(
+      `resume --${profile} requires a conversation id`,
+    );
+  });
+
+  it.each([
+    { flag: "--muse" },
+    { flag: "--agy" },
+    { flag: "--vibe" },
+  ])("strict owner-stop resume rejects the $flag override", async ({ flag }) => {
+    const exitCode = await main([
+      "node",
+      "remote",
+      "resume",
+      "some-slug",
+      flag,
+      "conv-1",
+      "--json",
+    ]);
+
+    expect(exitCode).toBe(1);
+    expect(startLocalSession).not.toHaveBeenCalled();
+    expect(stderrText()).toContain("strict resume rejects overrides");
+  });
+
   it("rejects passing more than one explicit profile flag to resume", async () => {
     const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
     try {

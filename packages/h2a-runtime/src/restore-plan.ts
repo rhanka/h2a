@@ -1688,18 +1688,22 @@ export function buildRestorePlan(
 
 /**
  * Tools whose local resume argv is verified. `agy --resume <id>` is verified
- * against `agy --help` (alias for `--conversation`). `gemini`, `mistral`,
- * `opencode`, and `shell` have no verified resume argv (`localResumeArgs` and
- * `resumeArgsFor` return `[]`).
+ * against `agy --help` (alias for `--conversation`). Fail-closed allowlist:
+ * exactly the profiles (and aliases) for which `localResumeArgs` /
+ * `resumeArgsFor` produce a non-empty argv; everything else (`gemini`,
+ * `mistral`, `opencode`, `shell`, unknown names) is unverified.
  */
 export function resumeArgvVerified(tool: string): boolean {
   return (
-    tool !== "gemini" &&
-    tool !== "gemini-cli" &&
-    tool !== "mistral" &&
-    tool !== "mistralcli" &&
-    tool !== "opencode" &&
-    tool !== "shell"
+    tool === "claude" ||
+    tool === "claude-code" ||
+    tool === "codex" ||
+    tool === "muse" ||
+    tool === "muse-code" ||
+    tool === "agy" ||
+    tool === "antigravity" ||
+    tool === "vibe" ||
+    tool === "mistral-vibe"
   );
 }
 
