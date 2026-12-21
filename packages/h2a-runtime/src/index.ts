@@ -306,7 +306,7 @@ import {
   type ProcProcessInfo,
   type TmuxPaneProbeResult,
 } from "./native-terminal/active-writers.js";
-import { isNonClaudePaneTool, refreshPaneConvId, resolvePaneConvId } from "./pane-session.js";
+import { isNonClaudePaneTool, refreshPaneConvId, resolvePaneConvId, type PaneStoreFile } from "./pane-session.js";
 import {
   isManagedLocalKind,
   advanceJob,
@@ -3037,6 +3037,8 @@ export type ResolveStopTargetMetadataOptions = Readonly<{
     listClaudeSessions?: (home: string, env: NodeJS.ProcessEnv) => readonly ClaudeSessionRecord[];
     readProcCwd?: (pid: number) => string | undefined;
     readFdLinks?: (pid: number) => readonly string[];
+    readStartTime?: (pid: number) => number | undefined;
+    listStoreFiles?: (roots: readonly string[]) => readonly PaneStoreFile[];
     bootTimeMs?: number | undefined;
   }>;
 }>;
@@ -3240,6 +3242,9 @@ export async function resolveStopTargetMetadata(
           ...(procList !== undefined ? { procs: procList } : {}),
           readCwd,
           ...(probes.readFdLinks !== undefined ? { readFdLinks: probes.readFdLinks } : {}),
+          ...(probes.readStartTime !== undefined ? { readStartTime: probes.readStartTime } : {}),
+          ...(probes.listStoreFiles !== undefined ? { listStoreFiles: probes.listStoreFiles } : {}),
+          ...(bootTimeMs !== undefined ? { bootTimeMs } : {}),
         });
         if (paneConv.state === "found") convId = paneConv.convId;
       }

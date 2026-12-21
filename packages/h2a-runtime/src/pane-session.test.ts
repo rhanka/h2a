@@ -1,11 +1,13 @@
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { spawn } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { ProcProcessInfo } from "./native-terminal/active-writers.js";
 import { localResumeArgs, resolveStopTargetMetadata } from "./index.js";
 import {
   convIdFromStorePath,
   extractCliResumeId,
+  isToolProcessArgv,
   refreshPaneConvId,
   resolvePaneConvId,
   sessionStoreRoots,
@@ -170,14 +172,21 @@ describe("pane-session: pane-bound non-Claude conversation capture", () => {
   });
 
   it("refuses unknown or ambiguous ids instead of falling back to --last or -c", () => {
-    for (const tool of ["codex", "muse", "agy", "vibe"] as const) {
-      expect(localResumeArgs(tool, undefined)).toEqual([]);
-      expect(localResumeArgs(tool, "")).toEqual([]);
+    // Merged #1244 table (@ea0470950): explicit id, or explicit --last mapped
+    // per CLI, otherwise refuse. Codex alone keeps its user-picked selector.
+    expect(localResumeArgs("codex", undefined)).toEqual(["resume"]);
+    for (const tool of ["muse", "agy", "vibe"] as const) {
+      expect(() => localResumeArgs(tool, undefined)).toThrow(/conversation id/);
+      expect(() => localResumeArgs(tool, "")).toThrow(/conversation id/);
     }
     expect(localResumeArgs("codex", U1, { last: true })).toEqual(["resume", U1]);
+    expect(localResumeArgs("codex", undefined, { last: true })).toEqual(["resume", "--last"]);
     expect(localResumeArgs("muse", U1, { last: true })).toEqual(["resume", U1]);
+    expect(localResumeArgs("muse", undefined, { last: true })).toEqual(["resume", "--last"]);
     expect(localResumeArgs("vibe", U1, { last: true })).toEqual(["--resume", U1]);
+    expect(localResumeArgs("vibe", undefined, { last: true })).toEqual(["-c"]);
     expect(localResumeArgs("agy", U1)).toEqual(["--resume", U1]);
+    expect(localResumeArgs("agy", undefined, { last: true })).toEqual(["--continue"]);
 
     const procs = [proc(100, 1, ["/bin/bash"]), proc(101, 100, ["codex"])];
     expect(
@@ -235,5 +244,101 @@ describe("pane-session: pane-bound non-Claude conversation capture", () => {
     expect(extractCliResumeId("agy", ["agy", "--conversation", U3])).toBe(U3);
     expect(extractCliResumeId("vibe", ["vibe", "--resume", U1])).toBe(U1);
     expect(extractCliResumeId("vibe", ["vibe", "-c"])).toBeUndefined();
+    // B1: only that tool's own binary argv binds; generic tokens are gone.
+    expect(isToolProcessArgv("codex", ["/usr/bin/codex", "resume", U1])).toBe(true);
+    expect(isToolProcessArgv("muse", ["/home/x/.local/bin/muse-bin-9.9", "resume", U1])).toBe(true);
+    expect(isToolProcessArgv("codex", ["node", "srv.mjs", "--resume", U1])).toBe(false);
+    expect(extractCliResumeId("codex", ["node", "srv.mjs", "--session", "h2a-nota-conv"])).toBeUndefined();
+    expect(extractCliResumeId("codex", ["node", "srv.mjs", "--resume", U1])).toBeUndefined();
+    expect(extractCliResumeId("codex", ["node", "/x/h2a", "resume", U1])).toBeUndefined();
+    expect(extractCliResumeId("codex", ["codex", "exec", "resume", U1])).toBeUndefined();
+    expect(extractCliResumeId("codex", ["codex", "--session", U1])).toBeUndefined();
+    expect(extractCliResumeId("agy", ["agy", "-r", U1])).toBeUndefined();
+    expect(extractCliResumeId("vibe", ["codex", "resume", U1])).toBeUndefined();
+  });
+
+  it("pins the explicit codex selector flow (no id opens the selector, never a silent latest)", () => {
+    // `h2a resume --codex` with an explicit profile and no convId reaches
+    // localResumeArgs with no id: codex must open its OWN selector.
+    expect(localResumeArgs("codex", undefined)).toEqual(["resume"]);
+    expect(localResumeArgs("codex", "")).toEqual(["resume"]);
+    expect(localResumeArgs("codex", undefined, { last: true })).toEqual(["resume", "--last"]);
+    expect(localResumeArgs("codex", U1)).toEqual(["resume", U1]);
+  });
+
+  it("argv pollution: another process in the pane tree cannot bind its token (B1)", () => {
+    const procs = [
+      proc(100, 1, ["/bin/bash"]),
+      proc(101, 100, ["codex"]),
+      proc(102, 100, ["node", "srv.mjs", "--session", "h2a-nota-conv"]),
+      proc(103, 100, ["node", "srv.mjs", "--resume", U2]),
+      proc(104, 100, ["codex", "exec", "resume", U3]),
+    ];
+    const base = {
+      tool: "codex", rootPids: [100], cwd, home, env: {}, procs,
+      readFdLinks: () => [], readCwd: () => cwd,
+      readStartTime: () => 100, listStoreFiles: () => [], bootTimeMs: 1_000_000,
+    };
+    expect(resolvePaneConvId(base)).toMatchObject({ state: "unknown" });
+    // Positive control: the CLI's OWN identity-verified argv does bind ...
+    const own = [proc(100, 1, ["/bin/bash"]), proc(101, 100, ["codex", "resume", U1])];
+    expect(resolvePaneConvId({ ...base, procs: own })).toEqual({ state: "found", convId: U1, source: "argv", pid: 101 });
+    // ... but not when its live start time contradicts the snapshot (pid reuse).
+    expect(resolvePaneConvId({ ...base, procs: own, readStartTime: () => 999 })).toMatchObject({ state: "unknown" });
+  });
+
+  it("fd wins over a conflicting stale argv id after /new (fd-vs-argv pinned)", () => {
+    const procs = [proc(100, 1, ["/bin/bash"]), proc(101, 100, ["codex", "resume", U1])];
+    expect(resolvePaneConvId({
+      tool: "codex", rootPids: [100], cwd, home, env: {}, procs,
+      readFdLinks: (pid) => (pid === 101 ? [storePathFor("codex", home, U2)] : []),
+      readCwd: () => cwd, readStartTime: () => 100, listStoreFiles: () => [],
+    })).toEqual({ state: "found", convId: U2, source: "fd", pid: 101 });
+  });
+
+  it("store fallback (no held fd): single post-start file by cwd+pid, else unknown (B3)", () => {
+    const procs = [proc(300, 1, ["/bin/bash"]), proc(301, 300, ["vibe"], 1000)];
+    const base = {
+      tool: "vibe", rootPids: [300], cwd, home, env: {}, procs,
+      readFdLinks: () => [], readCwd: () => cwd,
+      readStartTime: () => 1000, bootTimeMs: 1_000_000, // CLI start = 1_010_000 ms
+    };
+    expect(resolvePaneConvId({ ...base, listStoreFiles: () => [
+      { path: storePathFor("vibe", home, U1), mtimeMs: 999_000 },
+      { path: storePathFor("vibe", home, U2), mtimeMs: 1_020_000 },
+    ] })).toEqual({ state: "found", convId: U2, source: "store", pid: 301 });
+    // Two post-start ids: ambiguous content must never bind the newest one.
+    expect(resolvePaneConvId({ ...base, listStoreFiles: () => [
+      { path: storePathFor("vibe", home, U1), mtimeMs: 1_020_000 },
+      { path: storePathFor("vibe", home, U2), mtimeMs: 1_030_000 },
+    ] })).toMatchObject({ state: "unknown" });
+    // Only pre-start files, wrong cwd, or two CLI pids in the tree: unknown.
+    expect(resolvePaneConvId({ ...base, listStoreFiles: () => [{ path: storePathFor("vibe", home, U1), mtimeMs: 999_000 }] })).toMatchObject({ state: "unknown" });
+    expect(resolvePaneConvId({ ...base, readCwd: () => join(root, "elsewhere"), listStoreFiles: () => [{ path: storePathFor("vibe", home, U2), mtimeMs: 1_020_000 }] })).toMatchObject({ state: "unknown" });
+    expect(resolvePaneConvId({ ...base, procs: [...procs, proc(302, 300, ["vibe"], 1000)], listStoreFiles: () => [{ path: storePathFor("vibe", home, U2), mtimeMs: 1_020_000 }] })).toMatchObject({ state: "unknown" });
+  });
+
+  it.skipIf(process.platform !== "linux")("real fd probe: resolves a fixture session file held open by a live child", async () => {
+    const fixture = storePathFor("codex", home, U3);
+    mkdirSync(dirname(fixture), { recursive: true });
+    writeFileSync(fixture, "");
+    const child = spawn(process.execPath, ["-e", "const fs=require('fs');fs.openSync(process.argv[1],'a');process.stdout.write('ready');setTimeout(()=>{},30000)", fixture], { cwd, stdio: ["ignore", "pipe", "ignore"] });
+    try {
+      await new Promise<void>((resolveReady, rejectReady) => {
+        child.stdout.once("data", () => resolveReady());
+        child.once("error", rejectReady);
+        child.once("exit", () => rejectReady(new Error("fixture child exited early")));
+      });
+      expect(child.pid).toBeDefined();
+      // Real defaultListProcProcesses + real /proc/<pid>/fd readlinks + cwd.
+      expect(resolvePaneConvId({ tool: "codex", rootPids: [child.pid!], cwd, home, env: {} }))
+        .toEqual({ state: "found", convId: U3, source: "fd", pid: child.pid });
+    } finally {
+      child.kill("SIGKILL");
+      if (child.exitCode === null) await Promise.race([
+        new Promise<void>((r) => child.once("exit", () => r())),
+        new Promise<void>((r) => setTimeout(r, 2000)),
+      ]);
+    }
   });
 });
