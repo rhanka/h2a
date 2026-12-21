@@ -2689,7 +2689,14 @@ export async function runMcpServe(
     if (host === "claude" || flags.host === "claude") return undefined;
     // The MCP reader started by the native wrapper owns wake delivery. A
     // provider-started MCP can share its signing identity without firing a second wake.
-    if (wakeKind === undefined || (nativePresence && nativeSessionId === undefined)) return undefined;
+    // On central tmux launches (no H2A_NATIVE_TERMINAL=1), tmux.ts skips the companion
+    // reader when the central marker exists while still exporting H2A_NATIVE_PTY_SESSION
+    // for presence binding; allow the central attachment to wake that tmux pane.
+    const centralTmuxWake = Boolean(
+      io.centralAttachment && nativeSessionId === undefined &&
+      readinessEnv.TMUX && readinessEnv.TMUX_PANE && readinessEnv.H2A_NATIVE_TERMINAL !== "1"
+    );
+    if (wakeKind === undefined || (nativePresence && nativeSessionId === undefined && !centralTmuxWake)) return undefined;
     try {
       const log = (line: string) => io.stderr.write(`${line}\n`);
       const driver = buildInboxWakeDriver(wakeKind as H2ADriverKind, nativeSessionId, log, readinessEnv);
@@ -4772,8 +4779,16 @@ export function nativePtyBackchannelDriver(log: (line: string) => void, env: Nod
         log(`drive[native-pty]: ${request.to} (${guard})`);
         return false;
       };
-      const unassigned = !draftHolds.has(request.to) && env.H2A_NATIVE_TARGET_SESSION === undefined && env.H2A_NATIVE_PTY_SESSION === undefined &&
-        !request.launchContext?.nativePty;
+      const tmuxLaunchOnly = Boolean(
+        env.TMUX && env.TMUX_PANE && env.H2A_NATIVE_TERMINAL !== "1" &&
+        env.H2A_NATIVE_TARGET_SESSION === undefined &&
+        env.H2A_NATIVE_PRESENCE_NAME?.trim() &&
+        env.H2A_NATIVE_PRESENCE_BINDING &&
+        env.H2A_NATIVE_PTY_SESSION?.startsWith("h2a-")
+      );
+      const unassigned = !draftHolds.has(request.to) && env.H2A_NATIVE_TARGET_SESSION === undefined &&
+        (env.H2A_NATIVE_PTY_SESSION === undefined || tmuxLaunchOnly) &&
+        (!request.launchContext?.nativePty || tmuxLaunchOnly);
       const parse = (status: number | null, stdout: string, expired: boolean) => {
         if (expired) return stop("helper-expired");
         if (status !== 0) return stop("helper-unknown");
