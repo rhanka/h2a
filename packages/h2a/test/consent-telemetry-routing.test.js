@@ -107,7 +107,7 @@ test("on a TTY, the default sink discards drive-consent telemetry including repl
 
 test("central-shaped store (initialize:false, defer:true, alwaysEmitConsentBudget:true) still arms its timer and emits off-TTY", async (t) => {
   const root = scratch(t);
-  createLocalStore({ root });
+  createLocalStore({ root, disableConsentHistoryMaintenance: true });
   const originalIsTTY = Object.getOwnPropertyDescriptor(process.stderr, "isTTY");
   Object.defineProperty(process.stderr, "isTTY", { value: false, configurable: true });
   mock.timers.enable({ apis: ["setInterval"] });
@@ -120,8 +120,21 @@ test("central-shaped store (initialize:false, defer:true, alwaysEmitConsentBudge
     root, initialize: false, deferConsentHistoryVerification: true, alwaysEmitConsentBudget: true
   });
   const leaked = await captureProcessStderr(async () => {
-    mock.timers.tick(60_000);
-    for (let i = 0; i < 20; i += 1) await new Promise((resolve) => setImmediate(resolve));
+    let sawEvent = false;
+    const origWrite = process.stderr.write;
+    process.stderr.write = (chunk) => {
+      if (String(chunk).includes("drive-consent.full-verification")) sawEvent = true;
+      return origWrite(chunk);
+    };
+    try {
+      mock.timers.tick(60_000);
+      const deadline = Date.now() + 2_000;
+      while (!sawEvent && Date.now() < deadline) {
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+    } finally {
+      process.stderr.write = origWrite;
+    }
   });
   assert.ok(store, "store stays referenced across the maintenance pass");
   assert.match(leaked, /^\{"event":"drive-consent\.full-verification",/m);
