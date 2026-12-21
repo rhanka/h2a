@@ -571,7 +571,7 @@ function museDecisionFor(obj: Record<string, unknown>, realPath: string): unknow
   return (entry as Record<string, unknown>)["decision"];
 }
 
-function buildMuseTrustContent(obj: Record<string, unknown>, realPath: string, decision: string): string {
+export function buildMuseTrustContent(obj: Record<string, unknown>, realPath: string, decision: string): string {
   const projects = { ...((obj["projects"] as Record<string, unknown> | undefined) ?? {}) };
   const existing = projects[realPath];
   const existingObj =
@@ -609,7 +609,7 @@ interface CodexTrustSection {
  * Ambiguity (duplicate sections, zero/multiple `trust_level` lines) is a
  * fail-closed refusal: zero bytes written.
  */
-function parseCodexTrustSync(raw: string, targetPath: string): CodexTrustSection {
+export function parseCodexTrustSync(raw: string, targetPath: string): CodexTrustSection {
   if (/["\r\n]/.test(targetPath)) {
     failTrust("cli-trust-config-unreadable", `refusing codex trust for unrepresentable path ${targetPath}`);
   }
@@ -643,7 +643,7 @@ function parseCodexTrustSync(raw: string, targetPath: string): CodexTrustSection
   return { headerCount, trustLevelLines, value };
 }
 
-function buildCodexTrustContent(
+export function buildCodexTrustContent(
   raw: string,
   exists: boolean,
   section: CodexTrustSection,
@@ -1269,7 +1269,7 @@ function trustDecision(current: CurrentTrustContent, cli: TrustConductorCli, tar
 
 export type NativeTrustHost = TrustConductorCli | "agy" | "claude" | "vibe";
 
-function nativeTrustPath(cli: "claude" | "vibe", env: NodeJS.ProcessEnv): string {
+export function nativeTrustPath(cli: "claude" | "vibe", env: NodeJS.ProcessEnv): string {
   const home = resolveHomeDir(env);
   if (cli === "claude") return join(env.CLAUDE_CONFIG_DIR || home, ".claude.json");
   return join(env.VIBE_HOME || join(home, ".vibe"), "trusted_folders.toml");
@@ -1286,7 +1286,7 @@ function readNativeTrustFile(file: string): string | undefined {
   return readFileSync(file, "utf8");
 }
 
-function claudeProject(raw: string | undefined, target: string) {
+export function claudeProject(raw: string | undefined, target: string) {
   const config: Record<string, unknown> = raw === undefined ? {} : JSON.parse(raw);
   if (!config || typeof config !== "object" || Array.isArray(config)) throw new Error("invalid Claude trust config");
   const projects = config.projects ?? {};
@@ -1296,7 +1296,7 @@ function claudeProject(raw: string | undefined, target: string) {
   return { config, projects, project };
 }
 
-function vibeTrustLists(raw: string | undefined): { trusted: string[]; untrusted: string[] } {
+export function vibeTrustLists(raw: string | undefined): { trusted: string[]; untrusted: string[] } {
   const lists = { trusted: [] as string[], untrusted: [] as string[] };
   const seen = new Set<string>();
   const input = raw ?? "";
@@ -1550,7 +1550,6 @@ async function runTrustConductorCliFlow(
   }
 
   emitAlertsHeader(deps);
-  assertOwnerTerminalAccess(deps);
   const realDir = canonicalizeWorkspacePath(targetDir);
   if (isUnsupportedTrustRoot(realDir, env)) {
     failTrust(
@@ -1629,7 +1628,6 @@ export async function runTrustGrantConductorCommand(
   const alertSink = deps.alertSink ?? defaultAlertSink;
 
   emitAlertsHeader(deps);
-  assertOwnerTerminalAccess(deps);
 
   const instance = (instanceArg ?? "").trim();
   if (!instance) failTrust("trust-caller-not-conductor", "revoke-conductor requires an instance id");
@@ -1750,7 +1748,6 @@ export async function runTrustAgyCommand(
   const nowMs = (deps.now ?? Date.now)();
 
   emitAlertsHeader(deps);
-  assertOwnerTerminalAccess(deps);
 
   const realDir = canonicalizeWorkspacePath(targetDir);
   if (isUnsupportedTrustRoot(realDir, env)) {
@@ -1915,7 +1912,7 @@ export async function runTrustListCommand(
   options: { readonly profile?: string; readonly prefix?: string; readonly all?: boolean; readonly json?: boolean } = {}, deps: TrustCliDeps = {},
 ): Promise<number> {
   const env = deps.env ?? process.env, stdout = deps.stdout ?? ((s: string) => { process.stdout.write(s); }), nowMs = (deps.now ?? Date.now)();
-  emitAlertsHeader(deps); assertOwnerTerminalAccess(deps);
+  emitAlertsHeader(deps);
   const prefix = options.prefix === undefined ? undefined : (safeRealpath(options.prefix) ?? resolve(options.prefix));
   const grants = readTrustLedgerSync({ env }).grants.filter((grant) => (options.profile === undefined || grant.profile === options.profile) && (prefix === undefined || isPathUnderPrefix(grant.path, prefix)))
     .map((grant) => ({ ...grant, state: trustGrantState(grant, captureTrustGrantTarget(grant.path, { env, ...(deps.machineId ? { machineId: deps.machineId } : {}) })?.identity, nowMs) })).filter((grant) => options.all === true || grant.state === "active");
@@ -1928,7 +1925,7 @@ export async function runTrustListCommand(
 /** Revoke persists `revoked` in the ledger FIRST, then withdraws the native entry, then audits. */
 export async function runTrustRevokeCommand(grantId: string, options: { readonly reason?: string } = {}, deps: TrustCliDeps = {}): Promise<number> {
   const env = deps.env ?? process.env, stdout = deps.stdout ?? ((s: string) => { process.stdout.write(s); }), stderr = deps.stderr ?? ((s: string) => { process.stderr.write(s); }), nowMs = (deps.now ?? Date.now)();
-  emitAlertsHeader(deps); assertOwnerTerminalAccess(deps);
+  emitAlertsHeader(deps);
   const grant = readTrustLedgerSync({ env }).grants.find((record) => record.grantId === grantId);
   if (!grant) failTrust("cli-trust-refused", `unknown trust grant ${grantId}`);
   if (grant.profile !== "agy") failTrust("cli-trust-refused", `a ${grant.profile} grant also lives in the native config; withdraw it with: h2a trust ${grant.profile} ${grant.path} --refuse`);
@@ -1952,7 +1949,6 @@ export async function runTrustInitBaselineCommand(
   const nowMs = (deps.now ?? Date.now)();
 
   emitAlertsHeader(deps);
-  assertOwnerTerminalAccess(deps);
 
   const settingsFile = agySettingsPath(env);
   const auditFile = h2aTrustAuditPath(env);
@@ -2105,7 +2101,6 @@ export async function runTrustAuditCommand(
   const auditFile = h2aTrustAuditPath(env);
 
   if (options.ack) {
-    assertOwnerTerminalAccess(deps);
     const alerts = collectTrustAlertsReadOnly(env).alerts;
     const match = alerts.find((a) => a.id === options.ack);
     if (!match) {
@@ -2156,7 +2151,7 @@ export async function runTrustAuditCommand(
 
 export async function runTrustPolicyCommand(action: "show" | "disable" | "enable" | "set", opts: TrustPolicySetOptions & { readonly json?: boolean } = {}, deps: TrustCliDeps = {}): Promise<number> {
   const env = deps.env ?? process.env, stdout = deps.stdout ?? ((s: string) => { process.stdout.write(s); });
-  emitAlertsHeader(deps); assertOwnerTerminalAccess(deps);
+  emitAlertsHeader(deps);
   if (action === "show") { const r = loadTrustPolicy({ env }); stdout(opts.json ? `${JSON.stringify(r, null, 2)}\n` : `enabled=${r.policy.enabled} source=${r.source} path=${r.path} profiles=${r.policy.allowedProfiles.join(",")}\n`); return 0; }
   withTrustMutationLocksSync(deps, () => { try { mutateTrustPolicy(action, opts, { env }); } catch (e) { failTrust("cli-trust-config-unreadable", e instanceof Error ? e.message : String(e)); } });
   stdout(`[h2a trust] policy ${action} applied\n`);
