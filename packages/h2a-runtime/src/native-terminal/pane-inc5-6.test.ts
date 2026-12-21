@@ -1,6 +1,11 @@
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 
-import { CliQuestionWatcher } from "./cli-question.js";
+import { CliQuestionWatcher } from "@sentropic/cluster-mesh/workstation/terminal";
+import { loadHeadlessTerminal } from "./headless-terminal.js";
+
+beforeAll(async () => {
+  await loadHeadlessTerminal();
+});
 import type { NativeTerminalReplay, NativeTerminalSessionState } from "./host.js";
 import {
   RightPanelController,

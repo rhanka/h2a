@@ -11,7 +11,7 @@
  * streaming filter that removes exactly those families. It is applied to
  * catch-up bytes only: live output is never filtered.
  */
-import { NATIVE_TERMINAL_RESET_MARKER } from "./reset-relay.js";
+import { NATIVE_TERMINAL_RESET_MARKER } from "@sentropic/cluster-mesh/workstation/terminal";
 
 export type ReplayFilterFamilyKind = "query" | "side-effect";
 

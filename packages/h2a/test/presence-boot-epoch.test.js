@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -184,9 +184,14 @@ test("remote-agent exclusions resolve previous-boot aliases and refuse previous-
 
     assert.equal(emitted.length, 1);
     const sids = emitted[0].rows.map((r) => r.sessionId);
-    assert.equal(sids.includes(presenceCatalogueSid("hist-tmux")), true);
+    // V9: unshared sessions never enter published catalogue rows.
+    assert.deepEqual(sids, []);
+    // Boot-epoch filtering + clock.now() forwarding still govern admissible catalogue-ids.json.
+    const indexPath = join(configDir, "remote-control", "catalogue-ids.json");
+    const index = JSON.parse(readFileSync(indexPath, "utf8"));
+    assert.equal(index.sids.includes(presenceCatalogueSid("hist-tmux")), true);
     if (process.platform === "linux") {
-      assert.equal(sids.includes(nativeCatalogueSid("h2a-fictitious")), false);
+      assert.equal(index.sids.includes(nativeCatalogueSid("h2a-fictitious")), false);
     }
   } finally {
     rmSync(base, { recursive: true, force: true });

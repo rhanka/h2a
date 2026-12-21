@@ -152,6 +152,7 @@ export function provisionalWireRow(row) {
   if (row.generation !== undefined) out.generation = row.generation;
   if (row.incarnation !== undefined) out.incarnation = row.incarnation;
   if (row.shareRevision !== undefined) out.shareRevision = row.shareRevision;
+  if (row.workspaceId !== undefined) out.workspaceId = row.workspaceId;
   return out;
 }
 

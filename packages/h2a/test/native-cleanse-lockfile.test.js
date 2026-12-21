@@ -11,8 +11,13 @@ test('L0 candidate rejects a transitive version absent from package-lock.json', 
   a.verify();
   const ai = join(a.prefix, 'lib/node_modules/ai/package.json');
   assert.equal(json(ai).version, lock['node_modules/ai'].version);
-  const platform = join(a.packages, 'h2a/node_modules/@sentropic/mcp-platform/package.json');
-  assert.equal(json(platform).version, lock['packages/h2a/node_modules/@sentropic/mcp-platform'].version);
+  const lockedPlatformKey = lock['packages/h2a/node_modules/@sentropic/mcp-platform']
+    ? 'packages/h2a/node_modules/@sentropic/mcp-platform'
+    : 'node_modules/@sentropic/mcp-platform';
+  const platform = lockedPlatformKey.startsWith('packages/')
+    ? join(a.packages, lockedPlatformKey.slice('packages/'.length), 'package.json')
+    : join(a.prefix, 'lib', lockedPlatformKey, 'package.json');
+  assert.equal(json(platform).version, lock[lockedPlatformKey].version);
 
   // Reproduce a freshly published patch without depending on registry timing.
   writeFileSync(ai, JSON.stringify({ ...json(ai), version: '6.0.999999' }));

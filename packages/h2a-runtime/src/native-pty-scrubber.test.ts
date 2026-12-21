@@ -11,7 +11,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PtyHandle, PtySpawner } from "./pty.js";
 import { NativeTerminalClient } from "./native-terminal/client.js";
 import { NativeTerminalHost } from "./native-terminal/host.js";
-import { loadHeadlessTerminal, plainRow } from "./native-terminal/screen-shadow.js";
+import { plainRow } from "@sentropic/cluster-mesh/workstation/terminal";
+import { loadHeadlessTerminal } from "./native-terminal/headless-terminal.js";
 import { startNativeTerminalHostServer } from "./native-terminal/server.js";
 
 const SECRET = "fict-pty-SECRET-0123";

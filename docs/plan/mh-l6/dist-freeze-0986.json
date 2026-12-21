@@ -427,7 +427,7 @@
     },
     {
       "name": "native-terminal/op.js",
-      "local": "48cecd45b462f9d5",
+      "local": "5ff7f3ec45a02b27",
       "published": "e0f4efc4318ef16d",
       "outcome": "differing"
     },
@@ -451,7 +451,7 @@
     }
   ],
   "localCounts": {
-    "runtimeDist": 1246,
+    "runtimeDist": 1234,
     "upgradeClosure": 100
   },
   "regen": "MH_L5_ARTIFACTS=$root node scripts/mh-l6-e3c-freeze.mjs (after deliberate local dist change only)"

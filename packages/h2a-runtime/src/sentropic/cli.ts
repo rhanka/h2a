@@ -13,6 +13,13 @@
 
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
+import {
+  CLUSTER_ENROLL_MESSAGES,
+  CLUSTER_ENROLL_USAGE,
+  formatClusterEnrollCommand,
+  parseClusterEnrollArgs,
+  resolveRemoteControlEnabled,
+} from "@sentropic/cluster-mesh/workstation/consent";
 import type { Command } from "commander";
 
 import { openInSystemBrowser } from "./browser-open.js";
@@ -461,6 +468,46 @@ export function registerClusterAuthVerbs(
         rt.log(`${PREFIX} logged out (local token removed)`);
       }),
     );
+
+  cluster.command("enroll [args...]")
+    .description("Enroll this workstation node via the single cluster enroll verb (routes args through cluster-mesh consent/enroll-cli)")
+    .allowUnknownOption()
+    .helpOption(false)
+    .action((args: string[] = []) => {
+      const parsed = parseClusterEnrollArgs(args);
+      if (!parsed.ok) {
+        deps.err(`${PREFIX} ${parsed.message}\n`);
+        deps.setExitCode(1);
+        return;
+      }
+      if (parsed.options.help) {
+        deps.out(`${CLUSTER_ENROLL_USAGE}\n`);
+        return;
+      }
+      if (!resolveRemoteControlEnabled(deps.env)) {
+        deps.err(`${PREFIX} remote control is disabled; enable H2A_REMOTE_CONTROL before enrolling.\n`);
+        deps.setExitCode(1);
+        return;
+      }
+      deps.out(`${CLUSTER_ENROLL_MESSAGES.approvalPrompt}\n`);
+      deps.out(`${CLUSTER_ENROLL_MESSAGES.noQrNotice}\n`);
+      deps.out(`${CLUSTER_ENROLL_MESSAGES.viewAndControlWarning}\n`);
+      if (parsed.options.profileUrl && parsed.options.expectedSha256Hex) {
+        deps.out(
+          `${formatClusterEnrollCommand({
+            ...(parsed.options.preprodClusterId !== undefined
+              ? { preprodClusterId: parsed.options.preprodClusterId }
+              : {}),
+            profileUrl: parsed.options.profileUrl,
+            sha256Hex: parsed.options.expectedSha256Hex,
+          })}\n`,
+        );
+      }
+      deps.err(
+        `${PREFIX} enroll ceremony wiring lands in PR-H2 (R2 verbatim client unit; C5 excludes R1 enrolment-client).\n`,
+      );
+      deps.setExitCode(1);
+    });
 
   cluster.command("tools")
     .description("Probe the publish path: MCP tools/list on a declared federation's resource server with the stored token")
