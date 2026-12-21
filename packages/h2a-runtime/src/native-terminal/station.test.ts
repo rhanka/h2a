@@ -3816,7 +3816,7 @@ describe("S2 launch file: detached, one at a time, in plan order, never ahead of
         { id: "h2a-k1", project: "h2a", label: "k1", host: "", mtime: 1_700_000_050_000, convId: S2C1 },
         { id: "h2a-k2", project: "h2a", label: "k2", host: "", mtime: 1_700_000_040_000, convId: S2C2 },
         // Argv not verified: listed, never launched.
-        { id: "h2a-k3", project: "h2a", label: "k3", host: "", mtime: 1_700_000_030_000, convId: S2C3, tool: "agy" },
+        { id: "h2a-k3", project: "h2a", label: "k3", host: "", mtime: 1_700_000_030_000, convId: S2C3, tool: "gemini" },
       ],
     });
     // The first relaunch stays in flight until the owner typed: the loop
@@ -3866,7 +3866,7 @@ describe("S2 launch file: detached, one at a time, in plan order, never ahead of
       ["run", "claude", `${h.home}/src/h2a`, "--resume", S2C2, "--name", "k2", "--no-attach"],
     ]);
     expect(maxInFlight).toBe(1);
-    // queued, started and done in plan order; the agy row never enters the file.
+    // queued, started and done in plan order; the gemini row never enters the file.
     expect(h.of("relaunch").map((e) => [e.key, e.phase])).toEqual([
       ["registry:h2a-k1", "queued"],
       ["registry:h2a-k2", "queued"],
@@ -3875,12 +3875,33 @@ describe("S2 launch file: detached, one at a time, in plan order, never ahead of
       ["registry:h2a-k2", "started"],
       ["registry:h2a-k2", "done"],
     ]);
-    // The agy row stays listed with the argv motif, never launched.
+    // The gemini row stays listed with the argv motif, never launched.
     const rows = h.lastSnapshot().workspaces.flatMap((w) => w.restorable ?? []);
     expect(rows.find((r) => r.key === "registry:h2a-k3")).toMatchObject({
       reason: "resume-argv-unverified",
     });
     expect(rows.find((r) => r.key === "registry:h2a-k3")?.relaunch).toBeUndefined();
+  });
+
+  it("should relaunch dead muse, agy and vibe sessions by conversation id", async () => {
+    const h = new Harness({
+      sessions: [
+        { id: "h2a-live", project: "h2a", label: "live", host: "/fake/host-1.sock", mtime: 1_700_000_100_000 },
+      ],
+      deadSessions: [
+        { id: "h2a-m1", project: "h2a", label: "m1", host: "", mtime: 1_700_000_060_000, convId: S2C1, tool: "muse" },
+        { id: "h2a-a1", project: "h2a", label: "a1", host: "", mtime: 1_700_000_050_000, convId: S2C2, tool: "agy" },
+        { id: "h2a-v1", project: "h2a", label: "v1", host: "", mtime: 1_700_000_040_000, convId: S2C3, tool: "vibe" },
+      ],
+    });
+    h.afterStation = waitForExecCalls(h, 3);
+    const code = await h.run();
+    expect(code).toBe(0);
+    expect(h.execCalls.map((call) => call.args)).toEqual([
+      ["run", "muse", `${h.home}/src/h2a`, "--resume", S2C1, "--name", "m1", "--no-attach"],
+      ["run", "agy", `${h.home}/src/h2a`, "--resume", S2C2, "--name", "a1", "--no-attach"],
+      ["run", "vibe", `${h.home}/src/h2a`, "--resume", S2C3, "--name", "v1", "--no-attach"],
+    ]);
   });
 
   it("should relaunch nothing at launch with --lazy and list the selected sessions as deferred", async () => {
@@ -5428,10 +5449,10 @@ describe("S2 D1: in-place relaunch of the process in place", () => {
       whenSelected: true,
     });
 
-    const agy = opsHarness("shell", { convId: S2C1, tool: "agy", softRespawn: true });
-    agy.h.step((x) => x.selectRow("h2a-ops"), tick);
-    await agy.h.run();
-    expect(agy.h.row("h2a-ops").extraRows).toContainEqual({
+    const unverified = opsHarness("shell", { convId: S2C1, tool: "gemini", softRespawn: true });
+    unverified.h.step((x) => x.selectRow("h2a-ops"), tick);
+    await unverified.h.run();
+    expect(unverified.h.row("h2a-ops").extraRows).toContainEqual({
       id: "respawn-unavailable",
       text: "resume argument not verified",
       whenSelected: true,
@@ -6392,7 +6413,7 @@ describe("S2 D guards, D2 rows and mixed fleet (plan 09-S2 steps 5-6)", () => {
         { id: "h2a-k1", project: "h2a", label: "k1", host: "", mtime: 1_700_000_050_000, convId: S2C1 },
         { id: "h2a-k2", project: "h2a", label: "k2", host: "", mtime: 1_700_000_040_000 },
         { id: "h2a-k3", project: "h2a", label: "k3", host: "", mtime: 1_700_000_030_000, convId: S2C3, kind: "local-tmux" },
-        { id: "h2a-k4", project: "h2a", label: "k4", host: "", mtime: 1_700_000_020_000, convId: S2C2, tool: "agy" },
+        { id: "h2a-k4", project: "h2a", label: "k4", host: "", mtime: 1_700_000_020_000, convId: S2C2, tool: "gemini" },
       ],
     });
     h.step((x) => {
