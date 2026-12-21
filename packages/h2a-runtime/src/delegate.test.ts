@@ -470,6 +470,10 @@ describe("buildRemoteDelegate (task via the safe startupArgs argv channel)", () 
   it("headless agy is rejected (no confirmed headless mode)", () => {
     expect(() => buildRemoteDelegate("agy", "x", true)).toThrow(/headless/);
   });
+
+  it("headless vibe is rejected on remote targets (no remote completion guard)", () => {
+    expect(() => buildRemoteDelegate("vibe", "x", true)).toThrow(/vibe headless.*remote/i);
+  });
 });
 
 describe("reconcileRemoteJobs (cluster reconciliation vs listRemoteSessions)", () => {
