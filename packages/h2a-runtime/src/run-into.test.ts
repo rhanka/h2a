@@ -12,9 +12,15 @@ function makeEnv() {
   tempDirs.push(dir);
   const registryPath = join(dir, "registry.json");
   const configPath = join(dir, "config.json");
+  const claimRoot = join(dir, "claims");
   mkdirSync(dir, { recursive: true });
-  return { dir, registryPath, configPath };
+  return { dir, registryPath, configPath, claimRoot };
 }
+
+const runningNativeProbe = () => ({
+  state: "found" as const,
+  session: { id: "h2a-kvm", generation: "gen-1", incarnation: "inc-1", pid: 1111, status: "running" as const, exit: null },
+});
 
 function writeRegistry(path: string, entries: RegistryEntry[]) {
   writeFileSync(path, JSON.stringify({ version: 1, entries }, null, 2) + "\n", "utf8");
@@ -79,7 +85,7 @@ afterEach(() => {
 
 describe("swapPaneTool (h2a run <cli> --into <pane>)", () => {
   it("updates a claude native row in place to muse, keeps native fields, deletes Claude-only fields, updates config pins, and creates no duplicate row", async () => {
-    const { registryPath, configPath } = makeEnv();
+    const { registryPath, configPath, claimRoot } = makeEnv();
     writeRegistry(registryPath, [claudeNativeRow()]);
     writeConfig(configPath, [
       {
@@ -133,6 +139,7 @@ describe("swapPaneTool (h2a run <cli> --into <pane>)", () => {
       deps: {
         registryPath,
         configPath,
+        resumeClaimRoot: claimRoot,
         probeNative: () => ({
           state: "found",
           session: {
@@ -272,6 +279,10 @@ describe("swapPaneTool (h2a run <cli> --into <pane>)", () => {
     });
 
     expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.warnings?.join("\n")).toContain("pinned pane swapped without --resume");
+      expect(result.warnings?.join("\n")).toContain(OLD_CONV);
+    }
     const entries = readEntries(registryPath);
     expect(entries).toHaveLength(1);
     expect(entries[0]!.tool).toBe("vibe");
@@ -288,7 +299,7 @@ describe("swapPaneTool (h2a run <cli> --into <pane>)", () => {
   });
 
   it("swaps a local-tmux row via respawnTmux in place with no duplicate row", async () => {
-    const { registryPath, configPath } = makeEnv();
+    const { registryPath, configPath, claimRoot } = makeEnv();
     writeRegistry(registryPath, [claudeNativeRow({ id: "ops", kind: "local-tmux", tmuxSession: "h2a-ops", label: "ops" })]);
     const respawnTmux = vi.fn(() => ({ name: "h2a-ops", slug: "ops", agentPane: "%3", workerPid: 7777 }));
 
@@ -301,6 +312,7 @@ describe("swapPaneTool (h2a run <cli> --into <pane>)", () => {
       deps: {
         registryPath,
         configPath,
+        resumeClaimRoot: claimRoot,
         respawnTmux,
         now: () => "2026-12-21T21:10:00.000Z",
         readStartTime: () => 12345,
@@ -313,6 +325,184 @@ describe("swapPaneTool (h2a run <cli> --into <pane>)", () => {
     const entries = readEntries(registryPath);
     expect(entries).toHaveLength(1);
     expect(entries[0]).toMatchObject({ id: "ops", tool: "agy", kind: "local-tmux", tmuxSession: "h2a-ops", convId: NEW_CONV, pid: 7777 });
+  });
+
+  it("refuses --resume of a conversation live in another pane, and honours --force", async () => {
+    const { registryPath, configPath, claimRoot } = makeEnv();
+    writeRegistry(registryPath, [
+      claudeNativeRow(),
+      claudeNativeRow({
+        id: "other", kind: "local-tmux", tmuxSession: "h2a-other", label: "other",
+        convId: NEW_CONV, endedAt: undefined,
+      }),
+    ]);
+    const respawnNative = vi.fn(() => ({
+      name: "h2a-kvm", slug: "kvm", pid: 4444, agentPid: 5555, generation: "gen-1", incarnation: "inc-1", latestSeq: 1,
+    }));
+    const deps = {
+      registryPath, configPath, resumeClaimRoot: claimRoot,
+      probeNative: runningNativeProbe, respawnNative,
+      liveness: { tmuxHasSession: () => true, bootId: "11111111-1111-4111-8111-111111111111" },
+      readStartTime: () => 98765, readBoot: () => "22222222-2222-4222-8222-222222222222",
+    };
+    const refused = await swapPaneTool({
+      pane: "kvm", profile: "muse", command: "muse", convId: NEW_CONV, buildArgs: () => [], deps,
+    });
+    expect(refused.ok).toBe(false);
+    if (!refused.ok) expect(refused.reason).toContain("already has a live writer");
+    expect(respawnNative).not.toHaveBeenCalled();
+    expect(readEntries(registryPath)[0]!.tool).toBe("claude");
+
+    const forced = await swapPaneTool({
+      pane: "kvm", profile: "muse", command: "muse", convId: NEW_CONV, force: true, buildArgs: () => [], deps,
+    });
+    expect(forced.ok).toBe(true);
+    expect(respawnNative).toHaveBeenCalledTimes(1);
+    expect(readEntries(registryPath)[0]).toMatchObject({ tool: "muse", convId: NEW_CONV });
+  });
+
+  it("refuses when the resume claim is already held, without guarding or respawning", async () => {
+    const { registryPath, configPath } = makeEnv();
+    writeRegistry(registryPath, [claudeNativeRow()]);
+    const guardWriters = vi.fn(async () => true);
+    const respawnNative = vi.fn();
+    const result = await swapPaneTool({
+      pane: "kvm", profile: "muse", command: "muse", convId: NEW_CONV, buildArgs: () => [],
+      deps: {
+        registryPath, configPath, respawnNative, guardWriters,
+        acquireResumeClaim: vi.fn(() => undefined),
+      },
+    });
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.reason).toContain("already being resumed");
+    expect(guardWriters).not.toHaveBeenCalled();
+    expect(respawnNative).not.toHaveBeenCalled();
+  });
+
+  it("refuses a stopped-by-owner conversation at the pre-respawn recheck", async () => {
+    const { registryPath, configPath, claimRoot } = makeEnv();
+    writeRegistry(registryPath, [
+      claudeNativeRow(),
+      claudeNativeRow({
+        id: "stopped", kind: "local-tmux", tmuxSession: "h2a-stopped", label: "stopped",
+        convId: NEW_CONV, endedAt: undefined, bootId: undefined, pgidBootId: undefined,
+        restorePolicy: "manual", restorePolicyRevision: 2,
+        stopIntent: {
+          opId: "op-stop-9", revision: 2, state: "effect.succeeded",
+          requestedAt: "2026-01-01T00:00:00.000Z", updatedAt: "2026-01-01T00:00:00.000Z", convId: NEW_CONV,
+        },
+      }),
+    ]);
+    const respawnNative = vi.fn();
+    const result = await swapPaneTool({
+      pane: "kvm", profile: "muse", command: "muse", convId: NEW_CONV, buildArgs: () => [],
+      deps: {
+        registryPath, configPath, resumeClaimRoot: claimRoot, respawnNative,
+        liveness: { tmuxHasSession: () => false },
+      },
+    });
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.reason).toContain("stopped-by-owner");
+    expect(respawnNative).not.toHaveBeenCalled();
+  });
+
+  it("refuses on duplicate pin conv before building args or respawning (pin preflight)", async () => {
+    const { registryPath, configPath, claimRoot } = makeEnv();
+    writeRegistry(registryPath, [claudeNativeRow()]);
+    writeConfig(configPath, [{
+      title: "Kvm", managerConvId: OLD_CONV,
+      pinned: [
+        { convId: OLD_CONV, label: "kvm", role: "conductor", profile: "claude" },
+        { convId: NEW_CONV, label: "taken", profile: "codex" },
+      ],
+      managers: [{ agentRef: OLD_CONV, roleRef: "conductor", profileRef: "claude" }],
+    }]);
+    const buildArgs = vi.fn(() => []);
+    const respawnNative = vi.fn();
+    const result = await swapPaneTool({
+      pane: "kvm", profile: "muse", command: "muse", convId: NEW_CONV, buildArgs,
+      deps: { registryPath, configPath, resumeClaimRoot: claimRoot, respawnNative },
+    });
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.reason).toContain("config pin preflight failed");
+      expect(result.reason).toContain("duplicate-convId");
+    }
+    expect(buildArgs).not.toHaveBeenCalled();
+    expect(respawnNative).not.toHaveBeenCalled();
+    expect(readEntries(registryPath)[0]!.tool).toBe("claude");
+  });
+
+  it("turns buildArgs and respawn throws into clean refusals, and flags a swapped pane with a stale registry", async () => {
+    const { registryPath, configPath } = makeEnv();
+    writeRegistry(registryPath, [claudeNativeRow()]);
+    const noArgs = await swapPaneTool({
+      pane: "kvm", profile: "muse", command: "muse",
+      buildArgs: () => { throw new Error("gateway inject refused"); },
+      deps: { registryPath, configPath, probeNative: runningNativeProbe, respawnNative: vi.fn() },
+    });
+    expect(noArgs.ok).toBe(false);
+    if (!noArgs.ok) {
+      expect(noArgs.reason).toContain("cannot build launch arguments");
+      expect(noArgs.swapped).toBeUndefined();
+    }
+
+    const respawnBoom = await swapPaneTool({
+      pane: "kvm", profile: "muse", command: "muse", buildArgs: () => [],
+      deps: {
+        registryPath, configPath, probeNative: runningNativeProbe,
+        respawnNative: vi.fn(() => { throw new Error("host-soft-restart-unsupported: old host"); }),
+      },
+    });
+    expect(respawnBoom.ok).toBe(false);
+    if (!respawnBoom.ok) {
+      expect(respawnBoom.reason).toContain("respawn failed");
+      expect(respawnBoom.swapped).toBeUndefined();
+    }
+    expect(readEntries(registryPath)[0]!.tool).toBe("claude");
+
+    const stale = await swapPaneTool({
+      pane: "kvm", profile: "muse", command: "muse", buildArgs: () => [],
+      deps: {
+        registryPath, configPath, probeNative: runningNativeProbe,
+        respawnNative: vi.fn(() => {
+          writeRegistry(registryPath, []);
+          return { name: "h2a-kvm", slug: "kvm", pid: 4444, generation: "gen-1", incarnation: "inc-1", latestSeq: 1 };
+        }),
+      },
+    });
+    expect(stale.ok).toBe(false);
+    if (!stale.ok) {
+      expect(stale.swapped).toBe(true);
+      expect(stale.reason).toContain("already runs muse");
+      expect(stale.reason).toContain("registry still names claude");
+    }
+  });
+
+  it("applies the cwd override end to end, canonicalizes alias profiles, and persists launch pins", async () => {
+    const { registryPath, configPath } = makeEnv();
+    writeRegistry(registryPath, [claudeNativeRow()]);
+    const respawnNative = vi.fn(() => ({
+      name: "h2a-kvm", slug: "kvm", pid: 4444, agentPid: 5555, generation: "gen-1", incarnation: "inc-1", latestSeq: 1,
+    }));
+    const result = await swapPaneTool({
+      pane: "kvm", profile: "muse-code", command: "muse", cwd: "/workspace/other",
+      launchPins: { model: "muse-wonder-full-1.0", effort: "xhigh" },
+      buildArgs: () => [],
+      deps: {
+        registryPath, configPath, probeNative: runningNativeProbe, respawnNative,
+        readStartTime: () => 98765, readBoot: () => "22222222-2222-4222-8222-222222222222",
+        now: () => "2026-12-21T22:20:00.000Z",
+      },
+    });
+    expect(result.ok).toBe(true);
+    expect(respawnNative).toHaveBeenCalledWith(
+      "muse", "muse", "/workspace/other", [], "kvm",
+      expect.objectContaining({ name: "h2a-kvm" }), expect.anything(),
+    );
+    expect(readEntries(registryPath)[0]).toMatchObject({
+      tool: "muse", cwd: "/workspace/other", model: "muse-wonder-full-1.0", effort: "xhigh",
+    });
   });
 
   it("refuses --into flag combinations a swap cannot honour, including every headless form", () => {

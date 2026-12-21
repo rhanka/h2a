@@ -4,13 +4,15 @@
  * in place (no duplicate row, native/host/pgid fields kept).
  */
 import { resolveConfigPath } from "./config.js";
-import { nativeSessionState, softRespawnNativeSessionIfIncarnation } from "./native-host.js";
+import { guardConvWriters, type GuardConvWritersArgs } from "./conv-guard.js";
+import { nativeSessionLiveness, nativeSessionState, softRespawnNativeSessionIfIncarnation } from "./native-host.js";
 import { writePortfolioPin, type PinWriteResult } from "./portfolio-pin-writer.js";
 import { readBootId, readProcessStartTime } from "./proc-identity.js";
 import {
-  coerceRegistryTool, loadRegistry, resolveRegistryPath, withRegistryLock,
-  type RegistryEntry, type RegistryTool,
+  checkOwnerStopUnderLock, coerceRegistryTool, loadRegistry, resolveRegistryPath, withRegistryLock,
+  type LivenessOpts, type RegistryEntry, type RegistryTool,
 } from "./registry.js";
+import { tryAcquireResumeLaunchClaim } from "./relaunch.js";
 import { localSessionName, respawnLocalSessionPane } from "./tmux.js";
 
 const CLAUDE_ONLY_FIELDS = [
@@ -118,17 +120,28 @@ export type SwapPaneDeps = Partial<{
   respawnNative: typeof softRespawnNativeSessionIfIncarnation;
   respawnTmux: typeof respawnLocalSessionPane;
   retoolPin: typeof writePortfolioPin;
+  acquireResumeClaim: typeof tryAcquireResumeLaunchClaim;
+  guardWriters: typeof guardConvWriters;
+  checkOwnerStop: typeof checkOwnerStopUnderLock;
+  liveness: LivenessOpts;
+  resumeClaimRoot: string;
   now: () => string;
   readStartTime: (pid: number) => number | undefined;
   readBoot: () => string | undefined;
 }>;
 
 export type SwapPaneResult =
-  | { ok: true; name: string; host: "native" | "tmux"; entry: RegistryEntry; pinResult?: PinWriteResult }
-  | { ok: false; reason: string };
+  | { ok: true; name: string; host: "native" | "tmux"; entry: RegistryEntry; pinResult?: PinWriteResult; warnings?: string[] }
+  | { ok: false; reason: string; swapped?: true; name?: string; host?: "native" | "tmux" };
+
+const NO_PIN_REASONS = new Set(["config-not-found", "no-layout-groups", "group-not-found"]);
+const errText = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
 export async function swapPaneTool(args: {
   pane: string; profile: string; command: string; cwd?: string; convId?: string;
+  force?: boolean; launchPins?: SwapLaunchPins;
+  fetchRemoteSessions?: GuardConvWritersArgs["fetchRemoteSessions"];
+  prepareResume?: (cwd: string) => boolean;
   buildArgs: (cwd: string, sessionName: string) => Promise<string[]> | string[];
   deps?: SwapPaneDeps;
 }): Promise<SwapPaneResult> {
@@ -150,46 +163,144 @@ export async function swapPaneTool(args: {
   const label = prev.label ?? prev.id;
   const cwd = args.cwd ?? prev.cwd;
   const metadata = { ...(args.convId !== undefined ? { resumeId: args.convId } : {}), sessionClass: prev.sessionClass ?? "human" };
-  const cliArgs = await args.buildArgs(cwd, name);
-  let pid: number | undefined;
-  if (host === "native") {
-    const probe = (deps.probeNative ?? nativeSessionState)(name);
-    if (probe.state !== "found" || probe.session.status !== "running") {
-      return { ok: false, reason: `native pane "${name}" is not running (state: ${probe.state})` };
+  const retoolPin = deps.retoolPin ?? writePortfolioPin;
+  let claim: ReturnType<typeof tryAcquireResumeLaunchClaim>;
+  try {
+    // Resume protections in the normal `h2a run` order: claim, prepare, guard.
+    // The target pane's own row is excluded — the respawn replaces that writer.
+    if (args.convId !== undefined) {
+      try {
+        claim = (deps.acquireResumeClaim ?? tryAcquireResumeLaunchClaim)(
+          args.convId, deps.resumeClaimRoot ? { root: deps.resumeClaimRoot } : undefined,
+        );
+      } catch (error) {
+        return { ok: false, reason: `cannot claim conversation ${args.convId} for resume: ${errText(error)}` };
+      }
+      if (!claim) return { ok: false, reason: `conversation ${args.convId} is already being resumed; duplicate swap skipped` };
+      if (args.prepareResume && !args.prepareResume(cwd)) {
+        return { ok: false, reason: `resume preparation failed for conversation ${args.convId}` };
+      }
+      let allowed: boolean;
+      try {
+        allowed = await (deps.guardWriters ?? guardConvWriters)({
+          convId: args.convId, cwd, excludeId: prev.id, registryPath,
+          ...(deps.liveness ?? { nativeSessionLiveness }),
+          ...(args.force ? { force: true } : {}),
+          ...(args.fetchRemoteSessions ? { fetchRemoteSessions: args.fetchRemoteSessions } : {}),
+        });
+      } catch (error) {
+        return { ok: false, reason: `single-writer guard failed for conversation ${args.convId}: ${errText(error)}` };
+      }
+      if (!allowed) return { ok: false, reason: `conversation ${args.convId} already has a live writer (--force overrides)` };
     }
-    const respawned = (deps.respawnNative ?? softRespawnNativeSessionIfIncarnation)(
-      args.profile, args.command, cwd, cliArgs, label,
-      { name, generation: probe.session.generation, incarnation: probe.session.incarnation,
-        ...(probe.session.socketPath ? { socketPath: probe.session.socketPath } : {}) },
-      metadata,
-    );
-    pid = respawned.agentPid ?? respawned.pid;
-  } else {
-    pid = (deps.respawnTmux ?? respawnLocalSessionPane)(
-      name, args.profile, args.command, cwd, cliArgs, label, metadata,
-    ).workerPid;
-  }
-  const pidStartTime = pid !== undefined && deps.readStartTime ? deps.readStartTime(pid) : undefined;
-  const pidBootId = pid !== undefined && deps.readBoot ? deps.readBoot() : undefined;
-  const updated = retoolRegistryEntryInPlace({
-    registryPath, pane: prev.id, tool,
-    ...(args.convId !== undefined ? { convId: args.convId } : {}),
-    ...(pid !== undefined ? { pid } : {}),
-    ...(pidStartTime !== undefined ? { pidStartTime } : {}),
-    ...(pidBootId !== undefined ? { pidBootId } : {}),
-    ...(deps.now ? { now: deps.now() } : {}),
-  });
-  if (!updated.ok) return updated;
-  let pinResult: PinWriteResult | undefined;
-  if (prev.convId) {
-    const raw = (deps.retoolPin ?? writePortfolioPin)({
-      configPath, action: "retool", convId: prev.convId,
-      ...(args.convId !== undefined ? { newConvId: args.convId } : {}),
-      profile: tool,
+    // Pin feasibility first: a duplicate conv must refuse before the old CLI dies.
+    let pinExists = false;
+    if (prev.convId) {
+      let preflight: PinWriteResult;
+      try {
+        preflight = retoolPin({
+          configPath, action: "retool", convId: prev.convId,
+          ...(args.convId !== undefined ? { newConvId: args.convId } : {}), profile: tool, dryRun: true,
+        });
+      } catch (error) {
+        return { ok: false, reason: `config pin preflight failed: ${errText(error)}` };
+      }
+      if (preflight.ok) pinExists = true;
+      else if (!NO_PIN_REASONS.has(preflight.reason)) {
+        return { ok: false, reason: `config pin preflight failed: ${preflight.reason}` };
+      }
+    }
+    let cliArgs: string[];
+    try {
+      cliArgs = await args.buildArgs(cwd, name);
+    } catch (error) {
+      return { ok: false, reason: `cannot build launch arguments: ${errText(error)}` };
+    }
+    // Owner-stop recheck under lock, immediately before the respawn.
+    if (args.convId !== undefined) {
+      let stopCheck: ReturnType<typeof checkOwnerStopUnderLock>;
+      try {
+        stopCheck = (deps.checkOwnerStop ?? checkOwnerStopUnderLock)(
+          { convId: args.convId, id: prev.id, managedName: name }, { path: registryPath },
+        );
+      } catch (error) {
+        return { ok: false, reason: `owner-stop recheck failed: ${errText(error)}` };
+      }
+      if (stopCheck.state === "unknown") {
+        return { ok: false, reason: `local registry state is unknown (${stopCheck.reason}); refusing resume (fail closed)` };
+      }
+      if (stopCheck.stoppedByOwner) {
+        return { ok: false, reason: `conversation ${args.convId} is stopped-by-owner (use \`h2a resume <name> --attach\` to explicitly resume it)` };
+      }
+    }
+    let pid: number | undefined;
+    try {
+      if (host === "native") {
+        const probe = (deps.probeNative ?? nativeSessionState)(name);
+        if (probe.state !== "found" || probe.session.status !== "running") {
+          return { ok: false, reason: `native pane "${name}" is not running (state: ${probe.state})` };
+        }
+        const respawned = (deps.respawnNative ?? softRespawnNativeSessionIfIncarnation)(
+          tool, args.command, cwd, cliArgs, label,
+          { name, generation: probe.session.generation, incarnation: probe.session.incarnation,
+            ...(probe.session.socketPath ? { socketPath: probe.session.socketPath } : {}) },
+          metadata,
+        );
+        pid = respawned.agentPid ?? respawned.pid;
+      } else {
+        pid = (deps.respawnTmux ?? respawnLocalSessionPane)(
+          name, tool, args.command, cwd, cliArgs, label, metadata,
+        ).workerPid;
+      }
+    } catch (error) {
+      return { ok: false, reason: `respawn failed for pane "${name}": ${errText(error)}` };
+    }
+    // From here the pane already runs the new CLI: failures must say so.
+    const swappedStale = (detail: string): SwapPaneResult => ({
+      ok: false, swapped: true, name, host,
+      reason: `pane "${name}" already runs ${tool}, but the registry update failed: ${detail} (registry still names ${prev.tool})`,
     });
-    if (raw.ok || (raw.reason !== "config-not-found" && raw.reason !== "no-layout-groups" && raw.reason !== "group-not-found")) {
-      pinResult = raw;
+    const pidStartTime = pid !== undefined && deps.readStartTime ? deps.readStartTime(pid) : undefined;
+    const pidBootId = pid !== undefined && deps.readBoot ? deps.readBoot() : undefined;
+    let updated: ReturnType<typeof retoolRegistryEntryInPlace>;
+    try {
+      updated = retoolRegistryEntryInPlace({
+        registryPath, pane: prev.id, tool, cwd,
+        ...(args.convId !== undefined ? { convId: args.convId } : {}),
+        ...(args.launchPins ? { launchPins: args.launchPins } : {}),
+        ...(pid !== undefined ? { pid } : {}),
+        ...(pidStartTime !== undefined ? { pidStartTime } : {}),
+        ...(pidBootId !== undefined ? { pidBootId } : {}),
+        ...(deps.now ? { now: deps.now() } : {}),
+      });
+    } catch (error) {
+      return swappedStale(errText(error));
     }
+    if (!updated.ok) return swappedStale(updated.reason);
+    let pinResult: PinWriteResult | undefined;
+    const warnings: string[] = [];
+    if (prev.convId) {
+      try {
+        const raw = retoolPin({
+          configPath, action: "retool", convId: prev.convId,
+          ...(args.convId !== undefined ? { newConvId: args.convId } : {}), profile: tool,
+        });
+        if (raw.ok || !NO_PIN_REASONS.has(raw.reason)) pinResult = raw;
+      } catch (error) {
+        warnings.push(`registry updated, but config pin update failed: ${errText(error)}`);
+      }
+    }
+    if (pinExists && args.convId === undefined) {
+      warnings.push(
+        `pinned pane swapped without --resume: the pin still points at the previous conversation ${prev.convId}; ` +
+        "restore will target it until the new conversation is pinned",
+      );
+    }
+    return {
+      ok: true, name, host, entry: updated.entry,
+      ...(pinResult ? { pinResult } : {}), ...(warnings.length > 0 ? { warnings } : {}),
+    };
+  } finally {
+    claim?.release();
   }
-  return { ok: true, name, host, entry: updated.entry, ...(pinResult ? { pinResult } : {}) };
 }
