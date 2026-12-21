@@ -10,7 +10,7 @@
  *
  * Nothing here writes to a terminal: callers get the sequences to write.
  */
-import { OSC8_CLOSE, cellUrlId, linkLookupOf, osc8Open, plainLinkId, type CellLink } from "./session-links.js";
+import { OSC8_CLOSE, cellUrlId, linkLookupOf, osc8Open, plainLinkId, type CellLink } from "@sentropic/cluster-mesh/workstation/terminal";
 
 export interface CellAttrData {
   isAttributeDefault(): boolean;

@@ -37,12 +37,14 @@ describe("onboarding-core vendor sync", () => {
     expect(stripProvenanceHeader(vendored)).toBe(stripProvenanceHeader(canonical));
   });
 
-  it("keeps both copies free of non-node imports (no package edge)", () => {
+  it("keeps both copies free of non-node imports except cluster-mesh workstation/terminal", () => {
     for (const file of [VENDORED, CANONICAL]) {
       const specs = importSpecifiers(readFileSync(file, "utf8"));
       expect(specs.length).toBeGreaterThan(0);
       for (const spec of specs) {
-        expect(spec.startsWith("node:")).toBe(true);
+        expect(
+          spec.startsWith("node:") || spec === "@sentropic/cluster-mesh/workstation/terminal",
+        ).toBe(true);
       }
     }
   });

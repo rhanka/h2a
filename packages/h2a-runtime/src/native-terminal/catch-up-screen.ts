@@ -13,9 +13,9 @@
  * A short catch-up that cannot scroll the session area is relayed unchanged:
  * the condensed form is only used when the raw bytes would scroll.
  */
-import { TerminalModeTracker } from "./terminal-modes.js";
-import { TerminalResetRelay } from "./reset-relay.js";
-import { LinkPen, linkLookupOf, type LinkLookup } from "./session-links.js";
+import { TerminalModeTracker } from "@sentropic/cluster-mesh/workstation/terminal";
+import { TerminalResetRelay } from "@sentropic/cluster-mesh/workstation/terminal";
+import { LinkPen, linkLookupOf, type LinkLookup } from "@sentropic/cluster-mesh/workstation/terminal";
 
 /** History lines rebuilt above the current screen of a re-attached session. */
 export const CATCH_UP_HISTORY_LINES = 2_000;

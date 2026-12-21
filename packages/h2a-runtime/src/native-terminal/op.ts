@@ -85,7 +85,7 @@ import {
   type SessionPoint,
   type SessionSelection,
 } from "./session-selection.js";
-import { MAX_LINK_LENGTH, OSC8_CLOSE, linkAt as sessionLinkAt, linkLookupOf, osc8Open, wrappedUrlSpans } from "./session-links.js";
+import { MAX_LINK_LENGTH, OSC8_CLOSE, linkAt as sessionLinkAt, linkLookupOf, osc8Open, wrappedUrlSpans } from "@sentropic/cluster-mesh/workstation/terminal";
 import {
   RightPanelController,
   buildRightPanelSnapshot,
@@ -121,7 +121,7 @@ import {
   sessionExitCrashEntry,
   type NativeTerminalAttachClient,
 } from "./session-view.js";
-import { CliQuestionWatcher } from "./cli-question.js";
+import { CliQuestionWatcher } from "@sentropic/cluster-mesh/workstation/terminal";
 import {
   runStation,
   type StationCliRequest,

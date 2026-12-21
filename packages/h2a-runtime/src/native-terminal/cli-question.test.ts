@@ -1,11 +1,16 @@
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 
 import {
   CliQuestionWatcher,
   detectCliQuestion,
   type CliQuestionReader,
   type CliQuestionSessionInput,
-} from "./cli-question.js";
+} from "@sentropic/cluster-mesh/workstation/terminal";
+import { loadHeadlessTerminal } from "./headless-terminal.js";
+
+beforeAll(async () => {
+  await loadHeadlessTerminal();
+});
 
 // Synthetic screens only: every text below is made up for the tests.
 

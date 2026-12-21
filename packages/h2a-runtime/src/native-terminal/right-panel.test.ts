@@ -29,7 +29,7 @@ import {
   rightPanelStatusBarHitSpan,
   type NativeStatusBarSnapshot,
 } from "../status-projection.js";
-import { TerminalModeTracker } from "./terminal-modes.js";
+import { TerminalModeTracker } from "@sentropic/cluster-mesh/workstation/terminal";
 
 class FakeOut {
   columns = 100;

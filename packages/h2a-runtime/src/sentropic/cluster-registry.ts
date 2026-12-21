@@ -130,7 +130,7 @@ export function registerClusterCommand(program: Command, {
   sentropic?: Partial<SentropicCliDeps>;
 } = {}): void {
   const deps = sentropicCliDeps({ ...sentropic, out: sentropic.out ?? out, err: sentropic.err ?? err, setExitCode: sentropic.setExitCode ?? setExitCode });
-  const cluster = program.command("cluster").description("Manage clusters: list, use, status, login, logout, workspaces, bind, unbind, tools");
+  const cluster = program.command("cluster").description("Manage clusters: list, use, status, login, logout, enroll, workspaces, bind, unbind, tools");
   function run(action: () => void): void {
     try {
       action();

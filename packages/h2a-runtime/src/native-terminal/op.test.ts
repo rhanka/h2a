@@ -19,8 +19,8 @@ import {
 } from "./protocol.js";
 import { runAttach, sessionExitCrashEntry, type NativeTerminalAttachRuntime } from "./op.js";
 import { readCrashLog, resolveCrashLogPath } from "../crash-log.js";
-import { TerminalModeTracker } from "./terminal-modes.js";
-import { NATIVE_TERMINAL_RESET_MARKER } from "./reset-relay.js";
+import { TerminalModeTracker } from "@sentropic/cluster-mesh/workstation/terminal";
+import { NATIVE_TERMINAL_RESET_MARKER } from "@sentropic/cluster-mesh/workstation/terminal";
 
 class FakeInput extends EventEmitter {
   readonly isTTY = false;

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { TerminalModeTracker } from "./terminal-modes.js";
+import { TerminalModeTracker } from "@sentropic/cluster-mesh/workstation/terminal";
 
 const E = "\x1b";
 

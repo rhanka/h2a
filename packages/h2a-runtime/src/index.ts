@@ -13195,7 +13195,7 @@ export { loadRegistry as readTempAuditRegistry } from "./registry.js";
 
 export { openConsentedTranscript, type TranscriptRecord } from "./native-terminal/unmanaged-transcript.js";
 export { NativeTerminalClient } from "./native-terminal/client.js";
-export { boundedTerminalPaint, type ScreenFrame } from "./native-terminal/screen-shadow.js";
+export { boundedTerminalPaint, type ScreenFrame } from "@sentropic/cluster-mesh/workstation/terminal";
 export {
   listNativeInventoryForRemote,
   REMOTE_NATIVE_INVENTORY_CONNECT_TIMEOUT_MS,
