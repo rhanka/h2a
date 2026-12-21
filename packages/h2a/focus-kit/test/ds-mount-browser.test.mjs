@@ -226,11 +226,6 @@ function makeArchimateMultiCardDossier() {
 function makeArchimateLongZoneTitlesDossier() {
   const doc = readJson('dossier.template.json');
   const section = withPresentation(readJson('test/fixtures/r7-components.section.json'), (presentation, clone) => {
-    // Drop cross-zone links that DS 0.25.0 build-time router rejects with route-obstructed;
-    // lane routing for ArchiMate comes with DS #515.
-    delete clone.scene.relations['relation:s1'];
-    delete clone.scene.relations['relation:a1'];
-    delete clone.scene.relations['relation:s3'];
     const titles = {
       'entity:poste': 'Poste de travail',
       'entity:plateforme': 'Plateforme centrale',

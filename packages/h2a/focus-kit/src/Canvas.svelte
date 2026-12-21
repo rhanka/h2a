@@ -1,5 +1,5 @@
 <script>
-  // Mount every diagram through DS's public dossier-mount export (DS-1 feat/focus-mount-phone @ 67a9caa18:
+  // Mount every diagram through DS's public dossier-mount export (DS main 46814387c: PR #514 + #515 —
   // live zone & card folding, zoom, fit, view-all, fullscreen, on-route labels, and built-in Portrait 9:16
   // compactPortrait toggle). h2a never re-layouts or stacks DS diagrams.
   import { mountDossier } from '@sentropic/design-system-elements/dossier-mount';
