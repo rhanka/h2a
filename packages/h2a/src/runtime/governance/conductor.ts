@@ -4,7 +4,7 @@ import { observeProcess } from "../handover/admission.js";
 import { createLocalStore } from "../local-files/store.js";
 import { legacyPathWorkspaceId } from "../identity/workspace-id.js";
 import { readTrustMachineId, resolveLocalRepoBinding } from "../onboarding-core.js";
-import { claimJournal, foldActiveClaims, isQualifiedLegacyClaim, LEGACY_CLAIM_ASSURANCE, normalizeGitCommonDir, type ConductorSeatAssurance } from "./claims.js";
+import { claimJournal, foldActiveClaims, isPreCutoffRow, isQualifiedLegacyClaim, LEGACY_CLAIM_ASSURANCE, normalizeGitCommonDir, rowMatchesGitCommonDir, type ConductorSeatAssurance } from "./claims.js";
 import { isLegacyClaimSupersededByGrant, resolveActiveOperatorGrant } from "./operator-seat-grant.js";
 import type { H2ASession } from "../../session.js";
 
@@ -131,16 +131,21 @@ export function conductorFor(opts: ConductorForOptions): ConductorResolution {
   const result = { ...empty, candidates, live: candidates.length > 0 };
   try {
     const { events, revision, cutoff } = claimJournal(root);
+    const cutoffLineCount = cutoff?.lineCount;
     const aliases = binding && binding.gitCommonDir === common ? [binding.legacyWorkspaceId]
       : inWorkspace.flatMap(s => s.workspace?.path ? [legacyPathWorkspaceId(s.workspace.path)] : []);
-    if (!opts.workspacePath && !opts.gitCommonDir && events.some(e => canonicalAddress(e.workspaceId) === targetId && normalizeGitCommonDir(e.gitCommonDir) !== common))
+    // Clone ambiguity is judged on post-cutoff rows only: a pre-cutoff row
+    // predates clone scoping, so its missing/unverifiable gitCommonDir is
+    // scope-wildcard and must never refuse the resolution (rc.8->rc.14 restart).
+    if (!opts.workspacePath && !opts.gitCommonDir && events.some((e, idx) =>
+      !isPreCutoffRow(idx, cutoffLineCount) && canonicalAddress(e.workspaceId) === targetId && normalizeGitCommonDir(e.gitCommonDir) !== common))
       return { ...result, reason: "claim-clone-ambiguous" };
     const scopeIds = new Set([targetId, ...aliases].map(canonicalAddress));
-    const rawStanding = foldActiveClaims(events, targetId, aliases, { gitCommonDir: common });
-    const findClaimIndex = (c: { instance: string; at: string }) => events.findIndex(e =>
+    const rawStanding = foldActiveClaims(events, targetId, aliases, { gitCommonDir: common, cutoffLineCount });
+    const findClaimIndex = (c: { instance: string; at: string }) => events.findIndex((e, idx) =>
       e.type === "claim" && e.at === c.at && e.instance !== undefined &&
       canonicalAddress(e.instance) === canonicalAddress(c.instance) &&
-      normalizeGitCommonDir(e.gitCommonDir) === common && scopeIds.has(canonicalAddress(e.workspaceId))
+      rowMatchesGitCommonDir(e, idx, common, cutoffLineCount) && scopeIds.has(canonicalAddress(e.workspaceId))
     );
     // Filter out legacy claims permanently superseded by a later validly signed operator grant,
     // so revoking or expiring the grant never deadlocks later verified direct-stdio claims (B2, M5).
@@ -150,7 +155,7 @@ export function conductorFor(opts: ConductorForOptions): ConductorResolution {
       const isLegacyEntry = idx >= 0 && isQualifiedLegacyClaim(events[idx]!, idx, cutoff);
       if (isLegacyEntry) {
         const sup = isLegacyClaimSupersededByGrant({
-          root, events, workspaceId: targetId, legacyIds: aliases, gitCommonDir: common, claimAt: c.at
+          root, events, workspaceId: targetId, legacyIds: aliases, gitCommonDir: common, claimAt: c.at, cutoffLineCount
         });
         if (sup.error) return { ...result, standing: rawStanding, revision, reason: sup.error };
         if (sup.superseded) continue;
@@ -164,7 +169,7 @@ export function conductorFor(opts: ConductorForOptions): ConductorResolution {
     });
     const grantEval = resolveActiveOperatorGrant({
       root, events, workspaceId: targetId, legacyIds: aliases, gitCommonDir: common,
-      inWorkspace, now: now ?? Date.now()
+      inWorkspace, now: now ?? Date.now(), cutoffLineCount
     });
     if (grantEval.error) return { ...snapshot, reason: grantEval.error };
     const grantResult = () => ({
