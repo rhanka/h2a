@@ -233,19 +233,24 @@ export function isQualifiedLegacyClaim(
 
 /**
  * True iff the row at `index` predates the legacy cutoff. Such rows were
- * written before clone scoping existed (rc.8 and earlier): their gitCommonDir
- * is absent or unverifiable, so it must be treated as scope-WILDCARD — never as
- * a clone proof, and never as a reason to refuse the resolution. Post-cutoff
- * rows keep strict gitCommonDir scoping. Without a cutoff no row is legacy.
+ * written before clone scoping existed (rc.8 and earlier): a row WITHOUT an
+ * explicit gitCommonDir is treated as scope-WILDCARD — never as a clone proof,
+ * and never as a reason to refuse the resolution. A pre-cutoff row WITH an
+ * explicit gitCommonDir keeps strict clone isolation (the dir is authoritative,
+ * matching v0.98.13-rc.8 itself). Post-cutoff rows keep strict gitCommonDir
+ * scoping. Without a cutoff no row is legacy.
  */
 export function isPreCutoffRow(index: number, cutoffLineCount: number | undefined): boolean {
   return cutoffLineCount !== undefined && index >= 0 && index < cutoffLineCount;
 }
 
 /**
- * Compare a row's gitCommonDir against the election scope. Pre-cutoff rows are
- * scope-wildcard (see isPreCutoffRow); post-cutoff rows must match exactly, and
- * a post-cutoff row without a gitCommonDir can never prove the clone.
+ * Compare a row's gitCommonDir against the election scope. Pre-cutoff rows
+ * WITHOUT an explicit gitCommonDir are scope-wildcard (they predate clone
+ * scoping); pre-cutoff rows WITH an explicit gitCommonDir keep strict clone
+ * isolation — the dir is authoritative, exactly as v0.98.13-rc.8 itself
+ * checked. Post-cutoff rows must match exactly, and a post-cutoff row without
+ * a gitCommonDir can never prove the clone.
  */
 export function rowMatchesGitCommonDir(
   event: ConductorClaimEvent,
@@ -254,8 +259,9 @@ export function rowMatchesGitCommonDir(
   cutoffLineCount: number | undefined
 ): boolean {
   if (common === undefined) return true;
-  if (isPreCutoffRow(index, cutoffLineCount)) return true;
-  return normalizeGitCommonDir(event.gitCommonDir) === common;
+  const evDir = normalizeGitCommonDir(event.gitCommonDir);
+  if (isPreCutoffRow(index, cutoffLineCount)) return evDir === undefined || evDir === common;
+  return evDir === common;
 }
 
 // ---------------------------------------------------------------------------
@@ -393,14 +399,18 @@ export function foldActiveClaims(events: readonly ConductorClaimEvent[], workspa
     if (!workspaceIds.has(canonicalAddress(ev.workspaceId))) continue;
     const instance = canonicalAddress(ev.instance!);
     if (normCommon !== undefined) {
-      // Rows written before the legacy cutoff predate clone scoping: their
-      // gitCommonDir is scope-wildcard, never a clone proof (fleet rc.8->rc.14
-      // restart incident). Post-cutoff rows keep strict scoping: a dir-less row
-      // cannot prove the clone and a mismatched row belongs to another clone.
+      // Rows written before the legacy cutoff predate clone scoping: a row
+      // WITHOUT an explicit gitCommonDir is scope-wildcard (fleet rc.8->rc.14
+      // restart incident). A pre-cutoff row WITH an explicit gitCommonDir keeps
+      // strict clone isolation — the dir is authoritative, matching rc.8 itself.
+      // Post-cutoff rows keep strict scoping: a dir-less row cannot prove the
+      // clone and a mismatched row belongs to another clone.
+      const evDir = normalizeGitCommonDir(ev.gitCommonDir);
       if (!isPreCutoffRow(idx, opts?.cutoffLineCount)) {
-        const evDir = normalizeGitCommonDir(ev.gitCommonDir);
         if (!evDir) throw new Error("claim-clone-unknown");
         if (evDir !== normCommon) continue;
+      } else if (evDir !== undefined && evDir !== normCommon) {
+        continue;
       }
     }
     const prev = latest.get(instance);

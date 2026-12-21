@@ -134,11 +134,17 @@ export function conductorFor(opts: ConductorForOptions): ConductorResolution {
     const cutoffLineCount = cutoff?.lineCount;
     const aliases = binding && binding.gitCommonDir === common ? [binding.legacyWorkspaceId]
       : inWorkspace.flatMap(s => s.workspace?.path ? [legacyPathWorkspaceId(s.workspace.path)] : []);
-    // Clone ambiguity is judged on post-cutoff rows only: a pre-cutoff row
-    // predates clone scoping, so its missing/unverifiable gitCommonDir is
-    // scope-wildcard and must never refuse the resolution (rc.8->rc.14 restart).
-    if (!opts.workspacePath && !opts.gitCommonDir && events.some((e, idx) =>
-      !isPreCutoffRow(idx, cutoffLineCount) && canonicalAddress(e.workspaceId) === targetId && normalizeGitCommonDir(e.gitCommonDir) !== common))
+    // Clone ambiguity is judged on rows that carry clone-scoping information:
+    // post-cutoff rows always, plus pre-cutoff rows WITH an explicit
+    // gitCommonDir (the dir is authoritative, matching rc.8 itself). Only a
+    // pre-cutoff row WITHOUT gitCommonDir is scope-wildcard and must never
+    // refuse the resolution (rc.8->rc.14 restart).
+    if (!opts.workspacePath && !opts.gitCommonDir && events.some((e, idx) => {
+      if (canonicalAddress(e.workspaceId) !== targetId) return false;
+      const evDir = normalizeGitCommonDir(e.gitCommonDir);
+      if (isPreCutoffRow(idx, cutoffLineCount)) return evDir !== undefined && evDir !== common;
+      return evDir !== common;
+    }))
       return { ...result, reason: "claim-clone-ambiguous" };
     const scopeIds = new Set([targetId, ...aliases].map(canonicalAddress));
     const rawStanding = foldActiveClaims(events, targetId, aliases, { gitCommonDir: common, cutoffLineCount });
