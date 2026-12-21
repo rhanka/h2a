@@ -39,7 +39,7 @@
       "count": 1,
       "reason": "central boot: creates the state directory 0700 before durable marker publication"
     },
-    "runtime/mcp/server.ts:451 checkProfileTrustPreflightSync": {
+    "runtime/mcp/server.ts:457 checkProfileTrustPreflightSync": {
       "count": 1,
       "reason": "h2a_run handler: synchronous trust preflight (policy + grant ledger reads); bounded sync on the handler path, targeted for async conversion by MR-23..MR-27b"
     },

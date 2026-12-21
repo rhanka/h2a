@@ -1,25 +1,78 @@
 /** Five-profile trust preflight (#913 increment 5, design r2 §3/§5): the owner policy, the grant ledger and the AGY native precheck, composed OUTSIDE `onboarding-core.ts`, so no profile runs on a withdrawn grant or a kill switch. */
-import { lstatSync } from "node:fs";
-import { join, resolve } from "node:path";
-import { canonicalizeWorkspacePath, checkAgyTrustPrecheckSync, isUnsupportedTrustRoot, OnboardingLaunchError, type OnboardingFailureCode, type TrustOwnerAlert } from "./onboarding-core.js";
+import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { dirname, isAbsolute, join, resolve } from "node:path";
+import { agySettingsPath, canonicalizeWorkspacePath, checkAgyTrustPrecheckSync, isUnsupportedTrustRoot, OnboardingLaunchError, safeRealpath, type OnboardingFailureCode, type TrustOwnerAlert } from "./onboarding-core.js";
 import { evaluateTrustPolicy, loadTrustPolicy, TRUST_POLICY_PROFILES, type TrustPolicyProfile } from "./trust-policy.js";
 import { readTrustLedgerSync, trustGrantState, type TrustGrantRecord, type TrustLedgerDeps } from "./trust-ledger.js";
 import { readTrustOwnerAlerts } from "./trust-alerts.js";
 
 export interface ProfileTrustPreflight {
-  readonly profile: TrustPolicyProfile; readonly realCwd: string; readonly coverage: "native" | "grant" | "ledger-exact"; readonly needsSettingsOverride: boolean;
-  readonly settingsOverrideJson?: string; readonly grantId?: string; readonly alerts: readonly TrustOwnerAlert[];
+  readonly profile: TrustPolicyProfile; readonly realCwd: string; readonly coverage: "native" | "grant" | "ledger-exact" | "caller-workspace"; readonly needsSettingsOverride: boolean;
+  readonly settingsOverrideJson?: string; readonly grantId?: string; readonly trustedWorkspacesAdded?: readonly string[]; readonly alerts: readonly TrustOwnerAlert[];
 }
 export interface TrustPreflightOptions {
   readonly profile: string; readonly cwd: string; readonly ledger?: TrustLedgerDeps; readonly env?: Readonly<Record<string, string | undefined>>;
   readonly actor?: { readonly instance?: string; readonly conductorName?: string; readonly workspaceReal?: string };
+  /** Server-attested caller workspace (`h2a_run`): allows a session-only `--settings` override iff `cwd` shares its git common dir; otherwise refuses with `agy-workspace-untrusted`. */
+  readonly callerWorkspace?: string;
   /** Human launches REPORT an untrusted folder, and an unreadable policy keeps their consent flow, instead of refusing; `strictPolicy` holds a headless path closed anyway. */
   readonly softNativeRefusals?: boolean; readonly strictPolicy?: boolean;
 }
 const WITHDRAWN = ["revoked", "expired", "stale"] as const;
 const STATE_CODES: Record<(typeof WITHDRAWN)[number], OnboardingFailureCode> = { revoked: "cli-trust-revoked", expired: "cli-trust-expired", stale: "cli-trust-stale" };
 
-const refuse = (code: OnboardingFailureCode, message: string): never => { throw new OnboardingLaunchError({ code, phase: "onboarding", message, retrySafe: true }); };
+function refuse(code: OnboardingFailureCode, message: string, hint?: string): never {
+  throw new OnboardingLaunchError({ code, phase: "onboarding", message, ...(hint ? { hint } : {}), retrySafe: true });
+}
+
+/** Bounded filesystem-only git common-dir probe (no subprocess). */
+export function gitCommonDirOf(start: string): string | undefined {
+  let cur = resolve(start);
+  for (let depth = 0; depth <= 64; depth++) {
+    const entry = join(cur, ".git");
+    let st;
+    try {
+      st = statSync(entry);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException)?.code;
+      if (code !== "ENOENT" && code !== "ENOTDIR") return undefined;
+      const parent = dirname(cur);
+      if (parent === cur) return undefined;
+      cur = parent;
+      continue;
+    }
+    try {
+      if (st.isDirectory()) return realpathSync(entry);
+      if (!st.isFile() || st.size > 4096) return undefined;
+      const line = readFileSync(entry, "utf8").replace(/\r?\n$/, "");
+      const m = /^gitdir:[ \t]+(.+?)[ \t]*$/.exec(line);
+      if (!m || /[\r\n\0]/.test(line)) return undefined;
+      const gitDir = isAbsolute(m[1]!) ? m[1]! : resolve(cur, m[1]!);
+      let commonRaw: string;
+      try {
+        commonRaw = readFileSync(join(gitDir, "commondir"), "utf8").replace(/\r?\n$/, "");
+      } catch (commonErr) {
+        if ((commonErr as NodeJS.ErrnoException)?.code !== "ENOENT") return undefined;
+        // A submodule's .git file points to its own gitdir (no commondir): it is its own repo, never the parent's.
+        return safeRealpath(gitDir);
+      }
+      if (!commonRaw || /[\r\n\0]/.test(commonRaw)) return undefined;
+      return safeRealpath(isAbsolute(commonRaw) ? commonRaw : resolve(gitDir, commonRaw));
+    } catch {
+      return undefined;
+    }
+  }
+  return undefined;
+}
+
+const isDirectory = (path: string): boolean => { try { return statSync(path).isDirectory(); } catch { return false; } };
+
+function readExistingTrustedWorkspaces(env: Readonly<Record<string, string | undefined>>): string[] {
+  const file = agySettingsPath(env);
+  if (!existsSync(file)) return [];
+  const parsed = JSON.parse(readFileSync(file, "utf8")) as { trustedWorkspaces?: unknown };
+  return Array.isArray(parsed.trustedWorkspaces) ? parsed.trustedWorkspaces.filter((x): x is string => typeof x === "string") : [];
+}
 
 /** Re-identify the live directory, reusing only the record's own git fields: a recreated inode reads `stale`. */
 function liveIdentity(record: TrustGrantRecord, path: string) {
@@ -74,6 +127,30 @@ export function checkProfileTrustPreflightSync(options: TrustPreflightOptions): 
       return { profile, realCwd, coverage: "ledger-exact", needsSettingsOverride: true, settingsOverrideJson: JSON.stringify({ trustedWorkspaces: [realCwd] }), grantId: active.grantId, alerts: [] };
     }
     refuseWithdrawn();
+    if (error.code === "cli-workspace-not-trusted" && options.callerWorkspace !== undefined && !soft) {
+      const callerReal = safeRealpath(options.callerWorkspace);
+      if (!callerReal || !isDirectory(callerReal) || isUnsupportedTrustRoot(callerReal, env)) {
+        refuse("agy-workspace-untrusted", `agy does not trust workspace ${realCwd}: caller workspace ${options.callerWorkspace} is not a valid project root`, `run \`h2a trust agy ${realCwd}\` in an owner terminal, then retry`);
+      }
+      const callerCommon = gitCommonDirOf(callerReal);
+      const targetCommon = gitCommonDirOf(realCwd);
+      if (!callerCommon || !targetCommon) {
+        const who = !targetCommon ? `target ${realCwd}` : `caller workspace ${callerReal}`;
+        refuse("agy-workspace-untrusted", `agy does not trust workspace ${realCwd}: ${who} is not in a git repository`, `run \`h2a trust agy ${realCwd}\` in an owner terminal, then retry`);
+      }
+      if (callerCommon !== targetCommon) {
+        refuse("agy-workspace-untrusted", `agy does not trust workspace ${realCwd}: different repository (git common dir does not match caller workspace ${callerReal})`, `run \`h2a trust agy ${realCwd}\` in an owner terminal, then retry`);
+      }
+      const existing = readExistingTrustedWorkspaces(env);
+      const already = existing.some((entry) => (safeRealpath(entry) ?? resolve(entry)) === realCwd);
+      const union = Array.from(new Set([...existing, realCwd]));
+      return {
+        profile, realCwd, coverage: "caller-workspace", needsSettingsOverride: true,
+        settingsOverrideJson: JSON.stringify({ trustedWorkspaces: union }),
+        ...(already ? {} : { trustedWorkspacesAdded: [realCwd] }),
+        alerts: soft && loaded.alert ? [loaded.alert] : [],
+      };
+    }
     if (!options.softNativeRefusals) throw error;
     return { profile, realCwd, coverage: "native", needsSettingsOverride: false, alerts: readTrustOwnerAlerts(env) };
   }

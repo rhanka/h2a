@@ -11,7 +11,7 @@
 //  6. Grantor calls h2a_conductor_revoke over central; conductor clears to null.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { once } from "node:events";
 import { join } from "node:path";
@@ -115,6 +115,12 @@ async function waitReady(channel) {
   throw new Error("identity never became ready");
 }
 
+function grantControl(root, instance, scope) {
+  const dir = join(root, "registry");
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  appendFileSync(join(dir, "org-membership.jsonl"), JSON.stringify({ instance, role: "CONTROL", scope, at: new Date().toISOString() }) + "\n");
+}
+
 function parseToolResult(response) {
   assert.equal(response.error, undefined, `RPC error: ${JSON.stringify(response.error)}`);
   return JSON.parse(response.result.content[0].text);
@@ -166,7 +172,14 @@ test("E2E central: swarm grants and revokes conductor seat of an already-attache
     }));
     assert.equal(before.conductor, null);
 
-    // 2. Swarm grants the seat over central (NO relaunch, NO provider proof)
+    // 2. Non-CONTROL grantor is refused; grant CONTROL via org-membership then grant over central
+    const deniedGrant = parseToolResult(await grantorCh.call("tools/call", {
+      name: "h2a_conductor_grant",
+      arguments: { instance: grantee.instance, workspacePath: f.targetWs, reason: "before control role" }
+    }));
+    assert.match(String(deniedGrant.error), /trust-caller-subagent-forbidden/);
+    grantControl(f.root, grantor.instance, workspaceId);
+
     const granted = parseToolResult(await grantorCh.call("tools/call", {
       name: "h2a_conductor_grant",
       arguments: { instance: grantee.instance, workspacePath: f.targetWs, reason: "e2e swarm delegation" }
@@ -291,7 +304,8 @@ test("E2E central upgrade: rc.8 unversioned claim survives upgrade as legacy-cla
 
     swarmCh = connect(f, url2, "claude", f.swarmWs, "e2e-legacy-swarm-conv");
     assert.ok(!(await swarmCh.call("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test-client", version: "1.0.0" } })).error);
-    await waitReady(swarmCh);
+    const swarm = await waitReady(swarmCh);
+    grantControl(f.root, swarm.instance, workspaceId);
 
     // Wait for live presence of holder
     const deadline = Date.now() + 10_000;
