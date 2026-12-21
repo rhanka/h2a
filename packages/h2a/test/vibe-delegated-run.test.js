@@ -1,4 +1,6 @@
-import { fixtureCommit, seedClaimHistory } from "./helpers/claim-history.js";
+import { fixtureAttachment, fixtureCommit, seedClaimHistory, seedVerifiedClaim } from "./helpers/claim-history.js";
+import { captureLegacyClaimCutoff } from "../dist/runtime/governance/index.js";
+import { durableWorkspaceId } from "../dist/runtime/identity/workspace-id.js";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -217,7 +219,10 @@ for (const role of ["claim", "CONTROL"]) {
       interests: { scopes: ["scope:default"], negotiations: [] }, subscribedTopics: [],
     });
     assert.throws(() => authorizeMcpVibeDelegation(bus, workspace, main, delegation), /authorized/);
-    if (role === "claim") seedClaimHistory(bus, { type: "claim", workspaceId, instance, at });
+    if (role === "claim") {
+      seedClaimHistory(bus, { type: "claim", workspaceId, instance, at });
+      captureLegacyClaimCutoff(bus);
+    }
     else store.registerInstance({ id: instance, instance, roles: [role], scopes: ["scope:default"], capabilities: [],
       endpoints: [], publicKeys: [], acceptedPolicies: [], createdAt: at });
     assert.doesNotThrow(() => authorizeMcpVibeDelegation(bus, workspace, main, delegation));
@@ -274,7 +279,10 @@ for (const role of ["claim", "CONTROL"]) {
     });
     withEnv({ HOME: fakeHome, USERPROFILE: fakeHome, H2A_ROOT: bus }, () => {
       assert.throws(() => authorizeMcpVibeDelegation(bus, nestedLane, nestedMain, delegation), /authorized/);
-      if (role === "claim") seedClaimHistory(bus, { type: "claim", workspaceId: parentWsId, instance, at });
+      if (role === "claim") {
+        seedClaimHistory(bus, { type: "claim", workspaceId: parentWsId, instance, at });
+        captureLegacyClaimCutoff(bus);
+      }
       else store.registerInstance({ id: instance, instance, roles: [role], scopes: ["scope:default"], capabilities: [],
         endpoints: [], publicKeys: [], acceptedPolicies: [], createdAt: at });
       assert.doesNotThrow(() => authorizeMcpVibeDelegation(bus, nestedLane, nestedMain, delegation));
@@ -307,6 +315,7 @@ test("ancestor delegation refuses $HOME, ancestors of $HOME, and /", t => {
       tmuxSession: delegation.delegatorTmuxSession,
     });
     seedClaimHistory(subBus, { type: "claim", workspaceId: wsId, instance, at });
+    captureLegacyClaimCutoff(subBus);
     withEnv({ HOME: fakeHome, USERPROFILE: fakeHome }, () => {
       assert.throws(() => authorizeMcpVibeDelegation(subBus, nestedLane, nestedMain, delegation), /authorized/);
     });
@@ -324,9 +333,12 @@ test("nearest conductor wins: a closer elected conductor on main or an intermedi
   for (const dir of [nestedLane, sibling, bus]) mkdirSync(dir, { recursive: true });
   createLocalStore({ root: bus });
   const parentWsId = "ws:55555555-5555-5555-8555-555555555555";
-  const mainWsId = "ws:66666666-6666-5666-8666-666666666666";
   const siblingWsId = "ws:77777777-7777-5777-8777-777777777777";
   const midWsId = "ws:88888888-8888-5888-8888-888888888888";
+  const gitEnv = { PATH: process.env.PATH, HOME: fakeHome };
+  execFileSync("git", ["init", "-q", nestedMain], { env: gitEnv, stdio: "pipe" });
+  fixtureCommit(nestedMain);
+  const mainWsId = durableWorkspaceId(nestedMain);
   const parentInstance = delegation.delegatorInstance;
   const closerInstance = "claude:closer:bbbbbbbbbbbb";
   const siblingInstance = "claude:sibling:cccccccccccc";
@@ -338,20 +350,27 @@ test("nearest conductor wins: a closer elected conductor on main or an intermedi
   seedClaimHistory(bus, { type: "claim", workspaceId: parentWsId, instance: parentInstance, at });
 
   // A non-conductor presence on main and an elected conductor on a sibling do not block the ancestor.
-  writeFixturePresence(bus, {
-    sessionId: "sess:main-worker", instance: closerInstance, workspaceId: mainWsId, path: nestedMain,
-    tmuxSession: "h2a-closer",
+  writePresence(bus, {
+    sessionId: "sess:main-worker", instance: closerInstance, startedAt: at, heartbeatAt: at, state: "live",
+    workspace: { id: mainWsId, path: nestedMain, host: "claude", label: "fixture" },
+    launchContext: { cwd: nestedMain, command: "fixture", nativePty: { session: "h2a-closer" } },
+    interests: { scopes: ["scope:default"], negotiations: [] }, subscribedTopics: [],
+    ...fixtureAttachment(closerInstance),
   });
   writeFixturePresence(bus, {
     sessionId: "sess:sibling", instance: siblingInstance, workspaceId: siblingWsId, path: sibling,
     tmuxSession: "h2a-sibling",
   });
   seedClaimHistory(bus, { type: "claim", workspaceId: siblingWsId, instance: siblingInstance, at });
+  captureLegacyClaimCutoff(bus);
 
   withEnv({ HOME: fakeHome }, () => {
     assert.doesNotThrow(() => authorizeMcpVibeDelegation(bus, nestedLane, nestedMain, delegation));
-    // Once the closer instance is elected conductor on main, the ancestor is refused.
-    seedClaimHistory(bus, { type: "claim", workspaceId: mainWsId, instance: closerInstance, at });
+    // Once the closer instance is elected conductor on main (verified v1 post-cutoff claim), the ancestor is refused.
+    seedVerifiedClaim(bus, {
+      type: "claim", workspaceId: mainWsId, gitCommonDir: join(nestedMain, ".git"),
+      instance: closerInstance, sessionId: "sess:main-worker", at,
+    });
     assert.throws(() => authorizeMcpVibeDelegation(bus, nestedLane, nestedMain, delegation), /authorized/);
   });
 
@@ -369,6 +388,7 @@ test("nearest conductor wins: a closer elected conductor on main or an intermedi
     tmuxSession: "h2a-mid",
   });
   seedClaimHistory(midBus, { type: "claim", workspaceId: midWsId, instance: closerInstance, at: atMid });
+  captureLegacyClaimCutoff(midBus);
   withEnv({ HOME: fakeHome }, () => {
     assert.throws(() => authorizeMcpVibeDelegation(midBus, nestedLane, nestedMain, delegation), /authorized/);
   });
@@ -396,6 +416,7 @@ test("ancestor delegation refuses an unrelated sibling directory and prefix-simi
       tmuxSession: delegation.delegatorTmuxSession,
     });
     seedClaimHistory(subBus, { type: "claim", workspaceId: wsId, instance, at });
+    captureLegacyClaimCutoff(subBus);
     withEnv({ HOME: fakeHome, USERPROFILE: fakeHome }, () => {
       assert.throws(() => authorizeMcpVibeDelegation(subBus, nestedLane, nestedMain, delegation), /authorized/);
     });
@@ -596,6 +617,7 @@ test("headless_vibe_review_uses_build_launch_path", async t => {
     tmuxSession: delegation.delegatorTmuxSession,
   });
   seedClaimHistory(bus, { type: "claim", workspaceId: wsId, instance: delegation.delegatorInstance, at });
+  captureLegacyClaimCutoff(bus);
 
   const runInLane = async (name, role, lane) => {
     const captureFile = join(fixtureRoot, `${name}.capture`);

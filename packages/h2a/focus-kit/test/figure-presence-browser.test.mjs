@@ -52,8 +52,8 @@ test('a table-only decision dossier renders one table with no console error and 
     assert.equal(await tables.first().isVisible(), true, 'the table is visible');
     assert.match(await tables.first().innerText(), /Reprise interne/);
 
-    // The renderer emits a diagram figure only through Canvas.svelte:7 (`data-focus-diagram`) and
-    // draws inside `.focus-diagram-view` (Canvas.svelte:20-21). A table-only dossier renders neither.
+    // The renderer emits a diagram figure only through Canvas.svelte (`data-focus-diagram`) and
+    // mounts the DS diagram inside `.focus-diagram-mount`. A table-only dossier renders neither.
     assert.equal(await page.locator('#app [data-focus-diagram]').count(), 0, 'no empty diagram figure is rendered');
     assert.equal(await page.locator('#app svg').count(), 0, 'no orphan svg is drawn');
     await page.close();
