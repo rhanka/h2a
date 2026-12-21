@@ -38,6 +38,14 @@ export {
 } from "./operator-seat-grant.js";
 
 export {
+  transferConductorSeat,
+  resolveSeatWorkspace,
+  resolveConductorGrantor,
+  type TransferConductorSeatInput,
+  type TransferConductorSeatResult
+} from "./seat-conductor.js";
+
+export {
   reassertAttachment,
   liveWorkspaceInstances,
   REASSERT_MAX_ATTEMPTS,
