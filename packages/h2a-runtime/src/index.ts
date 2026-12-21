@@ -3385,7 +3385,16 @@ function isCommanderNonErrorCode(code: string): boolean {
   );
 }
 
-export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDelegationCheck): Promise<number> {
+export type SeatConductorHook = (input: {
+  readonly phase: "preflight" | "seat";
+  readonly root: string;
+  readonly profile: string;
+  readonly cwd: string;
+  readonly workspace?: string;
+  readonly launchStartedAtMs?: number;
+}) => Promise<unknown>;
+
+export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDelegationCheck, seatConductor?: SeatConductorHook): Promise<number> {
   if (argv[2] === "run" && (argv.includes("muse") || argv.includes("muse-code")) && museIsolationOverride(argv.slice(3))) {
     const error = "Muse isolation settings are owned by the h2a supervisor";
     process.stderr.write(`[h2a] ${MUSE_SANDBOX_VIOLATION}: ${error}\n`);
@@ -7065,6 +7074,14 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
       "--launch-budget-ms <ms>",
       "serialized start queue and launch wait budget in milliseconds",
     )
+    .option(
+      "--conductor",
+      "seat the launched session as the repo conductor and retire the previous conductor (owner terminal only)",
+    )
+    .option(
+      "--workspace <id|path>",
+      "explicit workspace id or main-root path override for --conductor",
+    )
     .action(
       async (
         profile: string,
@@ -7100,6 +7117,8 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
           completionMarker?: string;
           maxResumes?: string;
           interactive?: boolean;
+          conductor?: boolean;
+          workspace?: string;
         },
       ) => {
         // Vibe headless is opt-in (--headless) or an explicit build role. A
@@ -7153,6 +7172,21 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
         }
         if (opts.agent !== undefined && profile !== "agy") {
           process.stderr.write("[h2a] --agent is supported only for the AGY profile\n");
+          process.exitCode = 2;
+          return;
+        }
+        if (opts.workspace !== undefined && !opts.conductor) {
+          process.stderr.write("[h2a] --workspace is only supported with --conductor\n");
+          process.exitCode = 2;
+          return;
+        }
+        if (opts.conductor && (opts.headless || opts.background || (opts.count !== undefined && opts.count !== "1"))) {
+          process.stderr.write("[h2a] --conductor requires one interactive session (cannot combine with --headless, --background, or --count > 1)\n");
+          process.exitCode = 2;
+          return;
+        }
+        if (opts.conductor && !seatConductor) {
+          process.stderr.write("[h2a] --conductor requires the h2a core CLI entrypoint\n");
           process.exitCode = 2;
           return;
         }
@@ -7499,6 +7533,20 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
           process.stderr.write(`[h2a] workspace is not an existing directory: ${cwd}\n`);
           process.exitCode = 2;
           return;
+        }
+        const conductorRoot = process.env.H2A_ROOT ?? defaultLocalH2aRoot();
+        const conductorLaunchStartedAtMs = Date.now();
+        if (opts.conductor) {
+          try {
+            await seatConductor!({
+              phase: "preflight", root: conductorRoot, profile, cwd,
+              ...(opts.workspace ? { workspace: opts.workspace } : {}),
+            });
+          } catch (error) {
+            process.stderr.write(`[h2a] --conductor preflight failed: ${(error as Error).message}\n`);
+            process.exitCode = 2;
+            return;
+          }
         }
         let initialPrompt: string | undefined;
         if (opts.promptStdin) {
@@ -8263,6 +8311,26 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
         process.stderr.write(
           `[h2a] local session ${only.slug} started (${profile}${opts.resume ? ` --resume ${opts.resume}` : ""} in ${cwd})\n`,
         );
+        if (opts.conductor) {
+          try {
+            const seated = await seatConductor!({
+              phase: "seat", root: conductorRoot, profile, cwd,
+              ...(opts.workspace ? { workspace: opts.workspace } : {}),
+              launchStartedAtMs: conductorLaunchStartedAtMs,
+            }) as { grant?: { grantId?: string; grantee?: { instance?: string } }; released?: unknown[]; revoked?: unknown[]; superseded?: unknown[] } | undefined;
+            if (seated?.grant?.grantee?.instance) {
+              process.stderr.write(
+                `[h2a] conductor seat granted to ${seated.grant.grantee.instance} ` +
+                `(grant: ${seated.grant.grantId}, released: ${seated.released?.length ?? 0}, ` +
+                `revoked: ${seated.revoked?.length ?? 0}, superseded: ${seated.superseded?.length ?? 0})\n`,
+              );
+            }
+          } catch (error) {
+            process.stderr.write(`[h2a] --conductor failed: ${(error as Error).message}\n`);
+            process.exitCode = 2;
+            return;
+          }
+        }
         // Single local runs hand off the terminal by default: there is no value
         // in making users type a second `h2a attach <slug>` command. Commander
         // sets opts.attach=false only for --no-attach.

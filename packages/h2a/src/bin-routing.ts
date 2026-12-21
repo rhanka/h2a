@@ -375,7 +375,18 @@ export const shouldDispatchRemote = shouldDispatchRuntime;
 /** Capability contract between the leaf core and the optional heavy runtime. */
 export const H2A_RUNTIME_CLI_API_VERSION = 1;
 
-export type H2aRuntimeDispatch = (argv: readonly string[], authorizeVibe?: (lane: string, main: string) => void) => Promise<number>;
+export type H2aRuntimeDispatch = (
+  argv: readonly string[],
+  authorizeVibe?: (lane: string, main: string) => void,
+  seatConductor?: (input: {
+    readonly phase: "preflight" | "seat";
+    readonly root: string;
+    readonly profile: string;
+    readonly cwd: string;
+    readonly workspace?: string;
+    readonly launchStartedAtMs?: number;
+  }) => Promise<unknown>
+) => Promise<number>;
 
 /**
  * Resolve the canonical runtime dispatcher without executing it. Missing,
@@ -643,8 +654,11 @@ export async function dispatchRuntime(
   process.env.H2A_CORE_ENTRY = fileURLToPath(new URL("./bin.js", import.meta.url));
   const argv = deps.argv ?? process.argv;
   if (verb === "run") {
-    const { authorizeCliVibeDelegation } = await import("./runtime/governance/vibe-delegation.js");
-    return dispatch(argv, authorizeCliVibeDelegation);
+    const [{ authorizeCliVibeDelegation }, { seatConductorForRun }] = await Promise.all([
+      import("./runtime/governance/vibe-delegation.js"),
+      import("./runtime/governance/seat-conductor-run.js")
+    ]);
+    return dispatch(argv, authorizeCliVibeDelegation, seatConductorForRun);
   }
   return dispatch(argv);
 }
