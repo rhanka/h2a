@@ -21,7 +21,6 @@ import {
   computeLegacyCutoffDigest,
   DEFAULT_GRANT_TTL_MS,
   foldActiveClaims,
-  isPreCutoffRow,
   isQualifiedLegacyClaim,
   LEGACY_CUTOFF_WORKSPACE_ID,
   legacyCutoffFile,
