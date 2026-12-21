@@ -2660,9 +2660,13 @@ export async function runMcpServe(
     // The worker sends the real workspace object over IPC (typed `unknown` there
     // because IPC carries no nominal types); it is an H2AWorkspaceRef at runtime.
     const workspace = identity.workspace as H2AWorkspaceRef | undefined;
+    const providerAnchorPid = io.centralAttachment ? io.agentPid : process.pid;
     const providerStart = host === "muse" && flags["auto-open"] !== undefined && nativePresence &&
-      !io.centralAttachment && nativeSessionId === undefined && flags.instance === undefined &&
-      identity.action === "reclaim" && identity.privateKeyPath ? museProviderStart(readinessEnv) : undefined;
+      providerAnchorPid !== undefined && nativeSessionId === undefined && flags.instance === undefined &&
+      (identity.action === "reclaim" || (io.centralAttachment && identity.action === "mint")) &&
+      identity.privateKeyPath
+        ? museProviderStart(readinessEnv, providerAnchorPid)
+        : undefined;
     return {
       ...(providerStart ? { museProviderStart: providerStart } : {}),
       instance: identity.instance,
@@ -2722,7 +2726,7 @@ export async function runMcpServe(
           // remaining sync reads cannot stall the central loop for 5 s.
           return loadClusterMeshMessaging(
             io.sharedStore ?? createLocalStore({
-              root, initialize: false,
+              root, initialize: false, disableConsentHistoryMaintenance: true,
               ...(io.centralAttachment ? { centralEventLoopMaxSyncWaitMs: 25 } : {})
             }),
             signer, modulePath);
