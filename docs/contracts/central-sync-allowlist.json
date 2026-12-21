@@ -79,31 +79,31 @@
       "count": 1,
       "reason": "activation fallback, second site: reads the identity signing key when not prepared"
     },
-    "runtime/mcp-central-policy.ts:86 existsSync": {
+    "runtime/mcp-central-policy.ts:94 existsSync": {
       "count": 1,
       "reason": "attachment admission: checks the operator pause record exists before reading it, once per attach diagnosis"
     },
-    "runtime/mcp-central-policy.ts:92 readFileSync": {
+    "runtime/mcp-central-policy.ts:100 readFileSync": {
       "count": 1,
       "reason": "attachment admission: fallback parse of the pause record when the state reader fails, once per attach diagnosis"
     },
-    "runtime/mcp-central-policy.ts:171 existsSync": {
+    "runtime/mcp-central-policy.ts:179 existsSync": {
       "count": 1,
       "reason": "centralConfigPath: picks the h2a config directory when it exists, once per settings read"
     },
-    "runtime/mcp-central-policy.ts:193 readFileSync": {
+    "runtime/mcp-central-policy.ts:201 readFileSync": {
       "count": 1,
       "reason": "centralSettings: reads the central config file once per settings read (boot and routing decisions)"
     },
-    "runtime/mcp-central-policy.ts:209 readFileSync": {
+    "runtime/mcp-central-policy.ts:217 readFileSync": {
       "count": 1,
       "reason": "readCentralMemoryConfig: reads the central config file once per memory-config check"
     },
-    "runtime/mcp-central-context.ts:38 readFileSync": {
+    "runtime/mcp-central-context.ts:53 readFileSync": {
       "count": 1,
       "reason": "attachment context: reads the parent process cmdline from /proc once per attach"
     },
-    "runtime/mcp-central-context.ts:44 readFileSync": {
+    "runtime/mcp-central-context.ts:59 readFileSync": {
       "count": 1,
       "reason": "attachment context: reads own cgroup from /proc once per attach"
     },
