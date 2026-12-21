@@ -384,6 +384,7 @@ export type H2aRuntimeDispatch = (
     readonly profile: string;
     readonly cwd: string;
     readonly workspace?: string;
+    readonly launched?: { readonly slug?: string; readonly pid?: number; readonly workerPid?: number };
     readonly launchStartedAtMs?: number;
   }) => Promise<unknown>
 ) => Promise<number>;

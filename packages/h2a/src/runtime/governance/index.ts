@@ -31,9 +31,12 @@ export {
 export {
   grantConductorSeat,
   revokeConductorSeat,
+  preflightGrantConductorSeat,
+  assertOperatorGrantorAuthority,
   resolveActiveOperatorGrant,
   captureLegacyClaimCutoff,
   type GrantConductorSeatInput,
+  type PreflightGrantConductorSeatInput,
   type RevokeConductorSeatInput
 } from "./operator-seat-grant.js";
 
