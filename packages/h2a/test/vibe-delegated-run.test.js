@@ -58,7 +58,7 @@ async function assertMcpDelegation(useCentral) {
     writeFileSync(join(bin, "tmux"),
       "#!/bin/sh\ncase \"$1:$4:$5\" in display-message:%42:'#{session_name}') echo h2a-fixture;; set-option:*) exit 0;; *) exit 1;; esac\n",
       { mode: 0o700 });
-    writeFileSync(join(bin, "vibe"), "#!/bin/sh\necho 'Fictitious build complete'\n", { mode: 0o700 });
+    writeFileSync(join(bin, "vibe"), "#!/bin/sh\necho 'Fictitious build complete'\necho 'DONE'\n", { mode: 0o700 });
     const vibeEnvFile = join(fixtureRoot, "vibe.env");
     writeFileSync(vibeEnvFile, "MISTRAL_API_KEY=fictitious-delegated-key\n", { mode: 0o600 });
     const shim = join(fixtureRoot, "central-shim.mjs");
@@ -440,6 +440,39 @@ test("the same MCP request returns the Vibe stalled receipt with output paths", 
   assert.equal(starts, 1);
 });
 
+test("the same MCP request returns the Vibe incomplete receipt as non-success", t => {
+  const { root, workspace } = fixture(t);
+  const runDir = join(workspace, ".h2a", "runs", "fixture-vibe-incomplete");
+  mkdirSync(runDir, { recursive: true });
+  const logs = { path: join(runDir, "output.log") };
+  const result = { path: join(runDir, "result.json") };
+  let starts = 0;
+  const launch = createH2aRunLauncher(() => { starts++; return { state: "started", logs, result }; });
+  const args = {
+    profile: "vibe", name: "fixture-vibe-incomplete", workspace, prompt: "Fictitious brief",
+    background: true, role: "build", completionMarker: "ALL_DONE", maxResumes: 2,
+  };
+  const parsed = validateH2aRunRequest(args, root);
+  assert.equal(parsed.completionMarker, "ALL_DONE");
+  assert.equal(parsed.maxResumes, 2);
+  assert.deepEqual(buildH2aRunInvocation(parsed, "/fictional/h2a").args.slice(-4), [
+    "--completion-marker", "ALL_DONE", "--max-resumes", "2",
+  ]);
+  assert.throws(() => validateH2aRunRequest({ ...args, maxResumes: -1 }, root), /maxResumes/);
+  assert.throws(() => validateH2aRunRequest({ ...args, maxResumes: 11 }, root), /maxResumes/);
+  assert.throws(() => validateH2aRunRequest({ ...args, completionMarker: "a\nb" }, root), /completionMarker/);
+  assert.throws(() => validateH2aRunRequest({ ...args, profile: "codex", headless: true, role: undefined }, root), /completionMarker/);
+  assert.equal(handleH2aRun(args, root, launch, delegation).state, "started");
+  writeFileSync(result.path, JSON.stringify({
+    kind: "h2a.run.failure", version: 1, state: "incomplete", code: "vibe-incomplete", exitCode: 0, resumes: 2,
+  }));
+  assert.deepEqual(handleH2aRun(args, root, launch, delegation), {
+    kind: "h2a.run.failure", version: 1, state: "incomplete", code: "vibe-incomplete",
+    exitCode: 0, resumes: 2, launchId: "fixture-vibe-incomplete", logs, result,
+  });
+  assert.equal(starts, 1);
+});
+
 test("a repeated h2a_run status reports the effective total duration limit", t => {
   const { root, workspace } = fixture(t);
   const runDir = join(workspace, ".h2a", "runs", "fixture-vibe");
@@ -605,6 +638,7 @@ test("headless_vibe_review_uses_build_launch_path", async t => {
     "printf 'TMP:%s\\n' \"$TMPDIR\" >> \"$H2A_TEST_CAPTURE\"",
     "printf 'MCP:%s:%s\\n' \"$VIBE_ENABLE_MCP\" \"$VIBE_MCP_SERVERS\" >> \"$H2A_TEST_CAPTURE\"",
     "echo 'Fictitious vibe complete'",
+    "echo 'DONE'",
   ].join("\n") + "\n", { mode: 0o700 });
 
   createLocalStore({ root: bus });
@@ -674,8 +708,9 @@ test("headless_vibe_review_uses_build_launch_path", async t => {
 
   const buildTrace = await runInLane("vibe-build-lane", "build", laneBuild);
   const reviewTrace = await runInLane("vibe-review-lane", "review", laneReview);
-  assert.equal(reviewTrace, buildTrace);
-  assert.match(reviewTrace, /^ARGS:--prompt-file <lane>\/\.h2a\/runs\/<name>\/prompt --model mistral-5-flash --workdir <lane> --auto-approve --output streaming --time-limit 3600$/m);
+  const redactSessionId = text => text.replace(/--session-id [0-9a-f-]{36}/i, "--session-id <uuid>");
+  assert.equal(redactSessionId(reviewTrace), redactSessionId(buildTrace));
+  assert.match(redactSessionId(reviewTrace), /^ARGS:--prompt-file <lane>\/\.h2a\/runs\/<name>\/prompt --model mistral-5-flash --workdir <lane> --auto-approve --output streaming --time-limit 3600 --session-id <uuid>$/m);
   assert.match(reviewTrace, /^KEY:fictitious-review-key$/m);
   assert.match(reviewTrace, /^TMP:<lane>\/\.tmp$/m);
   assert.match(reviewTrace, /^MCP:false:\[\]$/m);
