@@ -74,7 +74,7 @@ if (process.argv.includes('--check')) {
       },
     });
     const kitCss = readdirSync(staging).filter(n => n.endsWith('.css')).map(n => readFileSync(join(staging, n), 'utf8')).join('\n');
-    // DS-1 (feat/focus-mount-phone @ 67a9caa18) completes and exports ./dossier-mount.css
+    // DS main 46814387c (PR #514 + #515) completes and exports ./dossier-mount.css
     // (./dist/dossier/renderer/dossier.css) with Sent Tech theme tokens included.
     const dsMountCss = readFileSync(join(kit, 'node_modules/@sentropic/design-system-elements/dist/dossier/renderer/dossier.css'), 'utf8');
     const css = `${dsMountCss}\n${kitCss}`;
