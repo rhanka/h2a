@@ -467,6 +467,11 @@ export function buildRemoteDelegate(
   model?: string,
   effort?: string,
 ): { profile: DelegateType; startupArgs: string[] } {
+  if (type === "vibe" && headless) {
+    throw new Error(
+      "vibe headless is not supported on remote targets (no remote completion guard) — run interactively or locally",
+    );
+  }
   const { args } = buildDelegateArgs(type, task, headless, model, effort);
   return { profile: type, startupArgs: args };
 }

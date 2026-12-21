@@ -1845,16 +1845,18 @@ export async function startJob(job: RegistryEntry): Promise<StartJobResult> {
     if (headless) {
       const dir = jobDir(originCwd, job.id, jobScratchpad);
       mkdirSync(dir, { recursive: true, mode: 0o700 });
+      const vibePrompt = job.tool === "vibe" ? task : undefined;
+      const headlessArgs = job.tool === "vibe" ? argv.args.filter((_, i, a) => a[i] !== "-p" && a[i - 1] !== "-p") : argv.args;
       if (jobHostKind === "local-native") {
         const launched = startNativeHeadlessSession(
           job.tool,
           argv.command,
           runCwd,
-          argv.args,
+          headlessArgs,
           join(dir, "result.json"),
           join(dir, "output.log"),
           job.id,
-          undefined,
+          vibePrompt,
           false,
           "background",
         );
@@ -1865,12 +1867,12 @@ export async function startJob(job: RegistryEntry): Promise<StartJobResult> {
           job.tool,
           argv.command,
           runCwd,
-          argv.args,
+          headlessArgs,
           join(dir, "result.json"),
           join(dir, "output.log"),
           job.id,
           undefined,
-          undefined,
+          vibePrompt,
           false,
           "background",
         );
