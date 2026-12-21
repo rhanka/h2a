@@ -4,7 +4,7 @@ import { dirname, join, resolve } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { Command } from "commander";
+import { Command } from "../../h2a-runtime/node_modules/commander/index.js";
 import {
   isRemoteControlEnabled,
   isRemoteControlKilledByEnv,
