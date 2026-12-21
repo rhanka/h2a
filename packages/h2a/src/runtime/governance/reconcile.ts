@@ -79,13 +79,20 @@ export function reconcileDeadConductorClaim(input: ReconcileDeadClaimInput): Rec
   let journal: ReturnType<typeof claimJournal>;
   try { journal = claimJournal(canonical); } catch { return refuse("claim-journal-reconciliation-required"); }
   // Without a workspacePath binding the workspaceId alone cannot prove the
-  // clone: refuse when its post-cutoff events span several git common dirs
-  // (the same claim-clone-ambiguous rule conductorFor applies, conductor.ts).
-  // Pre-cutoff rows predate clone scoping: their gitCommonDir is wildcard.
+  // clone: refuse when its events span several git common dirs (the same
+  // claim-clone-ambiguous rule conductorFor applies, conductor.ts). A pre-cutoff
+  // row WITHOUT gitCommonDir is scope-wildcard (rc.8->rc.14 restart); a
+  // pre-cutoff row WITH an explicit gitCommonDir keeps strict clone isolation
+  // and counts toward the ambiguity check.
   if (!binding) {
     const cutoffLineCount = journal.cutoff?.lineCount;
     const dirs = new Set(journal.events
-      .filter((e, idx) => !isPreCutoffRow(idx, cutoffLineCount) && canonicalAddress(e.workspaceId) === canonicalAddress(workspaceId))
+      .filter((e, idx) => {
+        if (canonicalAddress(e.workspaceId) !== canonicalAddress(workspaceId)) return false;
+        const evDir = normalizeGitCommonDir(e.gitCommonDir);
+        if (isPreCutoffRow(idx, cutoffLineCount)) return evDir !== undefined;
+        return true;
+      })
       .map(e => normalizeGitCommonDir(e.gitCommonDir)));
     if (dirs.size > 1) return refuse("claim-clone-ambiguous");
   }
