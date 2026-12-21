@@ -240,27 +240,133 @@ test("2. missing reason, missing/past/over-cap expiresAt refused; default 4h TTL
   assert.equal(res.grantId, g2.grantId, "renewal supersedes previous grant for the same grantee");
 });
 
-test("3. child/background markers refused; non-TTY operator session allowed (no ownerTerminalRefusal)", async t => {
+test("3. CONTROL grantor allowed from background/child env with audit log; non-CONTROL (clean or background/child) refused naming markers", async t => {
   const f = fixture(t);
   f.livePresence(f.grantee);
   const keyPath = f.writeKeyFile(f.grantor);
+  const otherKeyPath = f.writeKeyFile(f.other);
+  const auditFile = join(f.root, "governance", "operator-seat-grant-audit.jsonl");
 
-  for (const env of [
-    { PATH: process.env.PATH, HOME: f.dir, H2A_SESSION_CLASS: "background" },
-    { PATH: process.env.PATH, HOME: f.dir, H2A_JOB_ID: "job-1" },
-    { PATH: process.env.PATH, HOME: f.dir, CLAUDE_CODE_CHILD_SESSION: "1" },
-    { PATH: process.env.PATH, HOME: f.dir, H2A_SUBAGENT: "1" }
+  // CONTROL grantor with H2A_SESSION_CLASS=background and CHILD_MARKERS succeeds and records audit metadata
+  for (const [env, expectedMarkers, expectedClass] of [
+    [{ PATH: process.env.PATH, HOME: f.dir, H2A_SESSION_CLASS: "background" }, ["H2A_SESSION_CLASS=background"], "background"],
+    [{ PATH: process.env.PATH, HOME: f.dir, H2A_JOB_ID: "job-1" }, ["H2A_JOB_ID"], "unknown"],
+    [{ PATH: process.env.PATH, HOME: f.dir, REMOTE_JOB_ID: "rjob-1" }, ["REMOTE_JOB_ID"], "unknown"],
+    [{ PATH: process.env.PATH, HOME: f.dir, CLAUDE_CODE_CHILD_SESSION: "1" }, ["CLAUDE_CODE_CHILD_SESSION"], "unknown"],
+    [{ PATH: process.env.PATH, HOME: f.dir, H2A_SUBAGENT: "1" }, ["H2A_SUBAGENT"], "unknown"],
+    [{ PATH: process.env.PATH, HOME: f.dir, H2A_SESSION_CLASS: "background", CLAUDE_CODE_CHILD_SESSION: "1" }, ["H2A_SESSION_CLASS=background", "CLAUDE_CODE_CHILD_SESSION"], "background"]
   ]) {
-    const r = f.cli(["grant", "--instance", f.grantee.instance, "--workspace", f.mainRepo, "--grantor", f.grantor.instance, "--grantor-signing-key", keyPath, "--reason", "child try"], env);
+    await new Promise(r => setTimeout(r, 5));
+    const r = f.cli(["grant", "--instance", f.grantee.instance, "--workspace", f.mainRepo, "--grantor", f.grantor.instance, "--grantor-signing-key", keyPath, "--reason", "control background try"], env);
+    assert.equal(r.rc, 0, `expected CONTROL grant allowed for ${JSON.stringify(env)}, got ${r.rc}: ${r.stderr}`);
+    const parsed = JSON.parse(r.stdout);
+    assert.equal(parsed.granted, true);
+    assert.equal(parsed.grantorSessionClass, expectedClass);
+    assert.deepEqual(parsed.grantorMarkers, expectedMarkers);
+    assert.equal(parsed.authorizedBy, "control-role");
+  }
+  const auditLines = readFileSync(auditFile, "utf8").trim().split("\n").map(l => JSON.parse(l));
+  assert.equal(auditLines.length, 6);
+  assert.equal(auditLines[0].grantorSessionClass, "background");
+  assert.deepEqual(auditLines[0].grantorMarkers, ["H2A_SESSION_CLASS=background"]);
+  assert.deepEqual(auditLines[5].grantorMarkers, ["H2A_SESSION_CLASS=background", "CLAUDE_CODE_CHILD_SESSION"]);
+
+  // CONTROL grantor can also revoke from background env
+  const lastGrantId = auditLines.at(-1).grantId;
+  await new Promise(r => setTimeout(r, 5));
+  const revOk = f.cli(["revoke", "--grant", lastGrantId, "--workspace", f.mainRepo, "--grantor", f.grantor.instance, "--grantor-signing-key", keyPath, "--reason", "control bg revoke"], { PATH: process.env.PATH, HOME: f.dir, H2A_SESSION_CLASS: "background" });
+  assert.equal(revOk.rc, 0, `expected CONTROL revoke allowed from background, got ${revOk.rc}: ${revOk.stderr}`);
+  const revParsed = JSON.parse(revOk.stdout);
+  assert.equal(revParsed.revoked, true);
+  assert.equal(revParsed.grantorSessionClass, "background");
+  assert.deepEqual(revParsed.grantorMarkers, ["H2A_SESSION_CLASS=background"]);
+
+  // Non-CONTROL non-child grantor is NOW refused (scope narrowed)
+  const nonCtrlClean = f.cli(["grant", "--instance", f.grantee.instance, "--workspace", f.mainRepo, "--grantor", f.other.instance, "--grantor-signing-key", otherKeyPath, "--reason", "non-control clean"], { PATH: process.env.PATH, HOME: f.dir, H2A_SESSION_CLASS: "human" });
+  assert.equal(nonCtrlClean.rc, 2, `non-CONTROL non-child grantor must be refused, got ${nonCtrlClean.rc}: ${nonCtrlClean.stdout}`);
+  assert.match(nonCtrlClean.stderr, /trust-caller-subagent-forbidden/);
+
+  // Non-CONTROL non-child grantor via MCP is also refused
+  const otherMcp = f.serverFor(f.other, "central", { PATH: process.env.PATH, HOME: f.dir, H2A_SESSION_CLASS: "human" });
+  const otherMcpRes = await otherMcp.callTool("h2a_conductor_grant", { instance: f.grantee.instance, workspacePath: f.mainRepo, reason: "non-control mcp" });
+  assert.match(String(otherMcpRes.error), /trust-caller-subagent-forbidden/);
+
+  // Non-CONTROL background/child grantor is refused AND names the matched marker(s)
+  for (const [env, expectedMarker] of [
+    [{ PATH: process.env.PATH, HOME: f.dir, H2A_SESSION_CLASS: "background" }, "H2A_SESSION_CLASS=background"],
+    [{ PATH: process.env.PATH, HOME: f.dir, H2A_JOB_ID: "job-1" }, "H2A_JOB_ID"],
+    [{ PATH: process.env.PATH, HOME: f.dir, REMOTE_JOB_ID: "rjob-2" }, "REMOTE_JOB_ID"],
+    [{ PATH: process.env.PATH, HOME: f.dir, CLAUDE_CODE_CHILD_SESSION: "1" }, "CLAUDE_CODE_CHILD_SESSION"],
+    [{ PATH: process.env.PATH, HOME: f.dir, H2A_SUBAGENT: "1" }, "H2A_SUBAGENT"]
+  ]) {
+    const r = f.cli(["grant", "--instance", f.grantee.instance, "--workspace", f.mainRepo, "--grantor", f.other.instance, "--grantor-signing-key", otherKeyPath, "--reason", "child try"], env);
     assert.equal(r.rc, 2, `expected refusal for ${JSON.stringify(env)}, got ${r.rc}: ${r.stderr}`);
+    assert.match(r.stderr, /trust-caller-subagent-forbidden/);
+    assert.ok(r.stderr.includes(expectedMarker), `stderr must name marker ${expectedMarker}: ${r.stderr}`);
   }
 
-  // Non-TTY operator session with CLAUDE_CODE_SESSION_ID IS allowed (owner delegated to swarm, no ownerTerminalRefusal)
+  // Reconcile stays strictly refused on background/child markers and names the marker
+  const rec = f.cli(["reconcile", "--instance", f.grantee.instance, "--release-dead", "--workspace", f.mainRepo], { PATH: process.env.PATH, HOME: f.dir, H2A_SESSION_CLASS: "background", H2A_SUBAGENT: "1" });
+  assert.equal(rec.rc, 2);
+  assert.ok(rec.stderr.includes("H2A_SESSION_CLASS=background"), `reconcile stderr must name marker: ${rec.stderr}`);
+  assert.ok(rec.stderr.includes("H2A_SUBAGENT"), `reconcile stderr must name marker: ${rec.stderr}`);
+
+  // Non-TTY CONTROL operator session with CLAUDE_CODE_SESSION_ID IS allowed
+  await new Promise(r => setTimeout(r, 5));
   const ok = f.cli(["grant", "--instance", f.grantee.instance, "--workspace", f.mainRepo, "--grantor", f.grantor.instance, "--grantor-signing-key", keyPath, "--reason", "swarm non-tty grant"], { PATH: process.env.PATH, HOME: f.dir, CLAUDE_CODE_SESSION_ID: "swarm-sess" });
   assert.equal(ok.rc, 0, `expected success without ownerTerminalRefusal, got ${ok.rc}: ${ok.stderr}`);
   const parsed = JSON.parse(ok.stdout);
   assert.equal(parsed.granted, true);
   assert.equal(f.elect().conductor, f.grantee.instance);
+});
+
+test("3b. '~' grantor refused even with CONTROL; self-grant refused even with CONTROL; pinned grantor keyId & org-membership CONTROL work", async t => {
+  const f = fixture(t);
+  f.livePresence(f.grantee);
+  f.livePresence(f.grantor, { sessionId: "sess:swarm-live", attachmentId: "att-swarm-live" });
+
+  // '~' subagent grantor is refused even if registered with CONTROL
+  const subGrantor = { instance: "claude:swarm:111111111111~sub1", agentUuid: "55555555-5555-4555-8555-555555555555", ...keypair() };
+  f.register(subGrantor, ["CONTROL"]);
+  const subKeyPath = f.writeKeyFile(subGrantor);
+  const subRes = f.cli(["grant", "--instance", f.grantee.instance, "--workspace", f.mainRepo, "--grantor", subGrantor.instance, "--grantor-signing-key", subKeyPath, "--reason", "subagent"], { PATH: process.env.PATH, HOME: f.dir, H2A_SESSION_CLASS: "human" });
+  assert.equal(subRes.rc, 2);
+  assert.match(subRes.stderr, /trust-caller-subagent-forbidden/);
+
+  // Self-grant is refused even by a CONTROL grantor
+  const ctrlSelfSrv = f.serverFor(f.grantor, "central", { PATH: process.env.PATH, HOME: f.dir, H2A_SESSION_CLASS: "background" });
+  const ctrlSelfRes = await ctrlSelfSrv.callTool("h2a_conductor_grant", { instance: f.grantor.instance, workspacePath: f.mainRepo, reason: "self control" });
+  assert.match(String(ctrlSelfRes.error), /operator-grant-self-forbidden/);
+
+  // Pinned grantor keyId (governance/operator-grantor.pub.pem, 0o600) authorizes non-CONTROL grantor even from background
+  const pinFile = join(f.root, "governance", "operator-grantor.pub.pem");
+  mkdirSync(join(f.root, "governance"), { recursive: true, mode: 0o700 });
+  writeFileSync(pinFile, f.other.publicKeyPem, { mode: 0o600 });
+  chmodSync(pinFile, 0o600);
+  const otherBgSrv = f.serverFor(f.other, "central", { PATH: process.env.PATH, HOME: f.dir, H2A_SESSION_CLASS: "background" });
+  const pinnedOk = await otherBgSrv.callTool("h2a_conductor_grant", { instance: f.grantee.instance, workspacePath: f.mainRepo, reason: "pinned key grant" });
+  assert.equal(pinnedOk.granted, true, JSON.stringify(pinnedOk));
+  assert.equal(pinnedOk.authorizedBy, "pinned-key");
+  assert.equal(pinnedOk.grantorSessionClass, "background");
+  assert.deepEqual(pinnedOk.grantorMarkers, ["H2A_SESSION_CLASS=background"]);
+
+  // Group-readable pin file fails closed
+  chmodSync(pinFile, 0o644);
+  const badPinRes = await otherBgSrv.callTool("h2a_conductor_grant", { instance: f.grantee.instance, workspacePath: f.mainRepo, reason: "insecure pin" });
+  assert.ok(badPinRes.error, "group-readable pin file must fail closed");
+  rmSync(pinFile, { force: true });
+
+  // CONTROL granted via org-membership.jsonl (effectiveOrgInstances) authorizes grant from background
+  const extra = { instance: "claude:lead:666666666666", agentUuid: "66666666-6666-4666-8666-666666666666", ...keypair() };
+  f.register(extra, ["AGENTS"]);
+  const extraSrv = f.serverFor(extra, "central", { PATH: process.env.PATH, HOME: f.dir, H2A_SESSION_CLASS: "background" });
+  const beforeOrg = await extraSrv.callTool("h2a_conductor_grant", { instance: f.grantee.instance, workspacePath: f.mainRepo, reason: "before CONTROL" });
+  assert.match(String(beforeOrg.error), /trust-caller-subagent-forbidden/);
+  f.store.grantOrgMembership({ instance: extra.instance, role: "CONTROL", scope: f.workspaceId, at: new Date().toISOString() });
+  await new Promise(r => setTimeout(r, 5));
+  const afterOrg = await extraSrv.callTool("h2a_conductor_grant", { instance: f.grantee.instance, workspacePath: f.mainRepo, reason: "after CONTROL membership" });
+  assert.equal(afterOrg.granted, true, JSON.stringify(afterOrg));
+  assert.equal(afterOrg.authorizedBy, "control-role");
 });
 
 test("4. expired grant stops electing immediately and never blocks a later verified direct-stdio claim", async t => {
