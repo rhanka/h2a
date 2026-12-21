@@ -29,7 +29,7 @@
  * trust state, never `~/.gemini`), and the only provider binary on PATH is the
  * stub.
  */
-import { fixtureCommit, seedClaimHistory } from "./helpers/claim-history.js";
+import { fixtureAttachment, fixtureCommit, seedVerifiedClaim } from "./helpers/claim-history.js";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -187,13 +187,14 @@ function makeBox(t, options = {}) {
   ensureDurableDirectory(subcontractorPaths(store).dir);
   fixtureIdentity(storeRoot, HOLDER, "uuid-inc8-conductor");
   const signer = { instance: HOLDER, privateKeyPem: readFileSync(identityKeyPaths(storeRoot, HOLDER).privateKeyPath, "utf8") };
-  seedClaimHistory(storeRoot, {
-    type: "claim", workspaceId: binding.workspaceId, instance: HOLDER, at, gitCommonDir: binding.gitCommonDir,
+  seedVerifiedClaim(storeRoot, {
+    type: "claim", workspaceId: binding.workspaceId, instance: HOLDER, sessionId: SESSION, at, gitCommonDir: binding.gitCommonDir,
   });
   mkdirSync(join(storeRoot, "presence"), { recursive: true });
   writeFileSync(join(storeRoot, "presence", `${SESSION}.json`), `${JSON.stringify({
     instance: HOLDER, name: NAME, state: "live", sessionId: SESSION, heartbeatAt: at, startedAt: at,
     pid: process.pid, startTime: observeProcess(process.pid).startTime, bootId: readBootId(),
+    ...fixtureAttachment(HOLDER),
     interests: { scopes: [], negotiations: [] }, subscribedTopics: [],
     workspace: { id: binding.workspaceId, path: repoReal, host: "codex", label: NAME },
   }, null, 2)}\n`, { mode: 0o600 });

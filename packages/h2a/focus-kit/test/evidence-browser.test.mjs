@@ -65,11 +65,17 @@ test('consults complete evidence offline with bounded lines, inert text and focu
       const evidence = page.getByRole('region', { name: 'Pièces justificatives', exact: true });
       assert.equal(await evidence.count(), 1, 'H1 must expose the evidence index');
       await page.getByRole('button', { name: /Fichier portable/ }).click();
-      // DS renderSceneSvg draws the overview scene 1580 units wide: the 0.36 readability floor (569 px)
-      const diagramSvg = page.locator('.focus-diagram-expanded > .focus-diagram-view:visible > svg');
+      const diagramViewport = page.locator('.focus-diagram-mount .st-diagramSceneFigure-viewport').first();
       await page.locator('[data-focus-diagram]').first().scrollIntoViewIfNeeded();
-      await diagramSvg.waitFor({ state: 'visible' });
-      const diagramViewBox = await diagramSvg.getAttribute('viewBox');
+      await diagramViewport.waitFor({ state: 'visible' });
+      const diagramState = () => diagramViewport.evaluate(el => ({
+        occurrences: el.querySelectorAll('[data-scene-occurrence]').length,
+        edges: el.querySelectorAll('[data-scene-edge]').length,
+        worldStyle: el.querySelector('.st-diagramSceneFigure-world')?.getAttribute('style') ?? null,
+      }));
+      const initialDiagram = await diagramState();
+      assert.ok(initialDiagram.occurrences > 0, `${width}px: DS diagram must render occurrences`);
+      assert.ok(initialDiagram.edges > 0, `${width}px: DS diagram must render edges`);
       const opener = page.getByRole('button', { name: 'Consulter Source long', exact: true });
       await opener.focus(); await page.keyboard.press('Enter');
       const panel = page.getByRole('region', { name: 'Source consultée', exact: true });
@@ -94,7 +100,7 @@ test('consults complete evidence offline with bounded lines, inert text and focu
       assert.equal(digest(readFileSync(await saved.path())), doc.sources[0].sha256);
       await panel.getByRole('button', { name: 'Retour au contexte' }).click();
       assert.equal(await opener.evaluate(e => e === document.activeElement), true);
-      assert.equal(await diagramSvg.getAttribute('viewBox'), diagramViewBox);
+      assert.deepEqual(await diagramState(), initialDiagram, `${width}px: DS diagram state must survive evidence consultation`);
       assert.equal(await page.getByRole('button', { name: /Fichier portable/ }).getAttribute('aria-pressed'), 'true');
       await activate(evidence.getByRole('button', { name: 'Consulter Source hostile', exact: true }));
       assert.match(await panel.innerText(), /<img src=x onerror=/);

@@ -11,6 +11,7 @@
  * `reassertPresence` directly.
  */
 import { seedClaimHistory } from "./helpers/claim-history.js";
+import { captureLegacyClaimCutoff } from "../dist/runtime/governance/index.js";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { join } from "node:path";
@@ -87,6 +88,7 @@ test("a swept row comes back on the next heartbeat tick with no manual call", as
   const { bus, workspace, workspaceId, session, ticks } = fixture(t);
   const { row, tick } = openTicked(session, ticks, workspace, workspaceId);
   seedClaimHistory(bus, { type: "claim", workspaceId, instance: INSTANCE, at: new Date().toISOString() });
+  captureLegacyClaimCutoff(bus);
   assert.equal(conductorFor({ root: bus, workspaceId }).conductor, INSTANCE);
 
   sweep(bus, row.sessionId);
@@ -104,6 +106,7 @@ test("a stale `opening` row a sweep left parked returns live on the next tick", 
   const { bus, workspace, workspaceId, session, ticks } = fixture(t);
   const { row, tick } = openTicked(session, ticks, workspace, workspaceId);
   seedClaimHistory(bus, { type: "claim", workspaceId, instance: INSTANCE, at: new Date().toISOString() });
+  captureLegacyClaimCutoff(bus);
 
   // The stall case: the row is still there but no longer fresh, parked in
   // `opening` because the handshake never completed. A blind touch keeps it
@@ -128,6 +131,7 @@ test("after a central reconnect, resume() re-registers and re-asserts with no ma
   const { bus, workspace, workspaceId, session, ticks } = fixture(t);
   const { row, tick } = openTicked(session, ticks, workspace, workspaceId);
   seedClaimHistory(bus, { type: "claim", workspaceId, instance: INSTANCE, at: new Date().toISOString() });
+  captureLegacyClaimCutoff(bus);
 
   // The reconnect case: the row the central regenerated its consumers from is
   // gone while this bridge still holds the session.
@@ -149,6 +153,7 @@ test("the wired repair never steals a live adverse claim", async (t) => {
   // repair must never take over.
   seedClaimHistory(bus, { type: "claim", workspaceId, instance: OTHER, at: new Date(Date.now() - 300_000).toISOString() });
   seedClaimHistory(bus, { type: "claim", workspaceId, instance: INSTANCE, at: new Date().toISOString() });
+  captureLegacyClaimCutoff(bus);
 
   sweep(bus, row.sessionId);
   tick();
@@ -162,6 +167,7 @@ test("once repaired, later ticks append no further claim (no per-tick storm)", a
   const { bus, workspace, workspaceId, session, ticks } = fixture(t);
   const { row, tick } = openTicked(session, ticks, workspace, workspaceId);
   seedClaimHistory(bus, { type: "claim", workspaceId, instance: INSTANCE, at: new Date().toISOString() });
+  captureLegacyClaimCutoff(bus);
 
   sweep(bus, row.sessionId);
   tick();
