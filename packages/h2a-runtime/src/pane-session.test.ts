@@ -1,0 +1,239 @@
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import type { ProcProcessInfo } from "./native-terminal/active-writers.js";
+import { localResumeArgs, resolveStopTargetMetadata } from "./index.js";
+import {
+  convIdFromStorePath,
+  extractCliResumeId,
+  refreshPaneConvId,
+  resolvePaneConvId,
+  sessionStoreRoots,
+} from "./pane-session.js";
+import { enroll, loadRegistry, type RegistryEntry } from "./registry.js";
+
+const U1 = "11111111-1111-4111-8111-111111111111";
+const U2 = "22222222-2222-4222-8222-222222222222";
+const U3 = "33333333-3333-4333-8333-333333333333";
+
+function proc(pid: number, ppid: number, argv: string[], startTimeTicks = 100): ProcProcessInfo {
+  return { pid, ppid, state: "S", startTimeTicks, argv };
+}
+
+function storePathFor(tool: "codex" | "muse" | "agy" | "vibe", home: string, id: string): string {
+  switch (tool) {
+    case "codex":
+      return join(home, ".codex", "sessions", "2026", "12", "21", `rollout-2026-12-21T16-00-00-${id}.jsonl`);
+    case "muse":
+      return join(home, ".local", "share", "muse", "sessions", "2026", "12", "21", id, "session.jsonl");
+    case "agy":
+      return join(home, ".gemini", "antigravity-cli", "conversations", `${id}.db`);
+    case "vibe":
+      return join(home, ".vibe", "logs", "session", "active", `${id}.lock`);
+  }
+}
+
+describe("pane-session: pane-bound non-Claude conversation capture", () => {
+  let root: string;
+  let home: string;
+  let cwd: string;
+  let regPath: string;
+
+  beforeEach(() => {
+    const base = resolve(process.cwd(), "tmp", "test-pane-session");
+    mkdirSync(base, { recursive: true });
+    root = mkdtempSync(join(base, "run-"));
+    home = join(root, "home");
+    cwd = join(root, "repo");
+    regPath = join(root, "registry.json");
+    mkdirSync(cwd, { recursive: true });
+  });
+
+  afterEach(() => {
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  it.each(["codex", "muse", "agy", "vibe"] as const)(
+    "binds two %s panes in the same cwd to their own distinct session ids",
+    (tool) => {
+      const procs = [
+        proc(100, 1, ["/bin/bash"]),
+        proc(101, 100, [tool]),
+        proc(200, 1, ["/bin/bash"]),
+        proc(201, 200, [tool]),
+      ];
+      const fds = new Map<number, string[]>([
+        [101, [storePathFor(tool, home, U1)]],
+        [201, [storePathFor(tool, home, U2)]],
+      ]);
+      const opts = {
+        tool,
+        cwd,
+        home,
+        env: {},
+        procs,
+        readFdLinks: (pid: number) => fds.get(pid) ?? [],
+        readCwd: () => cwd,
+      };
+      const paneA = resolvePaneConvId({ ...opts, rootPids: [100] });
+      const paneB = resolvePaneConvId({ ...opts, rootPids: [200] });
+      expect(paneA).toEqual({ state: "found", convId: U1, source: "fd", pid: 101 });
+      expect(paneB).toEqual({ state: "found", convId: U2, source: "fd", pid: 201 });
+      // Each pane resumes its OWN exact id, never --last or -c.
+      const argsA = localResumeArgs(tool, paneA.state === "found" ? paneA.convId : undefined);
+      const argsB = localResumeArgs(tool, paneB.state === "found" ? paneB.convId : undefined);
+      expect(argsA).toContain(U1);
+      expect(argsB).toContain(U2);
+      expect(argsA).not.toContain("--last");
+      expect(argsA).not.toContain("-c");
+      expect(argsB).not.toContain("--last");
+      expect(argsB).not.toContain("-c");
+    },
+  );
+
+  it("extracts vibe unified and agy presence paths without reading file contents", () => {
+    const vibeRoots = sessionStoreRoots("vibe", home, {});
+    expect(
+      convIdFromStorePath("vibe", join(home, ".vibe", "logs", "session", "unified", U2, "journal", "0000000000000001.jsonl"), vibeRoots),
+    ).toBe(U2);
+    expect(
+      convIdFromStorePath("vibe", join(home, ".vibe", "logs", "session", "active", `${U1}.lock.json`), vibeRoots),
+    ).toBe(U1);
+    const agyRoots = sessionStoreRoots("agy", home, {});
+    expect(convIdFromStorePath("agy", join(home, ".gemini", "antigravity-cli", "presence", `${U3}.lock`), agyRoots)).toBe(U3);
+    expect(convIdFromStorePath("agy", `${join(home, ".gemini", "antigravity-cli", "conversations", `${U3}.db`)} (deleted)`, agyRoots)).toBeUndefined();
+  });
+
+  it("picks up an id switch (/new) inside a pane and refreshes the registry row", () => {
+    enroll(
+      { id: "pane-a", tool: "muse", kind: "local-native", cwd, source: "run", sessionClass: "human", convId: U1, pid: 101 },
+      regPath,
+    );
+    const procs = [proc(100, 1, ["/bin/bash"]), proc(101, 100, ["muse"])];
+    let activeId = U1;
+    const entry = (loadRegistry(regPath) as { state: "ok"; entries: RegistryEntry[] }).entries[0]!;
+
+    const first = refreshPaneConvId(entry, [100], {
+      home,
+      env: {},
+      procs,
+      readFdLinks: (pid) => (pid === 101 ? [storePathFor("muse", home, activeId)] : []),
+      readCwd: () => cwd,
+      registryPath: regPath,
+    });
+    expect(first).toEqual({ state: "found", convId: U1, source: "fd", pid: 101 });
+
+    // Simulate /new inside the same pane: fd switches from U1 to U2.
+    activeId = U2;
+    const switched = refreshPaneConvId(entry, [100], {
+      home,
+      env: {},
+      procs,
+      readFdLinks: (pid) => (pid === 101 ? [storePathFor("muse", home, activeId)] : []),
+      readCwd: () => cwd,
+      registryPath: regPath,
+    });
+    expect(switched).toEqual({ state: "found", convId: U2, source: "fd", pid: 101 });
+    const after = (loadRegistry(regPath) as { state: "ok"; entries: RegistryEntry[] }).entries[0]!;
+    expect(after.convId).toBe(U2);
+  });
+
+  it("resolveStopTargetMetadata overrides a stale non-Claude convId with the live pane fd id", async () => {
+    const row: RegistryEntry = {
+      id: "vibe-pane",
+      tool: "vibe",
+      kind: "local-native",
+      tmuxSession: "h2a-vibe-pane",
+      cwd,
+      source: "run",
+      sessionClass: "human",
+      convId: U1,
+      pid: 301,
+      enrolledAt: new Date().toISOString(),
+      lastSeenAt: new Date().toISOString(),
+    };
+    const meta = await resolveStopTargetMetadata({
+      resolution: { state: "recorded", kind: "local-native", name: "h2a-vibe-pane" },
+      first: "vibe-pane",
+      targetSlug: "vibe-pane",
+      entries: [row],
+      home,
+      env: {},
+      probes: {
+        nativeSessionPid: async () => 300,
+        listProcProcesses: () => [proc(300, 1, ["/bin/bash"]), proc(301, 300, ["vibe"])],
+        readProcCwd: () => cwd,
+        readFdLinks: (pid) => (pid === 301 ? [storePathFor("vibe", home, U2)] : []),
+      },
+    });
+    expect(meta.convId).toBe(U2);
+  });
+
+  it("refuses unknown or ambiguous ids instead of falling back to --last or -c", () => {
+    for (const tool of ["codex", "muse", "agy", "vibe"] as const) {
+      expect(localResumeArgs(tool, undefined)).toEqual([]);
+      expect(localResumeArgs(tool, "")).toEqual([]);
+    }
+    expect(localResumeArgs("codex", U1, { last: true })).toEqual(["resume", U1]);
+    expect(localResumeArgs("muse", U1, { last: true })).toEqual(["resume", U1]);
+    expect(localResumeArgs("vibe", U1, { last: true })).toEqual(["--resume", U1]);
+    expect(localResumeArgs("agy", U1)).toEqual(["--resume", U1]);
+
+    const procs = [proc(100, 1, ["/bin/bash"]), proc(101, 100, ["codex"])];
+    expect(
+      resolvePaneConvId({ tool: "codex", rootPids: [100], cwd, home, env: {}, procs, readFdLinks: () => [], readCwd: () => cwd }),
+    ).toMatchObject({ state: "unknown" });
+    expect(
+      resolvePaneConvId({
+        tool: "codex",
+        rootPids: [100],
+        cwd,
+        home,
+        env: {},
+        procs,
+        readFdLinks: () => [storePathFor("codex", home, U1), storePathFor("codex", home, U2)],
+        readCwd: () => cwd,
+      }),
+    ).toEqual({ state: "ambiguous", candidates: [U1, U2] });
+    // PID reuse / boot mismatch returns unknown.
+    expect(
+      resolvePaneConvId({
+        tool: "codex",
+        rootPids: [100],
+        cwd,
+        home,
+        env: {},
+        procs,
+        expectedPid: 101,
+        expectedStartTime: 999,
+        readStartTime: () => 100,
+        readFdLinks: () => [storePathFor("codex", home, U1)],
+        readCwd: () => cwd,
+      }),
+    ).toMatchObject({ state: "unknown" });
+    expect(
+      resolvePaneConvId({
+        tool: "codex",
+        rootPids: [100],
+        cwd,
+        home,
+        env: {},
+        procs,
+        expectedBootId: "boot-old",
+        currentBootId: "boot-new",
+        readFdLinks: () => [storePathFor("codex", home, U1)],
+        readCwd: () => cwd,
+      }),
+    ).toMatchObject({ state: "unknown" });
+  });
+
+  it("extracts explicit resume ids from argv and ignores --last/latest", () => {
+    expect(extractCliResumeId("codex", ["codex", "resume", U1])).toBe(U1);
+    expect(extractCliResumeId("codex", ["codex", "resume", "--last"])).toBeUndefined();
+    expect(extractCliResumeId("muse", ["muse", "resume", U2])).toBe(U2);
+    expect(extractCliResumeId("muse", ["muse", "resume", "latest"])).toBeUndefined();
+    expect(extractCliResumeId("agy", ["agy", "--conversation", U3])).toBe(U3);
+    expect(extractCliResumeId("vibe", ["vibe", "--resume", U1])).toBe(U1);
+    expect(extractCliResumeId("vibe", ["vibe", "-c"])).toBeUndefined();
+  });
+});
