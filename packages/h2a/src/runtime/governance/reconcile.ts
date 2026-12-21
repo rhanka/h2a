@@ -9,7 +9,7 @@ import { readProcessFrame } from "../handover/proc-identity.js";
 import { withWriterMutation } from "../handover/mutation.js";
 import { appendDurable } from "../identity/durable.js";
 import { readTrustMachineId, resolveLocalRepoBinding, safeRealpath } from "../onboarding-core.js";
-import { claimJournal, foldActiveClaims, normalizeGitCommonDir, RECONCILE_SWITCH_PREFIX } from "./claims.js";
+import { claimJournal, foldActiveClaims, isPreCutoffRow, normalizeGitCommonDir, RECONCILE_SWITCH_PREFIX, rowMatchesGitCommonDir } from "./claims.js";
 
 /**
  * Operator dead-claim reconciliation (claim-central increment 2). Releases a
@@ -80,10 +80,19 @@ export function reconcileDeadConductorClaim(input: ReconcileDeadClaimInput): Rec
   try { journal = claimJournal(canonical); } catch { return refuse("claim-journal-reconciliation-required"); }
   // Without a workspacePath binding the workspaceId alone cannot prove the
   // clone: refuse when its events span several git common dirs (the same
-  // claim-clone-ambiguous rule conductorFor applies, conductor.ts:127-130).
+  // claim-clone-ambiguous rule conductorFor applies, conductor.ts). A pre-cutoff
+  // row WITHOUT gitCommonDir is scope-wildcard (rc.8->rc.14 restart); a
+  // pre-cutoff row WITH an explicit gitCommonDir keeps strict clone isolation
+  // and counts toward the ambiguity check.
   if (!binding) {
+    const cutoffLineCount = journal.cutoff?.lineCount;
     const dirs = new Set(journal.events
-      .filter(e => canonicalAddress(e.workspaceId) === canonicalAddress(workspaceId))
+      .filter((e, idx) => {
+        if (canonicalAddress(e.workspaceId) !== canonicalAddress(workspaceId)) return false;
+        const evDir = normalizeGitCommonDir(e.gitCommonDir);
+        if (isPreCutoffRow(idx, cutoffLineCount)) return evDir !== undefined;
+        return true;
+      })
       .map(e => normalizeGitCommonDir(e.gitCommonDir)));
     if (dirs.size > 1) return refuse("claim-clone-ambiguous");
   }
@@ -91,14 +100,14 @@ export function reconcileDeadConductorClaim(input: ReconcileDeadClaimInput): Rec
   try {
     standing = foldActiveClaims(journal.events, workspaceId,
       binding ? [binding.legacyWorkspaceId] : [],
-      gitCommonDir ? { gitCommonDir } : {});
+      gitCommonDir ? { gitCommonDir, cutoffLineCount: journal.cutoff?.lineCount } : {});
   } catch { return refuse("claim-journal-reconciliation-required"); }
   if (standing.length > 1) return refuse("multiple-claims-reconciliation-required");
   const claim = standing.find(c => canonicalAddress(c.instance) === instance);
   if (!claim) return refuse("no-standing-claim");
-  const event = journal.events.find(e => e.at === claim.at && e.type === "claim" && e.instance !== undefined
+  const event = journal.events.find((e, idx) => e.at === claim.at && e.type === "claim" && e.instance !== undefined
     && canonicalAddress(e.instance) === instance
-    && (gitCommonDir === undefined || normalizeGitCommonDir(e.gitCommonDir) === gitCommonDir));
+    && rowMatchesGitCommonDir(e, idx, gitCommonDir, journal.cutoff?.lineCount));
   if (!event) return refuse("no-standing-claim");
   // A legacy claim without evidence is unprovable: fail closed, never invent death.
   const proof = proveClaimHolderDeath(event.providerEvidence as { agentProcessIdentity?: Record<string, unknown> } | undefined);

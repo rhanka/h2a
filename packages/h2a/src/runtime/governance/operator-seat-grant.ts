@@ -7,7 +7,7 @@ import { signCanonical, verifyCanonical } from "../../signature.js";
 import { observeProcess } from "../handover/admission.js";
 import { withWriterMutation } from "../handover/mutation.js";
 import { appendDurable, syncDirectory, writeComplete } from "../identity/durable.js";
-import { operatorKeyId, ownerOperatorKeyId } from "../identity/operator-grant.js";
+import { appendOperatorAudit, operatorKeyId, ownerOperatorKeyId, privateOperatorFile } from "../identity/operator-grant.js";
 import { withLockSync } from "../local-files/locks.js";
 import { canonicalAddress } from "../local-files/paths.js";
 import { hasLivePresenceOwner, listPresence, withGovernanceLock } from "../local-files/presence.js";
@@ -15,6 +15,7 @@ import { createLocalStore, type LocalStore } from "../local-files/store.js";
 import { readTrustMachineId, resolveLocalRepoBinding, safeRealpath } from "../onboarding-core.js";
 import { CHILD_MARKERS } from "../trust/role-proof.js";
 import type { H2ASendSigner } from "../send.js";
+import { hasControlRole } from "./vibe-delegation.js";
 import {
   claimJournal,
   computeLegacyCutoffDigest,
@@ -29,6 +30,7 @@ import {
   OPERATOR_GRANT_ASSURANCE,
   readLegacyClaimCutoff,
   readRegularFileNoFollow,
+  rowMatchesGitCommonDir,
   validateClaimReleaseRow,
   type ConductorClaimEvent,
   type ConductorGranteeRef,
@@ -111,13 +113,65 @@ function verifyRevokeRow(row: ConductorClaimEvent, grant: ConductorClaimEvent, s
   return verifyCanonical(unsignedBody(row), row.signature, pem);
 }
 
-function assertOperatorGrantor(signer: H2ASendSigner | undefined, env: Readonly<Record<string, string | undefined>>): H2ASendSigner {
-  if (!signer?.instance || !signer.privateKeyPem) throw new Error("operator-grant-signer-required");
-  if (signer.instance.includes("~")) throw new Error("trust-caller-subagent-forbidden");
-  if (env.H2A_SESSION_CLASS === "background" || CHILD_MARKERS.some(k => env[k]?.trim())) {
-    throw new Error("trust-caller-subagent-forbidden");
+export const OPERATOR_GRANTOR_PIN_FILE = "operator-grantor.pub.pem";
+export const OPERATOR_GRANT_AUDIT_FILE = "operator-seat-grant-audit.jsonl";
+export type OperatorGrantorAuthority = "control-role" | "pinned-key";
+
+export function matchedGrantorMarkers(env: Readonly<Record<string, string | undefined>>): string[] {
+  const markers: string[] = [];
+  if (env.H2A_SESSION_CLASS === "background") markers.push("H2A_SESSION_CLASS=background");
+  for (const key of CHILD_MARKERS) {
+    if (env[key]?.trim()) markers.push(key);
   }
-  return signer;
+  return markers;
+}
+
+export function grantorSessionClass(env: Readonly<Record<string, string | undefined>>): string {
+  const raw = env.H2A_SESSION_CLASS?.trim();
+  return raw ? raw : "unknown";
+}
+
+function grantorAuthority(store: LocalStore, root: string, instance: string, keyId: string): OperatorGrantorAuthority | undefined {
+  if (hasControlRole(store, instance)) return "control-role";
+  const pinnedPem = privateOperatorFile(join(root, "governance", OPERATOR_GRANTOR_PIN_FILE));
+  if (pinnedPem && operatorKeyId(pinnedPem) === keyId) return "pinned-key";
+  return undefined;
+}
+
+function assertOperatorGrantor(
+  signer: H2ASendSigner | undefined,
+  env: Readonly<Record<string, string | undefined>>,
+  root: string
+): {
+  readonly grantor: H2ASendSigner;
+  readonly grantorKeyId: string;
+  readonly canonical: string;
+  readonly store: LocalStore;
+  readonly authorizedBy: OperatorGrantorAuthority;
+  readonly sessionClass: string;
+  readonly markers: string[];
+} {
+  const markers = matchedGrantorMarkers(env);
+  const sessionClass = grantorSessionClass(env);
+  if (!signer?.instance || !signer.privateKeyPem) throw new Error("operator-grant-signer-required");
+  if (signer.instance.includes("~")) {
+    throw new Error("trust-caller-subagent-forbidden: subagent grantor address is forbidden (~)");
+  }
+  const canonical = safeRealpath(root);
+  if (!canonical) throw new Error("claim-journal-unavailable");
+  const grantorKeyId = ownerOperatorKeyId(signer.privateKeyPem);
+  const store = createLocalStore({ root: canonical, initialize: false });
+  if (!activeKeyMatches(store, signer.instance, grantorKeyId)) {
+    throw new Error(markers.length > 0
+      ? `trust-caller-subagent-forbidden: grantor is unregistered (${markers.join(", ")})`
+      : "operator-grant-grantor-unregistered");
+  }
+  const authorizedBy = grantorAuthority(store, canonical, signer.instance, grantorKeyId);
+  if (!authorizedBy) {
+    const suffix = markers.length > 0 ? ` (${markers.join(", ")})` : "";
+    throw new Error(`trust-caller-subagent-forbidden: grantor lacks CONTROL role or pinned grantor key${suffix}`);
+  }
+  return { grantor: signer, grantorKeyId, canonical, store, authorizedBy, sessionClass, markers };
 }
 
 function validateReason(reason: unknown): string {
@@ -266,13 +320,14 @@ export function isLegacyClaimSupersededByGrant(input: {
   readonly legacyIds: readonly string[];
   readonly gitCommonDir: string | undefined;
   readonly claimAt: string;
+  readonly cutoffLineCount?: number;
 }): { readonly superseded: boolean; readonly error?: string } {
   const workspaceIds = new Set([input.workspaceId, ...input.legacyIds].map(canonicalAddress));
   const common = normalizeGitCommonDir(input.gitCommonDir);
-  const laterGrants = input.events.filter(ev =>
+  const laterGrants = input.events.filter((ev, idx) =>
     ev.type === "grant" &&
     workspaceIds.has(canonicalAddress(ev.workspaceId)) &&
-    (common === undefined || normalizeGitCommonDir(ev.gitCommonDir) === common) &&
+    rowMatchesGitCommonDir(ev, idx, common, input.cutoffLineCount) &&
     ev.at > input.claimAt
   );
   if (laterGrants.length === 0) return { superseded: false };
@@ -297,13 +352,14 @@ export function resolveActiveOperatorGrant(input: {
   readonly gitCommonDir: string | undefined;
   readonly inWorkspace: readonly H2ASession[];
   readonly now: number;
+  readonly cutoffLineCount?: number;
 }): GrantResolutionOutcome {
   const workspaceIds = new Set([input.workspaceId, ...input.legacyIds].map(canonicalAddress));
   const common = normalizeGitCommonDir(input.gitCommonDir);
-  const scopeEvents = input.events.filter(ev =>
+  const scopeEvents = input.events.filter((ev, idx) =>
     (ev.type === "grant" || ev.type === "revoke") &&
     workspaceIds.has(canonicalAddress(ev.workspaceId)) &&
-    (common === undefined || normalizeGitCommonDir(ev.gitCommonDir) === common)
+    rowMatchesGitCommonDir(ev, idx, common, input.cutoffLineCount)
   );
   if (scopeEvents.length === 0) return {};
 
@@ -379,7 +435,7 @@ export function resolveActiveOperatorGrant(input: {
 
 export function grantConductorSeat(input: GrantConductorSeatInput) {
   const env = input.env ?? process.env;
-  const grantor = assertOperatorGrantor(input.grantor, env);
+  const { grantor, grantorKeyId, canonical, store, authorizedBy, sessionClass, markers } = assertOperatorGrantor(input.grantor, env, input.root);
   if (!input.instance || typeof input.instance !== "string") throw new Error("operator-grant-grantee-required");
   if (input.instance.includes("~")) throw new Error("trust-caller-subagent-forbidden");
   if (canonicalAddress(grantor.instance) === canonicalAddress(input.instance)) {
@@ -388,14 +444,6 @@ export function grantConductorSeat(input: GrantConductorSeatInput) {
   const reason = validateReason(input.reason);
   const nowMs = (input.now ?? Date.now)();
   const expiresAt = resolveExpiresAt(nowMs, input.ttlMs, input.expiresAt);
-  const canonical = safeRealpath(input.root);
-  if (!canonical) throw new Error("claim-journal-unavailable");
-
-  const grantorKeyId = ownerOperatorKeyId(grantor.privateKeyPem);
-  const store = createLocalStore({ root: canonical, initialize: false });
-  if (!activeKeyMatches(store, grantor.instance, grantorKeyId)) {
-    throw new Error("operator-grant-grantor-unregistered");
-  }
 
   const granteeKeys = store.listInstanceKeys(input.instance);
   if (granteeKeys.length === 0) throw new Error("operator-grant-grantee-unregistered");
@@ -457,14 +505,15 @@ export function grantConductorSeat(input: GrantConductorSeatInput) {
   withWriterMutation(canonical, "governance", () => withGovernanceLock(canonical, () =>
     withLockSync(join(canonical, "registry", ".lock"), () => {
       const journal = claimJournal(canonical);
-      const standing = foldActiveClaims(journal.events, workspaceId, [legacyWorkspaceId], { gitCommonDir });
+      const cutoffLineCount = journal.cutoff?.lineCount;
+      const standing = foldActiveClaims(journal.events, workspaceId, [legacyWorkspaceId], { gitCommonDir, cutoffLineCount });
       if (standing.length > 0) {
         const scopeIds = new Set([workspaceId, legacyWorkspaceId].map(canonicalAddress));
         const allLegacy = standing.every(c => {
-          const idx = journal.events.findIndex(e =>
+          const idx = journal.events.findIndex((e, i) =>
             e.type === "claim" && e.at === c.at && e.instance !== undefined &&
             canonicalAddress(e.instance) === canonicalAddress(c.instance) &&
-            normalizeGitCommonDir(e.gitCommonDir) === gitCommonDir &&
+            rowMatchesGitCommonDir(e, i, gitCommonDir, cutoffLineCount) &&
             scopeIds.has(canonicalAddress(e.workspaceId))
           );
           return idx >= 0 && isQualifiedLegacyClaim(journal.events[idx]!, idx, journal.cutoff);
@@ -472,7 +521,7 @@ export function grantConductorSeat(input: GrantConductorSeatInput) {
         if (!allLegacy) throw new Error("conductor-claim-conflict");
       }
       const last = journal.events
-        .filter(e => normalizeGitCommonDir(e.gitCommonDir) === gitCommonDir &&
+        .filter((e, i) => rowMatchesGitCommonDir(e, i, gitCommonDir, cutoffLineCount) &&
           [workspaceId, legacyWorkspaceId].includes(canonicalAddress(e.workspaceId)))
         .at(-1);
       if (last && at <= last.at) throw new Error("claim-order-ambiguous");
@@ -493,6 +542,10 @@ export function grantConductorSeat(input: GrantConductorSeatInput) {
       const signature = signCanonical(unsigned, { by: grantor.instance, privateKeyPem: grantor.privateKeyPem });
       const row = { ...unsigned, signature };
       appendDurable(journal.file, JSON.stringify(row) + "\n", () => claimJournal(canonical).revision === journal.revision);
+      appendOperatorAudit(join(canonical, "governance", OPERATOR_GRANT_AUDIT_FILE), {
+        at, type: "grant", grantId: decisionId, workspaceId, grantor: grantorRef,
+        grantorSessionClass: sessionClass, grantorMarkers: markers, authorizedBy
+      });
       finalRevision = claimJournal(canonical).revision;
     }, { timeoutMs: 0 })), { bothLocks: true, nonBlocking: true });
 
@@ -505,6 +558,9 @@ export function grantConductorSeat(input: GrantConductorSeatInput) {
     grantee,
     assurance: OPERATOR_GRANT_ASSURANCE,
     providerVerified: false as const,
+    grantorSessionClass: sessionClass,
+    grantorMarkers: markers,
+    authorizedBy,
     reason,
     at,
     expiresAt,
@@ -514,18 +570,10 @@ export function grantConductorSeat(input: GrantConductorSeatInput) {
 
 export function revokeConductorSeat(input: RevokeConductorSeatInput) {
   const env = input.env ?? process.env;
-  const grantor = assertOperatorGrantor(input.grantor, env);
+  const { grantor, grantorKeyId, canonical, store, authorizedBy, sessionClass, markers } = assertOperatorGrantor(input.grantor, env, input.root);
   if (!input.grantId || typeof input.grantId !== "string") throw new Error("operator-grant-id-required");
   const reason = validateReason(input.reason);
   const nowMs = (input.now ?? Date.now)();
-  const canonical = safeRealpath(input.root);
-  if (!canonical) throw new Error("claim-journal-unavailable");
-
-  const grantorKeyId = ownerOperatorKeyId(grantor.privateKeyPem);
-  const store = createLocalStore({ root: canonical, initialize: false });
-  if (!activeKeyMatches(store, grantor.instance, grantorKeyId)) {
-    throw new Error("operator-grant-grantor-unregistered");
-  }
 
   const decisionId = randomUUID();
   const at = new Date(nowMs).toISOString();
@@ -557,8 +605,9 @@ export function revokeConductorSeat(input: RevokeConductorSeatInput) {
       );
       if (alreadyRevoked) throw new Error("grant-already-revoked");
       const common = normalizeGitCommonDir(grant.gitCommonDir)!;
+      const cutoffLineCount = journal.cutoff?.lineCount;
       const last = journal.events
-        .filter(e => normalizeGitCommonDir(e.gitCommonDir) === common &&
+        .filter((e, i) => rowMatchesGitCommonDir(e, i, common, cutoffLineCount) &&
           canonicalAddress(e.workspaceId) === canonicalAddress(grant.workspaceId))
         .at(-1);
       if (last && at <= last.at) throw new Error("claim-order-ambiguous");
@@ -577,6 +626,10 @@ export function revokeConductorSeat(input: RevokeConductorSeatInput) {
       const signature = signCanonical(unsigned, { by: grantor.instance, privateKeyPem: grantor.privateKeyPem });
       const row = { ...unsigned, signature };
       appendDurable(journal.file, JSON.stringify(row) + "\n", () => claimJournal(canonical).revision === journal.revision);
+      appendOperatorAudit(join(canonical, "governance", OPERATOR_GRANT_AUDIT_FILE), {
+        at, type: "revoke", grantId: grant.decisionId!, decisionId, workspaceId: grant.workspaceId, grantor: grantorRef,
+        grantorSessionClass: sessionClass, grantorMarkers: markers, authorizedBy
+      });
       revokedWorkspaceId = grant.workspaceId;
       revokedGitCommonDir = common;
       finalRevision = claimJournal(canonical).revision;
@@ -589,6 +642,9 @@ export function revokeConductorSeat(input: RevokeConductorSeatInput) {
     workspaceId: revokedWorkspaceId,
     gitCommonDir: revokedGitCommonDir,
     grantor: grantorRef,
+    grantorSessionClass: sessionClass,
+    grantorMarkers: markers,
+    authorizedBy,
     reason,
     at,
     revision: finalRevision
