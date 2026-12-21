@@ -1658,6 +1658,157 @@ async function happySubcontractorWebjob() {
 }
 
 /** Async happy paths keyed by verb; the sync loop below skips these. */
+async function setupConductorRepo(dir) {
+  const { execFileSync } = await import("node:child_process");
+  const { fixtureCommit } = await import("./helpers/claim-history.js");
+  const { durableWorkspaceId } = await import("../dist/runtime/identity/workspace-id.js");
+  const root = join(dir, ".h2a");
+  const repo = join(dir, "repo");
+  mkdirSync(repo, { recursive: true });
+  execFileSync("git", ["init", "-q", repo], { cwd: dir });
+  fixtureCommit(repo);
+  const workspaceId = durableWorkspaceId(repo);
+  const gitCommonDir = join(repo, ".git");
+  const store = createLocalStore({ root });
+  const env = { PATH: process.env.PATH, HOME: dir };
+  return { root, repo, workspaceId, gitCommonDir, store, env };
+}
+
+async function setupConductorGrantFixture(dir) {
+  const { writePresence } = await import("../dist/index.js");
+  const { observeProcess } = await import("../dist/runtime/handover/admission.js");
+  const { readProcessFrame } = await import("../dist/runtime/handover/proc-identity.js");
+  const { root, repo, workspaceId, store, env } = await setupConductorRepo(dir);
+  const frame = readProcessFrame();
+  const now = new Date().toISOString();
+  const startTime = observeProcess(process.pid).startTime;
+  const grantor = "claude:operator:111111111111";
+  const grantee = "claude:pilot:222222222222";
+  const grantorPair = generateKeyPairSync("ed25519");
+  const granteePair = generateKeyPairSync("ed25519");
+  const grantorKeyPath = join(dir, "grantor.pkcs8.pem");
+  writeFileSync(grantorKeyPath, grantorPair.privateKey.export({ format: "pem", type: "pkcs8" }).toString(), { mode: 0o600 });
+  chmodSync(grantorKeyPath, 0o600);
+  store.registerInstance({
+    id: grantor, instance: grantor, roles: ["CONTROL"], scopes: [workspaceId],
+    capabilities: [], endpoints: [],
+    publicKeys: [grantorPair.publicKey.export({ format: "pem", type: "spki" }).toString()],
+    acceptedPolicies: [], createdAt: now
+  });
+  store.registerInstance({
+    id: grantee, instance: grantee, roles: ["AGENTS"], scopes: [workspaceId],
+    capabilities: [], endpoints: [],
+    publicKeys: [granteePair.publicKey.export({ format: "pem", type: "spki" }).toString()],
+    acceptedPolicies: [], createdAt: now
+  });
+  writePresence(root, {
+    instance: grantee, sessionId: "sess:pilot-1", attachmentId: "att-pilot-1",
+    state: "live", startedAt: now, heartbeatAt: now,
+    interests: { scopes: [], negotiations: [] }, subscribedTopics: [],
+    pid: process.pid, startTime, bootId: frame.bootId,
+    providerTransport: "central",
+    workspace: { id: workspaceId, path: repo, host: "claude", label: "contract" }
+  });
+  return { root, repo, grantor, grantee, grantorKeyPath, env };
+}
+
+async function happyConductorGrant() {
+  const dir = mkdtempSync(join(tmpdir(), "h2a-contract-cgrant-"));
+  try {
+    const f = await setupConductorGrantFixture(dir);
+    const streams = captureStreams(f.repo);
+    const rc = runCli(
+      ["conductor", "grant", "--instance", f.grantee, "--workspace", f.repo, "--grantor", f.grantor,
+        "--grantor-signing-key", f.grantorKeyPath, "--reason", "contract happy path", "--root", f.root],
+      streams, { env: f.env }
+    );
+    assert.equal(rc, 0, `conductor grant exited ${rc}: ${streams.stderrText}`);
+    assertShape("conductor grant", "resource", streams.stdoutText);
+    assert.equal(JSON.parse(streams.stdoutText).granted, true);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+async function happyConductorRevoke() {
+  const dir = mkdtempSync(join(tmpdir(), "h2a-contract-crevoke-"));
+  try {
+    const f = await setupConductorGrantFixture(dir);
+    const grantStreams = captureStreams(f.repo);
+    const grantRc = runCli(
+      ["conductor", "grant", "--instance", f.grantee, "--workspace", f.repo, "--grantor", f.grantor,
+        "--grantor-signing-key", f.grantorKeyPath, "--reason", "seed grant", "--root", f.root],
+      grantStreams, { env: f.env }
+    );
+    assert.equal(grantRc, 0, `seed grant exited ${grantRc}: ${grantStreams.stderrText}`);
+    const { grantId } = JSON.parse(grantStreams.stdoutText);
+    const streams = captureStreams(f.repo);
+    const rc = runCli(
+      ["conductor", "revoke", "--grant", grantId, "--workspace", f.repo, "--grantor", f.grantor,
+        "--grantor-signing-key", f.grantorKeyPath, "--reason", "contract happy path", "--root", f.root],
+      streams, { env: f.env }
+    );
+    assert.equal(rc, 0, `conductor revoke exited ${rc}: ${streams.stderrText}`);
+    assertShape("conductor revoke", "resource", streams.stdoutText);
+    assert.equal(JSON.parse(streams.stdoutText).revoked, true);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+async function happyConductorReconcile() {
+  const { createHash } = await import("node:crypto");
+  const { readProcessFrame } = await import("../dist/runtime/handover/proc-identity.js");
+  const dir = mkdtempSync(join(tmpdir(), "h2a-contract-creconcile-"));
+  try {
+    const f = await setupConductorRepo(dir);
+    const frame = readProcessFrame();
+    const instance = "claude:dead:aaaaaaaaaaaa";
+    const revision = createHash("sha256").digest("hex");
+    mkdirSync(join(f.root, "governance"), { recursive: true, mode: 0o700 });
+    writeFileSync(
+      join(f.root, "governance", "conductor-claims.jsonl"),
+      JSON.stringify({
+        version: 1,
+        decisionId: "11111111-2222-4333-8444-555555555555",
+        revision,
+        type: "claim",
+        workspaceId: f.workspaceId,
+        gitCommonDir: f.gitCommonDir,
+        instance,
+        at: "2026-01-01T00:00:00.000Z",
+        sessionId: "sess:dead-holder",
+        providerEvidence: {
+          host: "claude",
+          sessionClass: "human",
+          origin: [],
+          attachmentId: "a".repeat(64),
+          attemptId: "b".repeat(64),
+          launchId: "c".repeat(64),
+          agentProcessIdentity: {
+            machineId: frame.machineId ?? "0123456789abcdef0123456789abcdef",
+            bootId: frame.bootId ?? "0f0e0d0c-0b0a-4908-8706-050403020100",
+            pidNamespace: frame.pidNamespace ?? "4026531836",
+            nsNet: frame.nsNet ?? "4026531992",
+            pid: process.pid,
+            startTime: 1
+          }
+        }
+      }) + "\n"
+    );
+    const streams = captureStreams(f.repo);
+    const rc = runCli(
+      ["conductor", "reconcile", "--workspace", f.repo, "--instance", instance, "--release-dead", "--root", f.root],
+      streams, { env: f.env }
+    );
+    assert.equal(rc, 0, `conductor reconcile exited ${rc}: ${streams.stderrText}`);
+    assertShape("conductor reconcile", "resource", streams.stdoutText);
+    assert.equal(JSON.parse(streams.stdoutText).released, true);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 const ASYNC_HAPPY_PATHS = new Map([
   ["agent switch", async () => {
     const { fixture, source, launch } = await import("./helpers/agent-switch.js");
@@ -1665,6 +1816,9 @@ const ASYNC_HAPPY_PATHS = new Map([
     assert.equal(result.code, 0);
     assert.equal(result.value.phase, "PREPARE");
   }],
+  ["conductor grant", happyConductorGrant],
+  ["conductor revoke", happyConductorRevoke],
+  ["conductor reconcile", happyConductorReconcile],
   ["loop tick", happyLoopTick],
   ["loop watch", happyLoopWatch],
   ["mcp-serve", happyMcpServe],
@@ -1842,7 +1996,10 @@ test("H2A_CLI_VERB_CONTRACTS covers every dispatchable verb (smoke)", () => {
     "keepalive",
     "conductor",
     "conductor claim",
+    "conductor grant",
+    "conductor reconcile",
     "conductor release",
+    "conductor revoke",
     "conductor-launch-check",
     "conductor-launch",
     "registry catalog",
@@ -1938,6 +2095,96 @@ for (const contract of H2A_CLI_VERB_CONTRACTS) {
     }
   });
 }
+
+test("conductor grant/revoke/reconcile contract entries match cli.ts flags and exit codes", () => {
+  const byVerb = new Map(H2A_CLI_VERB_CONTRACTS.map((c) => [c.verb, c]));
+  assert.deepEqual(
+    {
+      outputShape: byVerb.get("conductor grant").outputShape,
+      exitCodes: byVerb.get("conductor grant").exitCodes,
+      requiredFlags: byVerb.get("conductor grant").requiredFlags,
+      optionalFlags: byVerb.get("conductor grant").optionalFlags
+    },
+    {
+      outputShape: "resource",
+      exitCodes: [0, 1, 2],
+      requiredFlags: ["instance", "grantor", "reason"],
+      optionalFlags: [
+        "workspace",
+        "grantor-signing-key",
+        "ttl-ms",
+        "expires-at",
+        "session-id",
+        "key-id",
+        "attachment-id",
+        "root"
+      ]
+    }
+  );
+  assert.deepEqual(
+    {
+      outputShape: byVerb.get("conductor revoke").outputShape,
+      exitCodes: byVerb.get("conductor revoke").exitCodes,
+      requiredFlags: byVerb.get("conductor revoke").requiredFlags,
+      optionalFlags: byVerb.get("conductor revoke").optionalFlags
+    },
+    {
+      outputShape: "resource",
+      exitCodes: [0, 1, 2],
+      requiredFlags: ["grant", "grantor", "reason"],
+      optionalFlags: ["workspace", "grantor-signing-key", "root"]
+    }
+  );
+  assert.deepEqual(
+    {
+      outputShape: byVerb.get("conductor reconcile").outputShape,
+      exitCodes: byVerb.get("conductor reconcile").exitCodes,
+      requiredFlags: byVerb.get("conductor reconcile").requiredFlags,
+      optionalFlags: byVerb.get("conductor reconcile").optionalFlags
+    },
+    {
+      outputShape: "resource",
+      exitCodes: [0, 1, 2],
+      requiredFlags: ["instance", "release-dead"],
+      optionalFlags: ["workspace", "root"]
+    }
+  );
+
+  const dir = mkdtempSync(join(tmpdir(), "h2a-contract-cneg-"));
+  const root = join(dir, ".h2a");
+  const env = { PATH: process.env.PATH, HOME: dir };
+  try {
+    assert.equal(runCli(["conductor", "grant", "--root", root], captureStreams(dir), { env }), 1);
+    assert.equal(runCli(["conductor", "revoke", "--root", root], captureStreams(dir), { env }), 1);
+    assert.equal(runCli(["conductor", "reconcile", "--root", root], captureStreams(dir), { env }), 1);
+    assert.equal(
+      runCli(["conductor", "reconcile", "--instance", "claude:x:1", "--release-dead", "--root", root], captureStreams(dir), {
+        env: { ...env, H2A_JOB_ID: "job-1" }
+      }),
+      2
+    );
+    assert.equal(
+      runCli(
+        ["conductor", "grant", "--instance", "claude:p:1", "--grantor", "claude:g:1", "--reason", "missing key",
+          "--grantor-signing-key", join(dir, "absent.pem"), "--root", root],
+        captureStreams(dir),
+        { env }
+      ),
+      2
+    );
+    assert.equal(
+      runCli(
+        ["conductor", "revoke", "--grant", "g-1", "--grantor", "claude:g:1", "--reason", "missing key",
+          "--grantor-signing-key", join(dir, "absent.pem"), "--root", root],
+        captureStreams(dir),
+        { env }
+      ),
+      2
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 test("sessions --muse reports a resource and rejects presence filters", async (t) => {
   const contract = H2A_CLI_VERB_CONTRACTS.find((c) => c.verb === "sessions");
