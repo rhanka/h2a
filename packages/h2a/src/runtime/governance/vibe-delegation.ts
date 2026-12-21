@@ -68,6 +68,13 @@ export function hasCloserConductor(
   return false;
 }
 
+/** True when `instance` holds org role CONTROL (registered or org-membership grant). */
+export function hasControlRole(store: ReturnType<typeof createLocalStore>, instance: string): boolean {
+  const canonical = canonicalAddress(instance);
+  return effectiveOrgInstances(store.listInstances(), store.listOrgMembership()).some(entry =>
+    canonicalAddress(entry.instance) === canonical && entry.roles.includes("CONTROL"));
+}
+
 function checkDelegation(root: string, lane: string, main: string, ownsSession: (session: H2ASession) => boolean): void {
   const targetLane = safeRealpath(lane) ?? lane;
   const targetMain = safeRealpath(main) ?? main;
@@ -93,9 +100,7 @@ function checkDelegation(root: string, lane: string, main: string, ownsSession: 
   })) return;
   // CONTROL is the registered swarm role used by the central MCP policy.
   const store = createLocalStore({ root, allowVersionMismatch: true, initialize: false });
-  const swarm = effectiveOrgInstances(store.listInstances(), store.listOrgMembership()).some(entry =>
-    canonicalAddress(entry.instance) === instance && entry.roles.includes("CONTROL"));
-  if (!swarm) throw new Error(REFUSAL);
+  if (!hasControlRole(store, instance)) throw new Error(REFUSAL);
 }
 
 /**
