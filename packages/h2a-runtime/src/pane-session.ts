@@ -1,8 +1,8 @@
-import { readdirSync, readlinkSync } from "node:fs";
+import { readdirSync, readlinkSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join, resolve, sep } from "node:path";
 import { defaultListProcProcesses, type ProcProcessInfo } from "./native-terminal/active-writers.js";
-import { readBootId, readProcessStartTime } from "./proc-identity.js";
+import { readBootId, readBootTimeMs, readProcessStartTime } from "./proc-identity.js";
 import { persistReconciledConvIds, type RegistryEntry } from "./registry.js";
 
 export type NonClaudePaneTool = "codex" | "muse" | "agy" | "vibe";
@@ -53,28 +53,65 @@ export function convIdFromStorePath(tool: NonClaudePaneTool, targetPath: string,
   return undefined;
 }
 
-/** Extract an explicit conversation id from CLI argv tokens (ignores --last/-c/latest). */
+const SCRIPT_INTERPRETERS = new Set(["node", "nodejs", "bun", "sh", "bash", "dash", "zsh", "env"]);
+const TOOL_BINARIES: Readonly<Record<NonClaudePaneTool, readonly string[]>> = {
+  codex: ["codex"], muse: ["muse"], agy: ["agy", "antigravity"], vibe: ["vibe", "mistral-vibe"],
+};
+
+function namesCliBinary(names: readonly string[], path: string): boolean {
+  const base = basename(path).toLowerCase();
+  return names.some((n) => base === n || base.startsWith(`${n}-`) || new RegExp(`(?:^|/)${n}(?:/|$)`).test(path.toLowerCase()));
+}
+
+/** Index of the first CLI argument (after the binary, or after an interpreter + script path). */
+function cliArgsStart(tool: NonClaudePaneTool, argv: readonly string[]): number | undefined {
+  if (argv.length === 0) return undefined;
+  const names = TOOL_BINARIES[tool];
+  if (namesCliBinary(names, argv[0]!)) return 1;
+  // Interpreter / shell shim (same shape as isClaudeProcessArgv): `node <tool-script> ...`.
+  if (SCRIPT_INTERPRETERS.has(basename(argv[0]!).toLowerCase()) && argv.length >= 2 && !argv[1]!.startsWith("-") && namesCliBinary(names, argv[1]!)) return 2;
+  return undefined;
+}
+
+/** True only when an argv vector belongs to THAT tool's own CLI process (B1 binary gate). */
+export function isToolProcessArgv(tool: string, argv: readonly string[]): boolean {
+  return isNonClaudePaneTool(tool) && cliArgsStart(tool, argv) !== undefined;
+}
+
+/**
+ * Extract an explicit conversation id from the pane CLI's OWN argv only:
+ * the argv[0] (or interpreter script) must name that tool's binary, and only
+ * the per-tool verified resume spellings count (`codex|muse resume <id>`
+ * in subcommand position, `agy --resume|--conversation <id>`, `vibe --resume <id>`).
+ * Generic tokens (`--session`, `--session-id`, `-r`, `exec resume`) and any
+ * other process's argv never bind. Ignores --last/-c/latest.
+ */
 export function extractCliResumeId(tool: string, argv: readonly string[]): string | undefined {
-  for (let i = 1; i < argv.length; i += 1) {
+  if (!isNonClaudePaneTool(tool)) return undefined;
+  const start = cliArgsStart(tool, argv);
+  if (start === undefined) return undefined;
+  const ok = (val: string | undefined): string | undefined =>
+    val && SAFE_ID_RE.test(val) && !val.startsWith("-") && val !== "last" && val !== "latest" ? val : undefined;
+  if (tool === "codex" || tool === "muse") return argv[start] === "resume" ? ok(argv[start + 1]) : undefined;
+  const flags = tool === "agy" ? ["--resume", "--conversation"] : ["--resume"];
+  for (let i = start; i < argv.length; i += 1) {
     const tok = argv[i]!;
     if (tok === "--") break;
     const eq = tok.indexOf("=");
-    const flag = eq >= 0 ? tok.slice(0, eq) : tok;
-    const isMatch = flag === "--resume" || flag === "--session-id" || flag === "--session"
-      || ((tool === "codex" || tool === "muse") && flag === "resume")
-      || ((tool === "claude" || tool === "agy") && flag === "-r")
-      || (tool === "agy" && flag === "--conversation");
-    if (!isMatch) continue;
-    const val = eq >= 0 ? tok.slice(eq + 1) : argv[i + 1];
-    if (val && SAFE_ID_RE.test(val) && !val.startsWith("-") && val !== "last" && val !== "latest") return val;
+    if (!flags.includes(eq >= 0 ? tok.slice(0, eq) : tok)) continue;
+    const hit = ok(eq >= 0 ? tok.slice(eq + 1) : argv[i + 1]);
+    if (hit) return hit;
   }
   return undefined;
 }
 
 export type PaneConvResolution =
-  | { readonly state: "found"; readonly convId: string; readonly source: "fd" | "argv"; readonly pid: number }
+  | { readonly state: "found"; readonly convId: string; readonly source: "fd" | "argv" | "store"; readonly pid: number }
   | { readonly state: "ambiguous"; readonly candidates: readonly string[] }
   | { readonly state: "unknown"; readonly reason: string };
+
+/** A session-store file seen by NAME + stat only (never opened or read). */
+export type PaneStoreFile = Readonly<{ path: string; mtimeMs: number }>;
 
 export type ResolvePaneConvOpts = Readonly<{
   tool: string; rootPids: Iterable<number>; cwd?: string | undefined;
@@ -82,6 +119,7 @@ export type ResolvePaneConvOpts = Readonly<{
   home?: string | undefined; env?: NodeJS.ProcessEnv | undefined; procs?: readonly ProcProcessInfo[] | undefined;
   readFdLinks?: (pid: number) => readonly string[]; readCwd?: (pid: number) => string | undefined;
   readStartTime?: (pid: number) => number | undefined; currentBootId?: string | undefined;
+  listStoreFiles?: (roots: readonly string[]) => readonly PaneStoreFile[]; bootTimeMs?: number | undefined;
 }>;
 
 const defaultReadFdLinks = (pid: number): string[] => {
@@ -89,12 +127,41 @@ const defaultReadFdLinks = (pid: number): string[] => {
 };
 const defaultReadCwd = (pid: number): string | undefined => { try { return readlinkSync(`/proc/${pid}/cwd`); } catch { return undefined; } };
 
-/** Resolve the unique conversation id bound to one pane's PID tree (never "latest in dir"). */
+const CLOCK_TICKS_PER_SECOND = 100, MAX_STORE_ENTRIES = 10000, MAX_STORE_DEPTH = 5;
+/** Bounded name+mtime walk of the store roots for the no-held-fd fallback (contents never read). */
+function defaultListStoreFiles(roots: readonly string[]): { files: PaneStoreFile[]; complete: boolean } {
+  const files: PaneStoreFile[] = [];
+  let seen = 0;
+  const stack = roots.map((dir) => ({ dir, depth: 0 }));
+  while (stack.length > 0) {
+    const { dir, depth } = stack.pop()!;
+    let entries;
+    try { entries = readdirSync(dir, { withFileTypes: true }); } catch { continue; }
+    for (const ent of entries) {
+      if ((seen += 1) > MAX_STORE_ENTRIES) return { files, complete: false };
+      const full = join(dir, ent.name);
+      if (ent.isDirectory()) { if (depth < MAX_STORE_DEPTH) stack.push({ dir: full, depth: depth + 1 }); }
+      else if (ent.isFile()) { try { files.push({ path: full, mtimeMs: statSync(full).mtimeMs }); } catch { /* unreadable name only */ } }
+    }
+  }
+  return { files, complete: true };
+}
+
+/**
+ * Resolve the unique conversation id bound to one pane's PID tree (never
+ * "latest in dir"). Order: held-open fd, then identity-verified argv
+ * (that pid + its live start time + that tool's binary), then — for a CLI
+ * that does not hold its session file open — the single store file whose
+ * mtime follows the one identity-verified CLI pid's start, matched by cwd
+ * and pid only when unambiguous; otherwise unknown (refuse at resume).
+ */
 export function resolvePaneConvId(opts: ResolvePaneConvOpts): PaneConvResolution {
   if (!isNonClaudePaneTool(opts.tool)) return { state: "unknown", reason: `unsupported tool "${opts.tool}"` };
-  if (opts.expectedBootId !== undefined && (opts.currentBootId ?? readBootId()) !== undefined && opts.expectedBootId !== (opts.currentBootId ?? readBootId()))
+  const readStart = opts.readStartTime ?? readProcessStartTime;
+  const currentBoot = opts.currentBootId ?? readBootId();
+  if (opts.expectedBootId !== undefined && currentBoot !== undefined && opts.expectedBootId !== currentBoot)
     return { state: "unknown", reason: "boot id mismatch" };
-  if (opts.expectedPid !== undefined && opts.expectedStartTime !== undefined && (opts.readStartTime ?? readProcessStartTime)(opts.expectedPid) !== opts.expectedStartTime)
+  if (opts.expectedPid !== undefined && opts.expectedStartTime !== undefined && readStart(opts.expectedPid) !== opts.expectedStartTime)
     return { state: "unknown", reason: "pid start time mismatch" };
   const procs = opts.procs ?? defaultListProcProcesses();
   if (!procs) return { state: "unknown", reason: "process table unavailable" };
@@ -106,20 +173,44 @@ export function resolvePaneConvId(opts: ResolvePaneConvOpts): PaneConvResolution
   const roots = sessionStoreRoots(opts.tool, opts.home, opts.env);
   const readFds = opts.readFdLinks ?? defaultReadFdLinks, readCwd = opts.readCwd ?? defaultReadCwd;
   const expectedCwd = opts.cwd ? resolve(opts.cwd) : undefined;
-  const fdHits = new Map<string, number>(), argvHits = new Map<string, number>();
+  // Per-candidate pid identity for the fallbacks: snapshot start ticks must
+  // exist and must not contradict a live re-read (a mismatch proves reuse).
+  const startMatches = (pid: number, proc: ProcProcessInfo): boolean => {
+    if (proc.startTimeTicks === undefined) return false;
+    const live = readStart(pid);
+    return live === undefined || live === proc.startTimeTicks;
+  };
+  const fdHits = new Map<string, number>(), argvHits = new Map<string, number>(), cliPids: number[] = [];
   for (const pid of tree) {
     const proc = byPid.get(pid);
     if (!proc) continue;
     const actualCwd = expectedCwd !== undefined ? readCwd(pid) : undefined;
     if (expectedCwd !== undefined && (!actualCwd || resolve(actualCwd) !== expectedCwd)) continue;
     for (const link of readFds(pid)) { const id = convIdFromStorePath(opts.tool, link, roots); if (id && !fdHits.has(id)) fdHits.set(id, pid); }
-    const argId = extractCliResumeId(opts.tool, proc.argv);
-    if (argId && !argvHits.has(argId)) argvHits.set(argId, pid);
+    if (isToolProcessArgv(opts.tool, proc.argv) && startMatches(pid, proc)) {
+      cliPids.push(pid);
+      const argId = extractCliResumeId(opts.tool, proc.argv);
+      if (argId && !argvHits.has(argId)) argvHits.set(argId, pid);
+    }
   }
-  const chosen = fdHits.size > 0 ? { source: "fd" as const, hits: fdHits } : { source: "argv" as const, hits: argvHits };
-  if (chosen.hits.size === 1) { const only = chosen.hits.entries().next().value; if (only) return { state: "found", convId: only[0], source: chosen.source, pid: only[1] }; }
-  if (chosen.hits.size > 1) return { state: "ambiguous", candidates: [...chosen.hits.keys()].sort() };
-  return { state: "unknown", reason: "no unique conversation id bound to pane pid" };
+  const one = (hits: Map<string, number>, source: "fd" | "argv"): PaneConvResolution | undefined => {
+    if (hits.size === 1) { const only = hits.entries().next().value; if (only) return { state: "found", convId: only[0], source, pid: only[1] }; }
+    if (hits.size > 1) return { state: "ambiguous", candidates: [...hits.keys()].sort() };
+    return undefined;
+  };
+  return one(fdHits, "fd") ?? one(argvHits, "argv") ?? storeFallback() ?? { state: "unknown", reason: "no unique conversation id bound to pane pid" };
+
+  function storeFallback(): PaneConvResolution | undefined {
+    if (expectedCwd === undefined || cliPids.length !== 1) return undefined;
+    const pid = cliPids[0]!, boot = opts.bootTimeMs ?? readBootTimeMs(), ticks = byPid.get(pid)?.startTimeTicks;
+    if (boot === undefined || ticks === undefined) return undefined;
+    const startMs = boot + (ticks / CLOCK_TICKS_PER_SECOND) * 1000;
+    const { files, complete } = opts.listStoreFiles ? { files: opts.listStoreFiles(roots), complete: true } : defaultListStoreFiles(roots);
+    if (!complete) return undefined;
+    const ids = new Set<string>();
+    for (const f of files) if (f.mtimeMs >= startMs) { const id = convIdFromStorePath(opts.tool as NonClaudePaneTool, f.path, roots); if (id) ids.add(id); }
+    return ids.size === 1 ? { state: "found", convId: [...ids][0]!, source: "store", pid } : undefined;
+  }
 }
 
 /** Refresh a registry row's convId from its live pane PID tree (no-op on unknown/ambiguous). */
