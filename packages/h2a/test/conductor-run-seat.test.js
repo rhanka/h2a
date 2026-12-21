@@ -97,8 +97,8 @@ function fixture(t) {
       heartbeatAt: overrides.heartbeatAt ?? ts,
       interests: { scopes: [], negotiations: [] },
       subscribedTopics: [],
-      pid: process.pid,
-      startTime,
+      pid: overrides.pid ?? process.pid,
+      startTime: overrides.startTime ?? startTime,
       bootId: BOOT,
       providerTransport: overrides.providerTransport ?? "stdio",
       ...(overrides.providerEvidence ? { providerEvidence: overrides.providerEvidence } : {}),
@@ -276,8 +276,217 @@ test("child/background markers are refused and seatConductorForRun seats a newly
   setTimeout(() => f.livePresence(f.newHolder, { startedAt: new Date().toISOString() }), 50);
   const res = await seatConductorForRun({
     phase: "seat", root: f.root, profile: "codex", cwd: f.mainRepo,
+    launched: { slug: "fixture-new", pid: process.pid },
     launchStartedAtMs, waitMs: 2_000, pollMs: 25, env: OPERATOR_ENV
   });
   assert.equal(res.seated, true);
   assert.equal(f.elect().conductor, f.newHolder.instance);
+});
+
+const journalBytes = f => { try { return readFileSync(f.file, "utf8"); } catch { return ""; } };
+const activeGrantGrantees = f => {
+  const events = listConductorClaims(f.root);
+  const revoked = new Set(events.filter(e => e.type === "revoke").map(e => e.grantId));
+  return events.filter(e => e.type === "grant" && !revoked.has(e.decisionId)).map(e => e.grantee.instance);
+};
+const writeGrantorKey = (f, who) => {
+  const kp = identityKeyPaths(f.root, who.instance);
+  mkdirSync(dirname(kp.privateKeyPath), { recursive: true, mode: 0o700 });
+  writeFileSync(kp.privateKeyPath, who.privateKeyPem, { mode: 0o600 });
+  chmodSync(kp.privateKeyPath, 0o600);
+};
+
+test("RV-1247 MF1: grantConductorSeat refuses a second active grant for a different grantee", t => {
+  const f = fixture(t);
+  const past = new Date(Date.now() - 3_000).toISOString();
+  f.livePresence(f.oldHolder, { startedAt: past });
+  f.livePresence(f.newHolder, { startedAt: past });
+  const signer = { instance: f.grantor.instance, privateKeyPem: f.grantor.privateKeyPem };
+  const t0 = Date.now() - 2_000;
+  grantConductorSeat({ root: f.root, grantor: signer, instance: f.oldHolder.instance, workspacePath: f.mainRepo, reason: "first seat", env: OPERATOR_ENV, now: () => t0 });
+  const before = journalBytes(f);
+  assert.throws(
+    () => grantConductorSeat({ root: f.root, grantor: signer, instance: f.newHolder.instance, workspacePath: f.mainRepo, reason: "second seat", env: OPERATOR_ENV, now: () => t0 + 500 }),
+    /operator-grant-conflict/
+  );
+  assert.equal(journalBytes(f), before, "refused grant must not append");
+  assert.deepEqual(activeGrantGrantees(f), [f.oldHolder.instance]);
+  assert.equal(f.elect().conductor, f.oldHolder.instance);
+  // Renewal for the same grantee stays allowed.
+  grantConductorSeat({ root: f.root, grantor: signer, instance: f.oldHolder.instance, workspacePath: f.mainRepo, reason: "renew seat", env: OPERATOR_ENV, now: () => t0 + 1_000 });
+  assert.equal(f.elect().conductor, f.oldHolder.instance);
+});
+
+test("RV-1247 MF1/MF2: a grant raced into a transfer leaves exactly one active grant and a parseable journal", async t => {
+  const f = fixture(t);
+  const intruder = { instance: "claude:intruder:777777777777", agentUuid: "77777777-7777-4777-8777-777777777777", ...keypair(), sessionId: "sess:intruder" };
+  f.register(intruder, ["AGENTS"]);
+  f.livePresence(f.oldHolder, { startedAt: new Date(Date.now() - 3_000).toISOString() });
+  const signer = { instance: f.grantor.instance, privateKeyPem: f.grantor.privateKeyPem };
+  const oldGrant = grantConductorSeat({ root: f.root, grantor: signer, instance: f.oldHolder.instance, workspacePath: f.mainRepo, reason: "initial seat", env: OPERATOR_ENV, now: () => Date.now() - 2_000 });
+  f.livePresence(f.newHolder);
+  f.livePresence(intruder);
+  let caught;
+  try {
+    transferConductorSeat({
+      root: f.root, instance: f.newHolder.instance, workspacePath: f.mainRepo, env: OPERATOR_ENV,
+      beforeGrant: () => grantConductorSeat({ root: f.root, grantor: signer, instance: intruder.instance, workspacePath: f.mainRepo, reason: "raced seat", env: OPERATOR_ENV, now: () => Date.now() + 50 })
+    });
+  } catch (error) { caught = error; }
+  assert.ok(caught, "transfer must fail when a raced grant wins the seat");
+  assert.match(caught.message, /conductor-transfer-partial/);
+  assert.ok(caught.message.includes(oldGrant.grantId), "partial error names the committed revoke by grant id");
+  assert.deepEqual(activeGrantGrantees(f), [intruder.instance], "exactly one active grant survives the race");
+  await new Promise(resolve => setTimeout(resolve, 60));
+  assert.equal(f.elect().conductor, intruder.instance);
+});
+
+test("RV-1247 MF2: a grant failure after revoke restores the previous conductor and names committed steps", t => {
+  const f = fixture(t);
+  f.livePresence(f.oldHolder, { startedAt: new Date(Date.now() - 3_000).toISOString() });
+  const signer = { instance: f.grantor.instance, privateKeyPem: f.grantor.privateKeyPem };
+  const oldGrant = grantConductorSeat({ root: f.root, grantor: signer, instance: f.oldHolder.instance, workspacePath: f.mainRepo, reason: "initial seat", env: OPERATOR_ENV, now: () => Date.now() - 2_000 });
+  f.livePresence(f.newHolder);
+  let caught;
+  try {
+    transferConductorSeat({
+      root: f.root, instance: f.newHolder.instance, workspacePath: f.mainRepo, env: OPERATOR_ENV,
+      beforeGrant: () => f.store.revokeInstanceKey(f.newHolder.instance, f.newHolder.publicKeyPem, { reason: "force grant failure" })
+    });
+  } catch (error) { caught = error; }
+  assert.ok(caught, "transfer must fail when the grant leg fails");
+  assert.match(caught.message, /conductor-transfer-partial/);
+  assert.ok(caught.message.includes(oldGrant.grantId), "partial error names the revoked grant id");
+  assert.ok(caught.message.includes(f.oldHolder.instance), "partial error names the restored grantee");
+  assert.equal(f.elect().conductor, f.oldHolder.instance, "failed grant must not retire the old conductor");
+  assert.deepEqual(activeGrantGrantees(f), [f.oldHolder.instance]);
+});
+
+test("RV-1247 MF2: transfer pre-checks the grant before retiring the old conductor (byte-identical journal)", t => {
+  const f = fixture(t);
+  f.livePresence(f.oldHolder, { startedAt: new Date(Date.now() - 3_000).toISOString() });
+  const signer = { instance: f.grantor.instance, privateKeyPem: f.grantor.privateKeyPem };
+  grantConductorSeat({ root: f.root, grantor: signer, instance: f.oldHolder.instance, workspacePath: f.mainRepo, reason: "initial seat", env: OPERATOR_ENV, now: () => Date.now() - 2_000 });
+  // No live presence for the new holder: the grant leg cannot succeed.
+  const before = journalBytes(f);
+  assert.throws(
+    () => transferConductorSeat({ root: f.root, instance: f.newHolder.instance, workspacePath: f.mainRepo, env: OPERATOR_ENV }),
+    /trust-presence-not-live/
+  );
+  assert.equal(journalBytes(f), before, "no release or revoke may commit when the grant pre-check fails");
+  assert.equal(f.elect().conductor, f.oldHolder.instance);
+});
+
+test("RV-1247 MF3: unauthorized or self grantor is refused before any append (byte-identical journal)", async t => {
+  const f = fixture(t);
+  writeGrantorKey(f, f.newHolder); // AGENTS-only session holding its own key
+  f.livePresence(f.newHolder);
+  const before = journalBytes(f);
+  await assert.rejects(
+    () => seatConductorForRun({ phase: "preflight", root: f.root, profile: "codex", cwd: f.mainRepo, env: { ...OPERATOR_ENV, H2A_INSTANCE: f.newHolder.instance } }),
+    /CONTROL role or pinned grantor key/
+  );
+  assert.throws(
+    () => resolveConductorGrantor(f.root, f.store, { grantorInstance: f.newHolder.instance }),
+    /CONTROL role or pinned grantor key/
+  );
+  assert.throws(
+    () => transferConductorSeat({ root: f.root, instance: f.newHolder.instance, workspacePath: f.mainRepo, grantor: { instance: f.newHolder.instance, privateKeyPem: f.newHolder.privateKeyPem }, env: OPERATOR_ENV }),
+    /CONTROL role or pinned grantor key|operator-grant-self-forbidden/
+  );
+  // Self-grant by an otherwise authorized CONTROL grantor is also refused pre-append.
+  assert.throws(
+    () => transferConductorSeat({ root: f.root, instance: f.grantor.instance, workspacePath: f.mainRepo, grantor: { instance: f.grantor.instance, privateKeyPem: f.grantor.privateKeyPem }, env: OPERATOR_ENV }),
+    /operator-grant-self-forbidden/
+  );
+  assert.equal(journalBytes(f), before, "authority failures must not append");
+});
+
+test("RV-1247 MF4: seat phase seats the exact launched pid for alias profiles and ignores decoys", async t => {
+  const f = fixture(t);
+  const aliasHolder = { instance: "claude:alias:555555555555", agentUuid: "55555555-5555-4555-8555-555555555555", ...keypair(), sessionId: "sess:alias" };
+  const decoy = { instance: "claude:decoy:666666666666", agentUuid: "66666666-6666-4666-8666-666666666666", ...keypair(), sessionId: "sess:decoy" };
+  f.register(aliasHolder, ["AGENTS"]);
+  f.register(decoy, ["AGENTS"]);
+  const ppidStart = observeProcess(process.ppid).startTime;
+  f.livePresence(decoy, { pid: process.ppid, startTime: ppidStart, startedAt: new Date(Date.now() - 60_000).toISOString(), heartbeatAt: new Date().toISOString() });
+  f.livePresence(aliasHolder);
+  const res = await seatConductorForRun({
+    phase: "seat", root: f.root, profile: "claude-code", cwd: f.mainRepo,
+    launched: { slug: "fixture-alias", pid: process.pid }, waitMs: 2_000, pollMs: 25, env: OPERATOR_ENV
+  });
+  assert.equal(res.grant.grantee.instance, aliasHolder.instance, "alias profile must seat the launched pid, not the decoy");
+  assert.equal(f.elect().conductor, aliasHolder.instance);
+  await assert.rejects(
+    () => seatConductorForRun({ phase: "seat", root: f.root, profile: "claude-code", cwd: f.mainRepo, waitMs: 300, pollMs: 25, env: OPERATOR_ENV }),
+    /conductor-seat-identity/,
+    "seat phase without launched identity must fail closed"
+  );
+});
+
+test("RV-1247 MF4: non-agent profiles are refused in preflight", async t => {
+  const f = fixture(t);
+  await assert.rejects(
+    () => seatConductorForRun({ phase: "preflight", root: f.root, profile: "shell", cwd: f.mainRepo, env: OPERATOR_ENV }),
+    /conductor-profile-unsupported/
+  );
+});
+
+test("RV-1247 nit: transfer refuses a tampered active grant instead of reporting seated", t => {
+  const f = fixture(t);
+  f.livePresence(f.oldHolder, { startedAt: new Date(Date.now() - 3_000).toISOString() });
+  const signer = { instance: f.grantor.instance, privateKeyPem: f.grantor.privateKeyPem };
+  grantConductorSeat({ root: f.root, grantor: signer, instance: f.oldHolder.instance, workspacePath: f.mainRepo, reason: "initial seat", env: OPERATOR_ENV, now: () => Date.now() - 2_000 });
+  const rows = journalBytes(f).trim().split("\n").map(line => JSON.parse(line));
+  const grantRow = rows.find(r => r.type === "grant");
+  grantRow.signature.value = (grantRow.signature.value.startsWith("A") ? "B" : "A") + grantRow.signature.value.slice(1);
+  const tampered = rows.map(r => JSON.stringify(r)).join("\n") + "\n";
+  writeFileSync(f.file, tampered, { mode: 0o600 });
+  f.livePresence(f.newHolder);
+  assert.throws(
+    () => transferConductorSeat({ root: f.root, instance: f.newHolder.instance, workspacePath: f.mainRepo, env: OPERATOR_ENV }),
+    /operator-grant-invalid/
+  );
+  assert.equal(journalBytes(f), tampered, "invalid grant state must fail closed with no append");
+});
+
+test("RV-1247 gap: grantConductorSeat without a path chooses the unique main root directly", t => {
+  const f = fixture(t);
+  f.livePresence(f.newHolder, { workspacePath: f.linkedWt, sessionId: "sess:wt" });
+  f.livePresence(f.newHolder, { workspacePath: f.mainRepo, sessionId: "sess:main" });
+  const grant = grantConductorSeat({
+    root: f.root, grantor: { instance: f.grantor.instance, privateKeyPem: f.grantor.privateKeyPem },
+    instance: f.newHolder.instance, sessionId: "sess:main", reason: "direct grant", env: OPERATOR_ENV
+  });
+  assert.equal(grant.workspaceId, f.workspaceId);
+  assert.equal(f.elect().conductor, f.newHolder.instance);
+});
+
+test("RV-1247 eviction naming: preflight names the live grant holder it will retire", async t => {
+  const f = fixture(t);
+  f.livePresence(f.oldHolder, { startedAt: new Date(Date.now() - 3_000).toISOString() });
+  const oldGrant = grantConductorSeat({
+    root: f.root, grantor: { instance: f.grantor.instance, privateKeyPem: f.grantor.privateKeyPem },
+    instance: f.oldHolder.instance, workspacePath: f.mainRepo, reason: "initial seat", env: OPERATOR_ENV, now: () => Date.now() - 2_000
+  });
+  const before = journalBytes(f);
+  const info = await seatConductorForRun({ phase: "preflight", root: f.root, profile: "codex", cwd: f.mainRepo, env: OPERATOR_ENV });
+  assert.deepEqual(info.evictingGrantees, [{ grantId: oldGrant.grantId, grantee: f.oldHolder.instance }]);
+  assert.equal(journalBytes(f), before, "preflight naming must not mutate the journal");
+});
+
+test("RV-1247 gap: preflight refuses a standing claim whose liveness is unprovable without mutating the journal", async t => {
+  const f = fixture(t);
+  f.seedRow({
+    version: 1, decisionId: randomUUID(), type: "claim",
+    workspaceId: f.workspaceId, gitCommonDir: f.gitCommonDir,
+    instance: f.oldHolder.instance, at: "2026-01-01T00:00:00.000Z",
+    sessionId: f.oldHolder.sessionId
+  });
+  const before = journalBytes(f);
+  await assert.rejects(
+    () => seatConductorForRun({ phase: "preflight", root: f.root, profile: "codex", cwd: f.mainRepo, env: OPERATOR_ENV }),
+    /conductor-claim-liveness-unknown/
+  );
+  assert.equal(journalBytes(f), before);
 });

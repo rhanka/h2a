@@ -3391,6 +3391,7 @@ export type SeatConductorHook = (input: {
   readonly profile: string;
   readonly cwd: string;
   readonly workspace?: string;
+  readonly launched?: { readonly slug?: string; readonly pid?: number; readonly workerPid?: number };
   readonly launchStartedAtMs?: number;
 }) => Promise<unknown>;
 
@@ -7538,10 +7539,15 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
         const conductorLaunchStartedAtMs = Date.now();
         if (opts.conductor) {
           try {
-            await seatConductor!({
+            const info = await seatConductor!({
               phase: "preflight", root: conductorRoot, profile, cwd,
               ...(opts.workspace ? { workspace: opts.workspace } : {}),
-            });
+            }) as { evictingGrantees?: Array<{ grantId?: string; grantee?: string }> } | undefined;
+            for (const evicting of info?.evictingGrantees ?? []) {
+              process.stderr.write(
+                `[h2a] --conductor will retire current conductor ${evicting.grantee} (grant ${evicting.grantId})\n`,
+              );
+            }
           } catch (error) {
             process.stderr.write(`[h2a] --conductor preflight failed: ${(error as Error).message}\n`);
             process.exitCode = 2;
@@ -8230,6 +8236,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
             ...(agentPane !== undefined ? { pane: agentPane } : {}),
             h2aSidecar: h2aSidecarStarted,
             ...(pid !== undefined ? { pid } : {}),
+            ...(workerPid !== undefined ? { workerPid } : {}),
             ...(outputLog !== undefined ? { outputLog } : {}),
             ...(resultJson !== undefined ? { resultJson } : {}),
             ...(promptDelivery !== undefined ? { promptDelivery } : {}),
@@ -8316,13 +8323,29 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
             const seated = await seatConductor!({
               phase: "seat", root: conductorRoot, profile, cwd,
               ...(opts.workspace ? { workspace: opts.workspace } : {}),
+              launched: {
+                slug: only.slug,
+                ...(only.pid !== undefined ? { pid: only.pid } : {}),
+                ...(only.workerPid !== undefined ? { workerPid: only.workerPid } : {}),
+              },
               launchStartedAtMs: conductorLaunchStartedAtMs,
-            }) as { grant?: { grantId?: string; grantee?: { instance?: string } }; released?: unknown[]; revoked?: unknown[]; superseded?: unknown[] } | undefined;
+            }) as {
+              grant?: { grantId?: string; grantee?: { instance?: string } };
+              released?: Array<{ instance?: string }>;
+              revoked?: Array<{ grantId?: string; grantee?: string }>;
+              superseded?: Array<{ instance?: string }>;
+            } | undefined;
             if (seated?.grant?.grantee?.instance) {
+              const retired = [
+                ...(seated.released ?? []).map(r => `released ${r.instance}`),
+                ...(seated.revoked ?? []).map(r => `revoked grant ${r.grantId} (${r.grantee})`),
+                ...(seated.superseded ?? []).map(r => `superseded ${r.instance}`),
+              ];
               process.stderr.write(
                 `[h2a] conductor seat granted to ${seated.grant.grantee.instance} ` +
-                `(grant: ${seated.grant.grantId}, released: ${seated.released?.length ?? 0}, ` +
-                `revoked: ${seated.revoked?.length ?? 0}, superseded: ${seated.superseded?.length ?? 0})\n`,
+                `(grant: ${seated.grant.grantId}` +
+                (retired.length > 0 ? `; retired: ${retired.join("; ")}` : "") +
+                `)\n`,
               );
             }
           } catch (error) {
