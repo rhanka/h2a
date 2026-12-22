@@ -448,6 +448,7 @@ import { operatorBreak as operatorBreakToCore } from "./identity-operator-break.
 // load-time edge of this barrel — isolated installs of this package have
 // no core beside them.
 import { guardConvWriters } from "./conv-guard.js";
+import { intoFlagRefusal, swapPaneTool } from "./run-into.js";
 import { nativeAgentPresence, NativeSessionEmptyPtyError } from "./native-agent-presence.js";
 import {
   handleClaudeHook,
@@ -7138,6 +7139,10 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
       "keep Claude's native tools under --gw (default; overrides a pinned --bare on resume/restore)",
     )
     .option(
+      "--into <pane>",
+      "replace the tool in an existing pane (native PTY or tmux session) and update its registry/pin entries in place; the pane keeps its host, name and session class",
+    )
+    .option(
       "--launch-budget-ms <ms>",
       "serialized start queue and launch wait budget in milliseconds",
     )
@@ -7170,6 +7175,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
           noGw?: boolean;
           bare?: boolean;
           noBare?: boolean;
+          into?: string;
           launchBudgetMs?: string;
           idleTimeoutMs?: string;
           maxDurationMs?: string;
@@ -7300,6 +7306,18 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
           process.exitCode = 2;
           return;
         }
+        if (opts.into !== undefined) {
+          const refusal = intoFlagRefusal({
+            headless: opts.headless, vibeHeadless, promptStdin: opts.promptStdin,
+            count: opts.count, name: opts.name, background: opts.background,
+            tmux: opts.tmux, json: opts.json, launchBudgetMs: opts.launchBudgetMs,
+          });
+          if (refusal) {
+            process.stderr.write(`[h2a] ${refusal}\n`);
+            process.exitCode = 2;
+            return;
+          }
+        }
         if (vibeHeadless) {
           if (opts.role !== undefined && opts.role !== "build" && opts.role !== "review") {
             process.stderr.write("[h2a] Vibe headless is reserved for delegated builds and reviews\n");
@@ -7345,6 +7363,80 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
               phase: "pre-creation",
             })}\n`,
           );
+        }
+        if (opts.into !== undefined) {
+          const runModel = opts.model !== undefined ? (resolveGatewayModelAlias(opts.model) ?? opts.model) : undefined;
+          const launchGatewayMode = resolveResumedGatewayMode(profile, gatewayMode, undefined, undefined);
+          // Persist the new launch's pins like enrollFromRun; `bare` is only
+          // known after gateway env injection inside buildArgs, so it fills
+          // this shared holder before the registry retool reads it.
+          const launchPins: {
+            model?: string; effort?: string; bare?: boolean;
+            gatewayMode?: "gateway" | "direct"; gatewayProvenance?: "explicit";
+          } = {
+            ...(runModel && (profile === "muse" || profile === "claude") ? { model: runModel } : {}),
+            ...(opts.effort && profile === "muse" ? { effort: opts.effort } : {}),
+            ...(gatewayMode !== "auto" ? { gatewayMode: launchGatewayMode, gatewayProvenance: "explicit" as const } : {}),
+          };
+          let swapped: Awaited<ReturnType<typeof swapPaneTool>>;
+          try {
+          swapped = await swapPaneTool({
+            pane: opts.into,
+            profile,
+            command: localCliCommand(profile),
+            ...(path ? { cwd: resolve(path) } : {}),
+            ...(opts.resume !== undefined ? { convId: opts.resume } : {}),
+            ...(opts.force ? { force: true } : {}),
+            launchPins,
+            fetchRemoteSessions: async () => {
+              const url = getConfiguredRemoteOptional();
+              return url ? await listRemoteSessions(url) : [];
+            },
+            prepareResume: (targetCwd) => prepareClaudeResumeRestore(profile, opts.resume, [], targetCwd),
+            buildArgs: async (targetCwd, targetName) => {
+              await injectLlmMeshGatewayEnv(launchGatewayMode, true, targetName, profile);
+              const preflight = resolveHumanTrustPreflight(profile, targetCwd);
+              const useBare = resolveClaudeBare(profile, bareChoiceFromOptions(opts));
+              if (profile === "claude") launchPins.bare = useBare;
+              const base = structuredLaunch && isAgentLaunchProfile(profile)
+                ? buildAgentLaunchArgs({
+                    profile,
+                    ...(opts.agent !== undefined ? { agent: opts.agent } : {}),
+                    ...(runModel !== undefined ? { model: runModel } : {}),
+                    ...(opts.effort !== undefined ? { effort: opts.effort as AgentLaunchEffort } : {}),
+                    ...(opts.resume !== undefined ? { resumeId: opts.resume } : {}),
+                    ...(useBare ? { bare: true } : {}),
+                    ...(isD2ProxiedClaude(profile, launchGatewayMode) ? { gatewayProxied: true, cwd: targetCwd } : {}),
+                  })
+                : opts.resume
+                  ? localResumeArgs(profile, opts.resume, { bare: useBare, manual: isD2ProxiedClaude(profile, launchGatewayMode), cwd: targetCwd })
+                  : localStartArgs(profile, { bare: useBare, manual: isD2ProxiedClaude(profile, launchGatewayMode), cwd: targetCwd });
+              return [...base, ...trustPreflightArgs(preflight)];
+            },
+          });
+          } catch (error) {
+            process.stderr.write(`[h2a] cannot swap into ${opts.into}: ${(error as Error).message}\n`);
+            process.exitCode = 1;
+            return;
+          }
+          if (!swapped.ok) {
+            process.stderr.write(swapped.swapped
+              ? `[h2a] warning: ${swapped.reason}\n`
+              : `[h2a] cannot swap into ${opts.into}: ${swapped.reason}\n`);
+            process.exitCode = 1;
+            return;
+          }
+          if (swapped.pinResult && !swapped.pinResult.ok) {
+            process.stderr.write(`[h2a] warning: registry updated, but config pin update failed: ${swapped.pinResult.reason}\n`);
+          }
+          for (const warning of swapped.warnings ?? []) {
+            process.stderr.write(`[h2a] warning: ${warning}\n`);
+          }
+          process.stderr.write(`[h2a] swapped ${swapped.name} (${swapped.entry.id}) to ${swapped.entry.tool}${swapped.entry.convId ? ` (--resume ${swapped.entry.convId})` : ""}\n`);
+          if (opts.attach !== false) {
+            process.exitCode = swapped.host === "native" ? attachNativeSession(swapped.name) : attachLocalSession(swapped.name);
+          }
+          return;
         }
         const sessionHost: SessionHostKind = resolveSessionHostKind(opts);
         if (sessionHost === "local-tmux") {
