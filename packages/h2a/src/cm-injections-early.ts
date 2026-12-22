@@ -19,11 +19,13 @@ import { fileURLToPath } from "node:url";
 import {
   hostPathsFromPackageRoot,
   registerHostPaths,
+  registerProviderEvidence,
   registerTrackMcp,
   registerWebjobs,
   registerWebjobsAuth,
   registerWebjobsProc,
 } from "@sentropic/cluster-mesh/workstation/local/h2a";
+import type { H2aProviderEvidenceModulePort } from "@sentropic/cluster-mesh/workstation/local/h2a";
 import { requireEsm } from "./require-esm.js";
 import { TRACK_READ_TOOL_DESCRIPTORS, callTrackReadTool } from "@sentropic/track/mcp";
 
@@ -32,12 +34,9 @@ import { TRACK_READ_TOOL_DESCRIPTORS, callTrackReadTool } from "@sentropic/track
 // `@sentropic/h2a` root (holding `dist/`, `focus-kit/`, `registry/`,
 // `vendor/`, `focus-app/`) is one level up.
 const packageRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
-registerHostPaths({
-  ...hostPathsFromPackageRoot(packageRoot),
-  // Focus build workers are fresh Node processes: this preload registers the
-  // same seams there before the worker entry evaluates.
-  workerPreload: join(packageRoot, "dist", "cm-injections.js"),
-});
+// The helper also derives `workerPreload` (`dist/cm-injections.js`): Focus build
+// workers are fresh Node processes and register the same seams through it.
+registerHostPaths(hostPathsFromPackageRoot(packageRoot));
 registerTrackMcp({
   descriptors: TRACK_READ_TOOL_DESCRIPTORS,
   callTool: (source, name, args) => callTrackReadTool(source as Parameters<typeof callTrackReadTool>[0], name, args),
@@ -49,3 +48,17 @@ const lazyModule = <T extends object>(specifier: string): T =>
 registerWebjobs(lazyModule("@sentropic/h2a-runtime/subcontractors/webjobs"));
 registerWebjobsAuth(lazyModule("@sentropic/h2a-runtime/subcontractors/webjobs-auth"));
 registerWebjobsProc(lazyModule("@sentropic/h2a-runtime/subcontractors/webjobs-proc"));
+// Synchronous: `createMcpServer` reads `directProvider` while it is created, and
+// a session opened in the same tick must already carry provider proof. The
+// runtime peer stays optional, so only an absent peer degrades to "no proof";
+// any other load failure stops the server.
+registerProviderEvidence({
+  get directProvider() {
+    try {
+      return requireEsm<H2aProviderEvidenceModulePort>("@sentropic/h2a-runtime/provider-evidence").directProvider;
+    } catch (error) {
+      if (!["ERR_MODULE_NOT_FOUND", "ERR_PACKAGE_PATH_NOT_EXPORTED"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error;
+      return undefined;
+    }
+  },
+} as H2aProviderEvidenceModulePort);

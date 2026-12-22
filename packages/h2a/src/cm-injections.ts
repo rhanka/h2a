@@ -1,7 +1,7 @@
 /**
  * Composition root for the cluster-mesh local runtime (big-bang P9).
  *
- * Registers the 18 host-injected seams (17 in P8 + registerHostPaths in P8b, via the early leaf) of
+ * Registers the 20 host-injected seams (load-time ones via the early leaf) of
  * `@sentropic/cluster-mesh/workstation/local/h2a` with their h2a
  * implementations (see P9-wiring), then calls `assertInjected()` so boot
  * fails fast when a seam is missing. Import this module for its side
@@ -19,8 +19,9 @@
  * eagerly. Registration is fully synchronous.
  */
 import "./cm-injections-early.js";
+import { createRequire } from "node:module";
 import { requireEsm } from "./require-esm.js";
-import type { H2aLaneScopeAdapterModulePort, H2aRuntimePort, ProviderEvidenceLoader } from "@sentropic/cluster-mesh/workstation/local/h2a";
+import type { H2aLaneScopeAdapterModulePort, H2aRuntimePort } from "@sentropic/cluster-mesh/workstation/local/h2a";
 import {
   assertInjected,
   registerConductorTrustLoader,
@@ -30,10 +31,11 @@ import {
   registerFocusThemeValidator,
   registerH2aRuntimeLoader,
   registerHostOperatorNoticesReader,
+  registerHumanOutputLoader,
   registerLaneScopeAdapterLoader,
   registerMcpDelegationAttestationsReader,
   registerMcpServe,
-  registerProviderEvidenceLoader,
+  registerPeerPackageResolver,
   registerTrackEngine,
   registerTrackRegistryManifest,
 } from "@sentropic/cluster-mesh/workstation/local/h2a";
@@ -72,10 +74,11 @@ registerFocusDossierValidator({
     ...args as Parameters<ReturnType<typeof focusValidate>["validateDecisionDossierDocument"]>),
 });
 registerH2aRuntimeLoader(async () => (await import("@sentropic/h2a-runtime")) as unknown as H2aRuntimePort);
-// Synchronous on purpose: `createMcpServer` observes the direct parent when a
-// session opens, possibly in the same tick. The port type only admits a promise;
-// the cast goes away once cluster-mesh accepts a synchronous module.
-registerProviderEvidenceLoader((() => requireEsm("@sentropic/h2a-runtime/provider-evidence")) as unknown as ProviderEvidenceLoader);
+registerHumanOutputLoader(() => import("@sentropic/h2a-runtime/human-output"));
+// Peers resolve in h2a scope, never in cluster-mesh scope: isolated installs only
+// link them next to h2a.
+const hostRequire = createRequire(import.meta.url);
+registerPeerPackageResolver((specifier) => hostRequire.resolve(specifier));
 registerLaneScopeAdapterLoader(
   async () => (await import("@sentropic/h2a-runtime/lane-scope-adapter")) as unknown as H2aLaneScopeAdapterModulePort);
 registerConductorTrustLoader(() => import("@sentropic/h2a-runtime/conductor-trust"));

@@ -37,7 +37,7 @@ try {
     await import("./bin-heavy.js");
   } else {
   // MCP/central paths reach the cluster-mesh local runtime directly:
-  // register the 17 injected seams (fail-fast) before loading it.
+  // register the injected seams (fail-fast) before loading it.
   await import("./cm-injections.js");
   const { canonicalCentralRoot, centralAttachOnly, centralRoutingEnabled, shouldUseCentralMcp } = await import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central-policy");
   const { runCentralShim } = await import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central-shim");
