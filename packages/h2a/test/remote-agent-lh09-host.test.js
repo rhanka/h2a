@@ -21,6 +21,7 @@ import {
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { movedPath } from "../../../scripts/moved-source.mjs";
 
 import {
   CoalescedRangeIndex,
@@ -1018,12 +1019,14 @@ test("LH-09b host #22: Agent tué par SIGKILL entre écriture hôte et ack pair 
   t.after(() => { try { server2.close(); } catch { /* ignore */ } });
 
   const workerScript = join(fx.root, "agent-worker.mjs");
-  const distIndex = join(REPO_ROOT, "packages", "h2a", "dist", "runtime", "remote-agent", "index.js");
+  const hostInjections = join(REPO_ROOT, "packages", "h2a", "dist", "cm-injections.js");
+  const distIndex = movedPath("runtime/remote-agent/index.js");
   const runtimeInv = join(RUNTIME_DIST, "native-terminal", "remote-inventory.js");
   const peerHelperPath = join(REPO_ROOT, "packages", "h2a", "test", "helpers", "remote-trunk-peer.js");
   writeFileSync(
     workerScript,
     `import { createConnection } from "node:net";
+import ${JSON.stringify(hostInjections)};
 import {
   CoalescedRangeIndex,
   createCatalogueProjector,

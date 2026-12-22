@@ -35,7 +35,7 @@ function seatEnrolled(qhome) {
 }
 
 async function shippedManifestEmpty() {
-  const q = await import(join(H2A, "dist/runtime/mcp-central-qualification.js"));
+  const q = await import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central-qualification");
   return q.claudeQualificationManifest.clients.length === 0;
 }
 

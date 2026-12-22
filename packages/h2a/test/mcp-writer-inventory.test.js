@@ -4,7 +4,8 @@
 // section 9.5: "no new process takes a store lock without an entry in the
 // writer inventory and an architect review".
 //
-// The gate scans packages/h2a/src for direct call sites of the store-lock
+// The gate scans packages/h2a/src, and the h2a runtime that moved to
+// @sentropic/cluster-mesh (installed package), for direct call sites of the store-lock
 // primitives and requires every file that has one to be mapped, with its
 // process role, in docs/contracts/writer-inventory.json. A file with lock call
 // sites and no inventory entry fails CI: that is a new writer. An inventory
@@ -23,9 +24,10 @@
 // (plan row MR-22: "0 (test)").
 import assert from "node:assert/strict";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
-import { join } from "node:path";
+import { extname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { MOVED_ROOT } from "../../../scripts/moved-source.mjs";
 
 const root = fileURLToPath(new URL("../../../", import.meta.url));
 const SRC = "packages/h2a/src";
@@ -65,10 +67,18 @@ function walk(dir, out) {
     const path = join(dir, entry.name);
     if (entry.isDirectory()) {
       if (!SKIP_DIRS.has(entry.name)) walk(path, out);
-    } else if (/\.(ts|js|mjs)$/.test(entry.name) && !/\.(test|spec)\./.test(entry.name)) {
+    } else if (/\.(ts|js|mjs)$/.test(entry.name) && !/\.(test|spec)\.|\.d\.ts$/.test(entry.name)) {
       out.push(path);
     }
   }
+}
+
+// The inventory names source files; a compiled module maps back to its source
+// extension through the source map published next to it.
+function sourceName(file, rel) {
+  if (!existsSync(`${file}.map`)) return rel;
+  const [source] = JSON.parse(readFileSync(`${file}.map`, "utf8")).sources;
+  return rel.slice(0, -extname(rel).length) + extname(source);
 }
 
 // Direct call sites only: the primitive name must not be preceded by a dot or
@@ -80,7 +90,7 @@ export function scanCallSites(srcRoot) {
   const re = new RegExp(`(?<![.\\w])(${PRIMITIVES.join("|")})\\s*\\(`, "g");
   const sites = new Map();
   for (const file of files) {
-    const rel = file.slice(srcRoot.length + 1).split("\\").join("/");
+    const rel = sourceName(file, file.slice(srcRoot.length + 1).split("\\").join("/"));
     if (DEFINITION_FILES.has(rel)) continue;
     const text = readFileSync(file, "utf8");
     const counts = {};
@@ -143,7 +153,9 @@ function readInventory() {
 test("the writer inventory exists and maps every store-lock call site to its process role", () => {
   const inventory = readInventory();
   assert.ok(inventory, `${INVENTORY} does not exist: the MR-22 writer inventory is absent`);
-  const sites = scanCallSites(join(root, SRC));
+  const moved = scanCallSites(join(root, MOVED_ROOT));
+  assert.ok(moved.size > 0, "the scan found no store-lock call site in the installed runtime; the declared scope is stale");
+  const sites = new Map([...scanCallSites(join(root, SRC)), ...moved]);
   assert.ok(sites.size > 0, "the scan found no store-lock call site; the declared scope is stale");
   const refusals = inventoryRefusals({ sites, inventory });
   assert.deepEqual(refusals, [], `writer inventory gate (INV-13, MR-22) refusals:\n  ${refusals.join("\n  ")}`);

@@ -1,10 +1,11 @@
 // AGY/Claude shared contract — VENDORED copy of
-// `packages/h2a/src/runtime/agy-claude.ts` (see agy-claude-vendor-sync.test.ts).
+// `runtime/agy-claude` of `@sentropic/cluster-mesh/workstation/local/h2a`
+// (see agy-claude-vendor-sync.test.ts).
 // Why vendored instead of imported: this module is a leaf (node builtins
 // only) that both the runtime and the core need; a cross-package import in
 // either direction creates an undeclared edge that breaks isolated installs
 // of this package (MODULE_NOT_FOUND at host startup) or an unorderable
-// typecheck cycle. Edit the CORE copy first, then sync this file exactly
+// typecheck cycle. Edit the CLUSTER-MESH copy first, then sync this file exactly
 // (the sync test fails closed on any drift).
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";

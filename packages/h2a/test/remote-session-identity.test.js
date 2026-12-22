@@ -51,6 +51,8 @@ import {
 // Fail-closed native authority: no route, no transport, §5 gates stay closed.
 // Fixtures: vendored r3 bytes under ../src/fixtures/.../authority-native/.
 
+import { readMoved } from "../../../scripts/moved-source.mjs";
+
 const HERE = dirname(fileURLToPath(import.meta.url));
 const FIX = join(
   HERE,
@@ -1745,13 +1747,12 @@ test("AUTHORITY-NATIVE: bilateral route interface pins (no handler implemented)"
     );
     assert.deepEqual(routed, []);
   }
-  const srcDir = join(HERE, "..", "src", "runtime");
   for (const rel of [
     "governance/agent-launch-seam.ts",
     "governance/authority-native.ts",
     "drive/consent-fence.ts",
   ]) {
-    const src = readFileSync(join(srcDir, rel)).toString("utf8");
+    const src = readMoved(`runtime/${rel}`);
     assert.ok(!/from\s+"node:http"/.test(src), `${rel}: no http server`);
     assert.ok(!/from\s+"node:net"/.test(src), `${rel}: no sockets`);
     assert.ok(!/WebSocket/.test(src), `${rel}: no websocket`);

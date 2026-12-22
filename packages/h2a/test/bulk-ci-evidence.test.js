@@ -164,10 +164,12 @@ test('bulk producer runs every case and seals only after successful execution an
       'scripts/ci-owned-process.mjs','packages/h2a/test/helpers/native-isolation.js','packages/h2a/test/helpers/native-isolation-core.js',
       'packages/h2a-runtime/src/scoped-temp.mjs','scripts/historical-test-ref.mjs',
       '.github/workflows/ci.yml','.github/workflows/node-qualification.yml','packages/h2a/test/bulk-ci-evidence.test.js',
-      ...['image','wire','formats','schemas'].map(n=>`packages/h2a/src/runtime/handover/${n}.js`)]) {
+      'packages/h2a/test/helpers/cm-injections-preload.js']) {
       fs.mkdirSync(join(root,file,'..'),{recursive:true});fs.copyFileSync(join(source,file),join(root,file));
     }
     fs.mkdirSync(join(root,'packages/h2a/test/helpers'),{recursive:true});
+    // The fixture suites use no cluster-mesh seam: the preload finds an empty host module.
+    fs.mkdirSync(join(root,'packages/h2a/dist'),{recursive:true});fs.writeFileSync(join(root,'packages/h2a/dist/cm-injections.js'),'export {};\n');
     for(const f of ['package-lock.json','packages/h2a/test/mh-l5-concurrency.test.js','packages/h2a/test/helpers/mh-l5-campaign.js','packages/h2a/test/helpers/mh-l5-writer.mjs'])fs.writeFileSync(join(root,f),'{}\n');
     for(const file of BULK_FILES)fs.writeFileSync(join(root,file),`import test from 'node:test';import assert from 'node:assert/strict';import{spawn}from'node:child_process';\n`+inventory[file].map((name,n)=>`test(${JSON.stringify(name)},()=>{${file===BULK_FILES[0]&&n===0?"assert.ok(!process.env.BULK_FIXTURE_FAILURE,'fixture failure');if(process.env.BULK_FIXTURE_SURVIVOR){const c=spawn(process.execPath,['-e','setInterval(()=>{},1000)'],{stdio:'ignore',env:process.env});c.unref();}":''}});`).join('\n'));
     fs.writeFileSync(join(root,'scripts/prepare-mh-test-fixtures.mjs'),`import fs from 'node:fs';import{join}from'node:path';const path=join(process.env.TMPDIR,'owned-fixture');fs.mkdirSync(path,{mode:0o700});fs.writeFileSync(join(process.env.H2A_TEST_CI_BULK_OUTPUT,'prepared.json'),JSON.stringify({fixture:path,state:join(process.env.TMPDIR,'..')}));console.log(JSON.stringify({owned:[path],env:{}}));\n`);

@@ -6,7 +6,7 @@ import {tmpdir} from 'node:os';
 import {generateKeyPairSync} from 'node:crypto';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
-import {fileURLToPath} from 'node:url';
+import {movedPath} from '../../../scripts/moved-source.mjs';
 import {OwnershipRegistry,OperationLedger} from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/ownership';
 import {currentIdentity} from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/admission';
 import {WakeJournal} from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/wake';
@@ -157,7 +157,7 @@ test('should retry a proven deferred wake but never inject from a frozen owner',
 test('should not keep a process alive on a pending wake deadline timer (B2, #938)',{timeout:15_000},async()=>{
  // A child whose only pending handle is the deadline timer must exit at
  // once when that timer is unref'd, not linger until the 4 s deadline.
- const wakePath=fileURLToPath(new URL('../src/runtime/handover/wake.js',import.meta.url));
+ const wakePath=movedPath('runtime/handover/wake.js');
  const code=`import {settleWithinDeadline} from ${JSON.stringify(wakePath)};\nsettleWithinDeadline(()=>new Promise(()=>{}),4_000).then(()=>console.log('settled'));\n`;
  const started=Date.now();
  const {stdout}=await promisify(execFile)(process.execPath,['--input-type=module','-e',code],{timeout:12_000});

@@ -7,7 +7,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PerformanceObserver } from 'node:perf_hooks';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { MOVED_ROOT, movedPath } from '../../../scripts/moved-source.mjs';
 import { authenticatedHttpRequest } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/authenticated-http';
 import { currentIdentity } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/admission';
 import { endedOwner } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/generation-end';
@@ -835,7 +836,16 @@ test('T1.3: central compact --dry-run / --restore, CLI contract, managed/unmanag
   const realPkgJson = fileURLToPath(new URL('../package.json', import.meta.url));
   fs.cpSync(realDist, join(mgImages, 'dist'), { recursive: true });
   fs.copyFileSync(realPkgJson, join(mgImages, 'package.json'));
-  const { centralCompact: managedCompact } = await import(join(mgImages, 'dist', 'runtime', 'mcp-central-operator.js'));
+  // The operator ships in cluster-mesh: the image carries its own copy, whose
+  // host paths name that image, as dist/cm-injections.js registers them.
+  const meshPackage = 'node_modules/@sentropic/cluster-mesh/package.json';
+  fs.mkdirSync(join(mgImages, MOVED_ROOT), { recursive: true });
+  fs.copyFileSync(fileURLToPath(new URL(`../../../${meshPackage}`, import.meta.url)), join(mgImages, meshPackage));
+  fs.cpSync(fileURLToPath(new URL(`../../../${MOVED_ROOT}`, import.meta.url)), join(mgImages, MOVED_ROOT),
+    { recursive: true, filter: source => fs.statSync(source).isDirectory() || source.endsWith('.js') });
+  const { hostPathsFromPackageRoot, registerHostPaths } = await import(pathToFileURL(movedPath('inject-ports.js', mgImages)));
+  registerHostPaths(hostPathsFromPackageRoot(mgImages));
+  const { centralCompact: managedCompact } = await import(pathToFileURL(movedPath('runtime/mcp-central-operator.js', mgImages)));
   const mgJson = managedCompact({
     root: mgRoot,
     runtimeBase: mgRun,

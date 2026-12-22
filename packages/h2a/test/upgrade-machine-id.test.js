@@ -6,8 +6,8 @@ import { createRequire, syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
 import ts from "typescript";
+import { readMoved } from "../../../scripts/moved-source.mjs";
 
 import {
   classifyLiveness,
@@ -22,10 +22,7 @@ const STATIC_COMMAND_ENV = { LC_ALL: "C", TZ: "UTC0" };
 let moduleCase = 0;
 
 function successionLockSource() {
-  return readFileSync(
-    fileURLToPath(new URL("../src/runtime/local-files/succession-lock.ts", import.meta.url)),
-    "utf8"
-  );
+  return readMoved("runtime/local-files/succession-lock.ts");
 }
 
 const ALLOWED_PROCESS_PROPERTIES = new Set(["platform", "pid", "kill", "on", "off"]);

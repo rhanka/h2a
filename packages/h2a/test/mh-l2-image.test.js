@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { digest } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/wire';
 import { publishState, readState, replaceState } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/state';
 import { authenticatedHttpRequest } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/authenticated-http';
+import { importImageRuntime } from './helpers/image-runtime.js';
 import { currentIdentity } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/admission';
 
 test('nominal image should precheck in isolation, cold-stop G0 and start one reserved successor', async () => {
@@ -47,7 +48,7 @@ test('nominal image should precheck in isolation, cold-stop G0 and start one res
     // L4 requires maintained writer-closure evidence. The source is a real
     // packaged factory in this test's own process; the successor still uses
     // the registered production starter. No production guard is patched.
-    const { startCentralMcpServer } = await import(join(image, 'node_modules/@sentropic/h2a/dist/runtime/mcp-central.js'));
+    const { startCentralMcpServer } = await importImageRuntime(image, 'runtime/mcp-central.js');
     const serving = await startCentralMcpServer({ root, runtimeBase: runtime, writerProof: {
       evidenceDigest: payload.manifestDigest, verify: () => 'qualified'
     } });

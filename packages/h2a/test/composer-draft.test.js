@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
+import { canonicalModule, readMoved } from "../../../scripts/moved-source.mjs";
 import { paneIsReady } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/onboarding-core";
 
 // Invented rendered rows, including the blank spacer used by some terminal widths.
@@ -147,6 +148,6 @@ test("only qualified layouts can return clear", async () => {
 });
 
 test("the independent packages ship identical detectors", () => {
-  const source = (path) => readFileSync(new URL(path, import.meta.url), "utf8");
-  assert.equal(source("../src/runtime/composer-draft.ts"), source("../../h2a-runtime/src/composer-draft.ts"));
+  assert.equal(canonicalModule(readMoved("runtime/composer-draft.ts")),
+    canonicalModule(readFileSync(new URL("../../h2a-runtime/src/composer-draft.ts", import.meta.url), "utf8")));
 });

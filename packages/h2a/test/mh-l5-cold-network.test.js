@@ -9,6 +9,7 @@ import { spawnShim } from './helpers/mh-l1-shim.js';
 import { managedImage } from './helpers/mh-l5-image.js';
 import { digest } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/wire';
 import { readState, replaceState } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/state';
+import { importImageRuntime } from './helpers/image-runtime.js';
 import { currentIdentity } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/admission';
 import { authenticatedHttpRequest } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/authenticated-http';
 import { runIsolatedPrecheck } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/precheck';
@@ -28,7 +29,7 @@ for (const fault of ['file-sync', 'directory-sync', 'lost-commit-ack']) test(`M2
         return end(bytes, ...rest);
       }; handler(req, res);
     })); syncBuiltinESMExports();
-    const { startCentralMcpServer } = await import(join(f.image, 'node_modules/@sentropic/h2a/dist/runtime/mcp-central.js'));
+    const { startCentralMcpServer } = await importImageRuntime(f.image, 'runtime/mcp-central.js');
     source = await startCentralMcpServer({ root: f.root, runtimeBase: f.runtime,
       writerProof: { evidenceDigest: f.payload.manifestDigest, verify: () => 'qualified' } });
     const markerPath = source.markerPath, m = readState(markerPath, 'marker').value, directory = m.stateDirectory;
