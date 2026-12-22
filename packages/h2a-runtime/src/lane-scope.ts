@@ -3,6 +3,8 @@ import { randomUUID } from "node:crypto";
 import { linkSync, lstatSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { redactSecrets } from "./launch-context.js";
+import { scrubSecret } from "./secret-scrubber.js";
 
 export type ScopePropertyKey = "MemoryHigh" | "MemoryMax" | "TasksMax" | "MemorySwapMax" | "CPUQuota" | "IOWeight";
 export type ScopeProperties = {
@@ -39,6 +41,8 @@ export type LaneScopeDeps = {
   readProcCgroup?: (pid: number | "self") => string; readCgroupFile?: (path: string) => string;
   cgroupRoot?: string; verifyTimeoutMs?: number; pollIntervalMs?: number;
   beforeRelease?: (identity: ScopeIdentity) => void;
+  /** Fallback for an absent XDG_RUNTIME_DIR; defaults to /run/user/<uid>. */
+  runtimeDir?: string; uid?: number;
 };
 export type ScopeRunResult =
   | {
@@ -226,8 +230,36 @@ function validateBudget(s: BudgetSpec): Record<ScopePropertyKey, number> {
   failIf(lim.MemoryHigh > lim.MemoryMax, "MemoryHigh exceeds MemoryMax");
   return lim;
 }
-const runCmd = (cmd: string, args: readonly string[]): CommandOutput => {
-  const r = spawnSync(cmd, args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 5_000 });
+/** Some CLIs start their MCP server without XDG_RUNTIME_DIR, which every systemd --user client needs to find its bus. */
+function withUserRuntimeDir(env: NodeJS.ProcessEnv, deps: LaneScopeDeps): NodeJS.ProcessEnv {
+  const uid = deps.uid ?? process.getuid?.();
+  if (env.XDG_RUNTIME_DIR || uid === undefined) return env;
+  const dir = deps.runtimeDir ?? `/run/user/${uid}`;
+  try {
+    const stat = lstatSync(dir);
+    return stat.isDirectory() && stat.uid === uid ? { ...env, XDG_RUNTIME_DIR: dir } : env;
+  } catch {
+    return env;
+  }
+}
+const STDERR_CAPTURE_MAX = 8_192;
+const STDERR_REASON_MAX = 400;
+const SECRET_NAME = "token|secret|passw|pwd|key|auth|credential|cookie";
+/** One bounded line: credential values from the environment and credential-shaped text are redacted before the cut. */
+function describeLauncherStderr(raw: string, env: NodeJS.ProcessEnv): string {
+  const secrets = Object.entries(env)
+    .flatMap(([name, value]) => (value && value.length >= 4 && new RegExp(SECRET_NAME, "i").test(name) ? [value] : []))
+    .sort((a, b) => b.length - a.length);
+  const text = redactSecrets(secrets.reduce((acc, secret) => scrubSecret(acc, secret), raw))
+    .replace(new RegExp(`((?:${SECRET_NAME})[\\w-]*\\s*[=:]\\s*)\\S+`, "gi"), "$1[REDACTED]")
+    .replace(/:\/\/[^/\s]*@/g, "://[REDACTED]@").replace(/[\x00-\x20\x7f-\x9f]+/g, " ").trim();
+  if (!text) return "";
+  return `; systemd-run stderr: ${text.length > STDERR_REASON_MAX ? `${text.slice(0, STDERR_REASON_MAX)}…` : text}`;
+}
+const runCmd = (cmd: string, args: readonly string[], deps: LaneScopeDeps): CommandOutput => {
+  const r = spawnSync(cmd, args, {
+    encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 5_000, env: withUserRuntimeDir(process.env, deps),
+  });
   return { status: r.status, stdout: r.stdout ?? "", stderr: r.stderr ?? "", ...(r.error ? { error: r.error } : {}) };
 };
 const readCg = (root: string, cg: string, file: string, deps: LaneScopeDeps): string =>
@@ -289,7 +321,7 @@ export function inspectTransientScope(unit: string, deps: LaneScopeDeps = {}): S
     "--user", "show", unit, "-p", "LoadState", "-p", "ActiveState", "-p", "ControlGroup",
     "-p", "InvocationID", "-p", "RuntimeMaxUSec",
   ];
-  const out = (deps.runSystemctl ?? ((a) => runCmd("systemctl", a)))(show);
+  const out = (deps.runSystemctl ?? ((a) => runCmd("systemctl", a, deps)))(show);
   if (out.error || out.status !== 0) {
     const reason = out.error?.message ?? (out.stderr.trim() || "show fail");
     return { ok: false, active: true, populated: true, reason };
@@ -335,7 +367,7 @@ export function stopTransientScope(
   if (!pre.invocationId || pre.invocationId !== recInv || normCg(pre.cgroupPath) !== recCg) {
     return { stopped: false, populatedZero: false, reason: pre.reason ?? "pre-stop scope identity mismatch" };
   }
-  const res = (deps.runSystemctl ?? ((a) => runCmd("systemctl", a)))(["--user", "stop", unit]);
+  const res = (deps.runSystemctl ?? ((a) => runCmd("systemctl", a, deps)))(["--user", "stop", unit]);
   if (res.error || res.status !== 0) {
     const reason = res.error?.message ?? (res.stderr.trim() || `stop ${res.status}`);
     return { stopped: false, populatedZero: false, reason };
@@ -367,7 +399,7 @@ function startViaDbus(
   return runCmd("busctl", [
     "--user", "call", "org.freedesktop.systemd1", "/org/freedesktop/systemd1", "org.freedesktop.systemd1.Manager",
     "StartTransientUnit", "ssa(sv)a(sa(sv))", req.unit, "fail", String(entries.length), ...entries.flat(), "0",
-  ]);
+  ], deps);
 }
 type Tracked = {
   ch: ChildProcess; err?: Error; closed: boolean; code: number | null; sig: NodeJS.Signals | null; done: Promise<void>;
@@ -406,7 +438,8 @@ export async function startVerifiedScope(
   const gateArgs = ["-e", GATE_JS, "--", spec.command, ...spec.args];
   const sysArgs = buildTransientScopeArgs({ ...spec, command: process.execPath, args: gateArgs });
   const spawner = deps.spawn ?? spawn;
-  const sOpts: SpawnOptions = { cwd: spec.cwd, env: spec.env, shell: false, stdio };
+  const env = withUserRuntimeDir(spec.env ?? process.env, deps);
+  const sOpts: SpawnOptions = { cwd: spec.cwd, env, shell: false, stdio };
   const waitPid = async (p: Tracked): Promise<void> => {
     const t = Date.now() + (deps.verifyTimeoutMs ?? 1_500);
     while (!p.err && !p.closed && p.ch.pid === undefined && Date.now() < t) {
@@ -414,6 +447,13 @@ export async function startVerifiedScope(
     }
   };
   let proc = track(spawner("systemd-run", sysArgs, sOpts));
+  const launcher = proc.ch;
+  let launcherStderr = "";
+  // Read only once the launcher has exited: a verified lane must reach the caller with its stream untouched.
+  const captureStderr = () => launcher.stderr?.setEncoding("utf8").on("data", (chunk: string) => {
+    launcherStderr = (launcherStderr + chunk).slice(0, STDERR_CAPTURE_MAX);
+  });
+  launcher.once("exit", captureStderr);
   await waitPid(proc);
   if (spec.budget !== "fixed" && proc.err &&
       ((proc.err as NodeJS.ErrnoException).code === "ENOENT" || /\bENOENT\b/.test(proc.err.message))) {
@@ -502,11 +542,12 @@ export async function startVerifiedScope(
       ok: false,
       code: spec.budget === "fixed" && lastInv && !stopResult.populatedZero
         ? "lane-termination-uncertain" : "lane-isolation-unavailable",
-      reason: lastReason, stopResult,
+      reason: lastReason + describeLauncherStderr(launcherStderr, env), stopResult,
       ...(lastCg ? { cgroupPath: lastCg } : {}),
       ...(spec.budget === "fixed" && lastInv ? { invocationId: lastInv } : {}),
     };
   }
+  launcher.off("exit", captureStderr);
   proc.ch.stdin?.on("error", () => {}); // The gate may exit before consuming the release.
   proc.ch.stdin?.write("GO\n");
   return { ok: true, proc, verifiedPath, invId };
