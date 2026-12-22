@@ -60,13 +60,13 @@ test('U12 should refuse a missing execution descriptor on an otherwise valid ima
  const f=await fixture();await descriptor(f,null,async()=>{const r=run(f);assert.equal(r.status,1,r.stdout+r.stderr);assert.match(r.stderr,/ENOENT/);assert.equal(r.stdout,'');});
 });
 test('U12 should route the real mutable npm entry into the verified selected image',async()=>{
- const f=await fixture(),npm=join(f.dir,'lib/node_modules/@sentropic/h2a');fs.cpSync(join(f.image,'node_modules/@sentropic/h2a'),npm,{recursive:true});
+ const f=await fixture(),npm=join(f.dir,'lib/node_modules/@sentropic/h2a');fs.cpSync(join(f.image,'node_modules/@sentropic/h2a'),npm,{recursive:true});fs.mkdirSync(join(npm,'node_modules/@sentropic'),{recursive:true});fs.rmSync(join(npm,'node_modules/@sentropic/cluster-mesh'),{recursive:true,force:true});fs.cpSync(join(f.image,'node_modules/@sentropic/cluster-mesh'),join(npm,'node_modules/@sentropic/cluster-mesh'),{recursive:true});
  const path=join(npm,'package.json'),meta=JSON.parse(fs.readFileSync(path));meta.version='99.99.99';fs.writeFileSync(path,JSON.stringify(meta));
  const r=run(f,join(npm,'dist/bin.js'));assert.equal(r.status,0,r.stderr);assert.equal(r.stdout.trim(),f.payload.coreVersion);
 });
 
 test('U04 should preserve the exact selected argv entry and PID when the real npm router imports it',async()=>{
- const f=await fixture(),npm=join(f.dir,'lib/node_modules/@sentropic/h2a');fs.cpSync(join(f.image,'node_modules/@sentropic/h2a'),npm,{recursive:true});
+ const f=await fixture(),npm=join(f.dir,'lib/node_modules/@sentropic/h2a');fs.cpSync(join(f.image,'node_modules/@sentropic/h2a'),npm,{recursive:true});fs.mkdirSync(join(npm,'node_modules/@sentropic'),{recursive:true});fs.rmSync(join(npm,'node_modules/@sentropic/cluster-mesh'),{recursive:true,force:true});fs.cpSync(join(f.image,'node_modules/@sentropic/cluster-mesh'),join(npm,'node_modules/@sentropic/cluster-mesh'),{recursive:true});
  const value=JSON.parse(fs.readFileSync(join(f.image,'execution.json')));
  const probe="process.stdout.write(JSON.stringify({entry:process.argv[1],pid:process.pid,root:globalThis[Symbol.for('sentropic.h2a.image-context/v1')].root})+'\\n');";
  await descriptor(f,value,async()=>{const r=run(f,join(npm,'dist/bin.js'));assert.equal(r.status,0,r.stderr);const result=JSON.parse(r.stdout);assert.equal(result.entry,join(f.image,'dist/bin.js'));assert.equal(result.pid,r.pid);assert.equal(result.root,f.image);},probe);
