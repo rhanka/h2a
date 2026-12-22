@@ -6957,10 +6957,15 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
         let resumeCwd = entry.cwd;
         let resumeArgs = args;
         if (profile === "agy") {
-          const verWarn = checkAgyQualifiedVersionWarning(command, undefined, {
-            ...process.env, ...scopedLaunchEnv(process.env, resumeCwd, "agy-probe"),
-          });
-          if (verWarn) process.stderr.write(`[h2a] ${verWarn}\n`);
+          // Best-effort version warning only: building its scoped launch env
+          // (a temp-dir mkdir under the workspace) must never fail the
+          // resume it merely annotates.
+          try {
+            const verWarn = checkAgyQualifiedVersionWarning(command, undefined, {
+              ...process.env, ...scopedLaunchEnv(process.env, resumeCwd, "agy-probe"),
+            });
+            if (verWarn) process.stderr.write(`[h2a] ${verWarn}\n`);
+          } catch {}
         }
         try {
           const preflight = sessionClass === "background" ? checkProfileTrustPreflightSync({ profile, cwd: resumeCwd }) : resolveHumanTrustPreflight(profile, resumeCwd);
@@ -7808,10 +7813,15 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
               });
         let trustPreflight: ProfileTrustPreflight | undefined;
         if (profile === "agy") {
-          const verWarn = checkAgyQualifiedVersionWarning(command, undefined, {
-            ...process.env, ...scopedLaunchEnv(process.env, cwd, "agy-probe"),
-          });
-          if (verWarn) process.stderr.write(`[h2a] ${verWarn}\n`);
+          // Best-effort version warning only: building its scoped launch env
+          // (a temp-dir mkdir under the workspace) must never fail the
+          // launch it merely annotates.
+          try {
+            const verWarn = checkAgyQualifiedVersionWarning(command, undefined, {
+              ...process.env, ...scopedLaunchEnv(process.env, cwd, "agy-probe"),
+            });
+            if (verWarn) process.stderr.write(`[h2a] ${verWarn}\n`);
+          } catch {}
         }
         try {
           const callerWorkspace =
