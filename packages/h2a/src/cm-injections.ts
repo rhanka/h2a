@@ -42,7 +42,6 @@ import {
 } from "@sentropic/cluster-mesh/workstation/local/h2a";
 import { CURRENT_SHIPPED_ENTRY_DIGESTS } from "./registry/shipped-entry-digests.js";
 import { PRIOR_SHIPPED_ENTRY_DIGESTS } from "./registry/prior-shipped-entry-digests.js";
-import { EventStore, Track } from "@sentropic/track";
 import { trackRegistryPackageManifest } from "@sentropic/track/registry/manifest";
 import type { FocusReleaseBundleOptions } from "./focus-build.js";
 
@@ -52,6 +51,7 @@ import type { FocusReleaseBundleOptions } from "./focus-build.js";
 const focusBuild = () => requireEsm<typeof import("./focus-build.js")>("./focus-build.js");
 const focus = () => requireEsm<typeof import("@sentropic/focus")>("@sentropic/focus");
 const focusValidate = () => requireEsm<typeof import("@sentropic/focus/validate")>("@sentropic/focus/validate");
+const track = () => requireEsm<typeof import("@sentropic/track")>("@sentropic/track");
 const operatorNotices = () => requireEsm<typeof import("./hosts/operator-notices.js")>("./hosts/operator-notices.js");
 const statusSurface = () => requireEsm<typeof import("./status-surface.js")>("./status-surface.js");
 
@@ -67,7 +67,10 @@ registerFocusReleaseBundleBuilder((input, options) =>
   focusBuild().buildFocusReleaseBundle(input, options as FocusReleaseBundleOptions | undefined));
 registerFocusArtifactWriter((output, content) => focusBuild().writeFocusArtifactFile(output, content));
 registerTrackRegistryManifest(trackRegistryPackageManifest);
-registerTrackEngine({ EventStore, Track });
+registerTrackEngine({
+  get EventStore() { return track().EventStore; },
+  get Track() { return track().Track; },
+});
 registerFocusThemeValidator({
   validateThemeCss: (...args) => focus().validateThemeCss(...args),
   validateThemeId: (...args) => focus().validateThemeId(...args),

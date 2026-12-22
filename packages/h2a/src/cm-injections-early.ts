@@ -27,7 +27,6 @@ import {
 } from "@sentropic/cluster-mesh/workstation/local/h2a";
 import type { H2aProviderEvidenceModulePort } from "@sentropic/cluster-mesh/workstation/local/h2a";
 import { requireEsm } from "./require-esm.js";
-import { TRACK_READ_TOOL_DESCRIPTORS, callTrackReadTool } from "@sentropic/track/mcp";
 
 // Seam 18 (P8b): real h2a package-root asset/entrypoint paths. This
 // module compiles to `dist/cm-injections-early.js`, so the installed
@@ -37,9 +36,14 @@ const packageRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
 // The helper also derives `workerPreload` (`dist/cm-injections.js`): Focus build
 // workers are fresh Node processes and register the same seams through it.
 registerHostPaths(hostPathsFromPackageRoot(packageRoot));
+// Loaded on first read: `run` and `restore` evaluate this module in every
+// process and never serve a Track tool, so they must not pay for its MCP graph.
+type TrackMcpModule = typeof import("@sentropic/track/mcp");
+const trackMcp = () => requireEsm<TrackMcpModule>("@sentropic/track/mcp");
 registerTrackMcp({
-  descriptors: TRACK_READ_TOOL_DESCRIPTORS,
-  callTool: (source, name, args) => callTrackReadTool(source as Parameters<typeof callTrackReadTool>[0], name, args),
+  get descriptors() { return trackMcp().TRACK_READ_TOOL_DESCRIPTORS; },
+  callTool: (source, name, args) =>
+    trackMcp().callTrackReadTool(source as Parameters<TrackMcpModule["callTrackReadTool"]>[0], name, args),
 });
 // The core must start without the h2a-runtime peer: load these leaves on first
 // property access, never at registration.
