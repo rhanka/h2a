@@ -81,6 +81,8 @@ beforeEach(() => {
   for(const key of ["HOME","XDG_RUNTIME_DIR","XDG_STATE_HOME","XDG_CONFIG_HOME","REMOTE_CLI_CONFIG_HOME","H2A_ROOT"]) vi.stubEnv(key,dir);
   mkdirSync(join(dir,".gemini","antigravity-cli"),{recursive:true,mode:0o700});
   writeFileSync(join(dir,".gemini","antigravity-cli","settings.json"),JSON.stringify({trustedWorkspaces:[realpathSync(ws)]}),{mode:0o600});
+  mkdirSync(join(dir,"muse"),{recursive:true,mode:0o700});
+  writeFileSync(join(dir,"muse","trust.json"),JSON.stringify({schema_version:1,projects:{[realpathSync(ws)]:{decision:"trusted"}}}),{mode:0o600});
   fake.start.mockReset().mockReturnValue({name:"h2a-agy-review",slug:"agy-review",agentPane:"%1"});
   fake.headless.mockReset().mockReturnValue({name:"h2a-agy-review",slug:"agy-review",agentPane:"%1"});
   fake.pid.mockReset().mockReturnValue(process.pid);
@@ -134,6 +136,24 @@ describe.each(["native", "tmux"])("Muse bookkeeping on a fake %s host", host => 
     fake.headless.mockImplementation(() => { fake.created = true; return session; });
     fake.central.mockResolvedValue({ status: "degraded", reason: "fixture central timed out" });
     fake.delivery.mockReturnValue({ state: "working", waitedMs: 1, cpuDeltaMs: 50 });
+  });
+
+  it("refuses a headless muse launch in a never-trusted folder, loudly and non-zero, starting nothing", async () => {
+    vi.stubEnv("H2A_SESSION_HOST", host);
+    const untrusted = join(dir, "never-trusted");
+    mkdirSync(untrusted, { recursive: true, mode: 0o755 });
+    await main([process.execPath, "h2a", "run", "muse", untrusted, "--name", "muse-untrusted",
+      "--prompt-stdin", "--background", "--no-attach", "--no-gw", "--json", "--headless", "--no-h2a"]);
+    const out = JSON.parse(stdout.mock.calls.map(call => String(call[0])).join(""));
+    expect(out.kind).toBe("h2a.run.failure");
+    expect(out.code).toBe("cli-workspace-not-trusted");
+    expect(out.error).toBe(`muse does not trust workspace ${realpathSync(untrusted)}`);
+    expect(out.hint).toContain(`h2a trust muse ${realpathSync(untrusted)}`);
+    expect(process.exitCode).toBe(1);
+    expect(stderr.mock.calls.map(call => String(call[0])).join("")).toContain("does not trust workspace");
+    expect(fake.created).toBe(false);
+    expect(fake.start).not.toHaveBeenCalled();
+    expect(fake.headless).not.toHaveBeenCalled();
   });
 
   if (host === "tmux") {

@@ -90,6 +90,43 @@ function nextTrustContent(
   return `trusted = ${JSON.stringify([...lists.trusted, realDir])}\nuntrusted = ${JSON.stringify(lists.untrusted)}\n`;
 }
 
+function failNotTrusted(profile: RunTrustProfile, realDir: string): never {
+  throw new OnboardingLaunchError({
+    code: "cli-workspace-not-trusted", phase: "onboarding",
+    message: `${profile} does not trust workspace ${realDir}`,
+    hint: `run \`h2a trust ${profile} ${realDir}\`, then retry`,
+    retrySafe: true,
+  });
+}
+
+/**
+ * Refuse a launch whose folder the launched CLI does not trust, with the one
+ * typed refusal every run mode reports. Only Muse is enforced: its native
+ * trust gate kills a headless run with no output and no report, while AGY is
+ * already refused by its own preflight and the other profiles' headless CLIs
+ * run in an untrusted folder. Never writes trust — registration stays with
+ * `ensureRunWorkspaceTrustSync` — so an explicit `untrusted` decision, and a
+ * folder that was never trusted in a mode registration does not cover, refuse
+ * here instead of dying inside the launched CLI.
+ */
+export function assertRunWorkspaceTrustedSync(
+  profile: string, dir: string, env: Readonly<Record<string, string | undefined>> = process.env,
+): void {
+  if (coerceCliProfileName(profile) !== "muse") return;
+  const realDir = canonicalizeWorkspacePath(dir);
+  if (isUnsupportedTrustRoot(realDir, env)) return;
+  const file = museTrustConfigPath(env);
+  const raw = readNativeTrustFile(file);
+  if (raw === undefined) failNotTrusted("muse", realDir);
+  const obj = parseObject(raw, file);
+  if (obj["schema_version"] !== 1) failUnreadable(`${file} schema_version must be 1`);
+  const projects = obj["projects"];
+  if (projects !== undefined && (!projects || typeof projects !== "object" || Array.isArray(projects))) failUnreadable(`${file} projects must be an object`);
+  const entry = (projects as Record<string, unknown> | undefined)?.[realDir];
+  const decision = entry && typeof entry === "object" && !Array.isArray(entry) ? (entry as Record<string, unknown>)["decision"] : undefined;
+  if (decision !== "trusted") failNotTrusted("muse", realDir);
+}
+
 /** Register `dir` as trusted in the launched CLI's native trust file, under the trust locks, preserving all other keys. */
 export function ensureRunWorkspaceTrustSync(
   profile: string, dir: string, env: Readonly<Record<string, string | undefined>> = process.env, opts: RunTrustOptions = {},
