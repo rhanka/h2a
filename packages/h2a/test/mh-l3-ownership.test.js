@@ -35,11 +35,14 @@ test('new baseline should require a proved old generation end and fence its old 
 });
 
 test('embedded catalogue should equal the exact server definitions and carry individual normative digests', async () => {
-  const { embeddedTools, embeddedPackageVersion } = await import('@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central-descriptor');
+  const { embeddedTools } = await import('@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central-descriptor');
   const { H2A_CLI_MCP_TOOL_DESCRIPTORS } = await import('@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/tools');
   const { describeCatalogue } = await import('@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/catalogue');
+  const { shimBuildInfo } = await import('@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/shim-build');
   assert.deepEqual(embeddedTools, JSON.parse(JSON.stringify(H2A_CLI_MCP_TOOL_DESCRIPTORS)));
-  assert.equal(embeddedPackageVersion, JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url))).version);
+  // C1: no h2a version is compiled into cluster-mesh; the shim reads this
+  // (host) package's version at runtime, so that is the value to compare.
+  assert.equal(shimBuildInfo().packageVersion, JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url))).version);
   const descriptor = describeCatalogue(embeddedTools);
   for (const tool of embeddedTools) {
     assert.match(descriptor.toolDigests[tool.name].contractDigest, /^sha256:/);

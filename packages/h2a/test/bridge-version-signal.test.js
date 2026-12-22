@@ -14,7 +14,7 @@ import { readState } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime
 import { captureCentralAttachment } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central-context";
 import { bridgeCentralMcpStdio } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/shim-bridge";
 import { centralStatusReport } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/unmanaged-handover";
-import { embeddedPackageVersion, embeddedTools } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central-descriptor";
+import { embeddedTools } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central-descriptor";
 import { describeCatalogue } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/catalogue";
 import { H2A_CLI_MCP_TOOL_DESCRIPTORS } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/tools";
 import { runCli } from "../dist/cli.js";
@@ -22,6 +22,9 @@ import { runCli } from "../dist/cli.js";
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "../../..");
 const WORK_TMP = join(REPO_ROOT, "tmp");
 const EXPECTED_HINT = "reload plugins (/reload-plugins) or relaunch the session";
+// C1: the shim announces this (host) package's version, read at runtime;
+// no h2a version is compiled into cluster-mesh any more.
+const hostVersion = JSON.parse(fs.readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;
 
 function makeTempDir(prefix) {
   fs.mkdirSync(WORK_TMP, { recursive: true });
@@ -271,7 +274,7 @@ test("central tracks bridgeVersion per attachment without altering admission and
       ctrlAtts.push({ ...c, att });
     }
 
-    // 4. Real shim-bridge attaches with its own embeddedPackageVersion (matching) and auto-open identity.
+    // 4. Real shim-bridge attaches with the host version (matching) and auto-open identity.
     const realAtt = captureCentralAttachment(root, dir, { host: "claude", "auto-open": "true", name: "bridge-ver-match" }, { CLAUDE_CODE_SESSION_ID: "matching-shim-sess" });
     const frames = [];
     reader = createInterface({ input: output });
@@ -332,7 +335,7 @@ test("central tracks bridgeVersion per attachment without altering admission and
     assert.equal(byId.get(legacyAtt.id).sessionId, "legacy-rc9-sess");
     assert.equal(byId.get(skewAtt.id).bridgeVersion, "0.98.13-rc.8");
     assert.equal(byId.get(skewAtt.id).sessionId, "skew-header-sess");
-    assert.equal(byId.get(realAtt.id).bridgeVersion, embeddedPackageVersion);
+    assert.equal(byId.get(realAtt.id).bridgeVersion, hostVersion);
     assert.equal(byId.get(realAtt.id).sessionId, "matching-shim-sess");
     assert.equal(byId.get(realAtt.id).instanceId, realInstanceId);
 
