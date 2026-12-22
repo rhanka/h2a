@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { collectTrustAlertsReadOnly } from "./onboarding-core.js";
 import { ensureRunWorkspaceTrustSync } from "./run-trust.js";
 import { runTrustAgyCommand, runTrustListCommand, runTrustMuseCommand, runTrustPolicyCommand } from "./trust-cli.js";
 
@@ -53,6 +54,38 @@ describe("ensureRunWorkspaceTrustSync", () => {
 
     const second = ensureRunWorkspaceTrustSync("antigravity", ws, env, opts);
     expect(second).toEqual({ profile: "agy", path: ws, file, changed: false });
+  });
+
+  it("records an agy settings write in approvals and audit so it is not flagged out-of-band", () => {
+    const { root, home, xdgConfig, xdgState, ws, startLockPath, env } = makeSandbox();
+    const opts = { startLockPath };
+    const approvalsFile = join(xdgConfig, "sentropic", "h2a", "trust-approvals.json");
+    const auditFile = join(xdgState, "h2a", "trust-audit.jsonl");
+
+    expect(ensureRunWorkspaceTrustSync("agy", ws, env, opts)?.changed).toBe(true);
+    expect(JSON.parse(readFileSync(approvalsFile, "utf8")).agy.exact).toEqual([ws]);
+    const events = readFileSync(auditFile, "utf8").trim().split("\n").map((line) => JSON.parse(line));
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({
+      cli: "agy", action: "approve", path: ws, scope: "exact", actor: "h2a-run", settingsWritten: true,
+    });
+    expect(collectTrustAlertsReadOnly(env).alerts).toEqual([]);
+
+    expect(ensureRunWorkspaceTrustSync("agy", ws, env, opts)?.changed).toBe(false);
+    expect(readFileSync(auditFile, "utf8").trim().split("\n")).toHaveLength(1);
+
+    // A pre-existing settings entry h2a did not write stays out-of-band:
+    // ensuring it records nothing and the audit still flags it.
+    const ws2Dir = join(root, "workspace-oob");
+    mkdirSync(ws2Dir, { recursive: true });
+    const ws2 = realpathSync(ws2Dir);
+    const settingsFile = join(home, ".gemini", "antigravity-cli", "settings.json");
+    writeFileSync(settingsFile, JSON.stringify({ trustedWorkspaces: [ws, ws2] }, null, 2));
+    expect(ensureRunWorkspaceTrustSync("agy", ws2, env, opts)?.changed).toBe(false);
+    expect(JSON.parse(readFileSync(approvalsFile, "utf8")).agy.exact).toEqual([ws]);
+    expect(collectTrustAlertsReadOnly(env).alerts).toMatchObject([
+      { kind: "out-of-band-trust", cli: "agy", path: ws2 },
+    ]);
   });
 
   it("writes muse trust.json idempotently and preserves other keys", () => {
