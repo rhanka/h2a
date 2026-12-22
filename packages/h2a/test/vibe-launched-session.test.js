@@ -11,8 +11,11 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { captureLegacyClaimCutoff } from "../dist/runtime/governance/index.js";
 import { authorizeMcpVibeDelegation } from "../dist/runtime/governance/vibe-delegation.js";
+import { observeProcess } from "../dist/runtime/handover/admission.js";
 import * as presence from "../dist/runtime/local-files/presence.js";
 import { createLocalStore } from "../dist/runtime/local-files/store.js";
+import { handleSessionOpenAsync } from "../dist/runtime/mcp/handlers.js";
+import { createMcpServer } from "../dist/runtime/mcp/server.js";
 import { fixtureCommit, seedClaimHistory } from "./helpers/claim-history.js";
 import { qualificationRoot, qualifiedEnvironment } from "./helpers/qual-env.js";
 
@@ -154,6 +157,40 @@ for (const [label, tree, role, extra] of [
       ...(extra.inherits ? { nativePty: { session: TERMINAL, cliPid: f.pids.cli } } : {}) });
     f.seat(READER);
     assert.throws(f.mcp(OTHER), REFUSED);
+  });
+}
+
+// Rows above are written directly; here the agent of a plain tmux terminal goes
+// through its own server's tool and names the launched MCP server's process.
+for (const [path, reopen] of [
+  ["stdio", (server, args) => server.callTool("h2a_session_open", args)],
+  ["central", (server, args) => handleSessionOpenAsync(server.sessions, args, { instance: OTHER })],
+]) {
+  test(`a session re-opened with the launched MCP's pid cannot borrow the seat (${path})`, options, async t => {
+    const f = await launch(t, muse);
+    f.publishReader();
+    f.publish(AGENT, "mcp");
+    f.seat(READER);
+    const { workspace } = presence.listPresence(f.root, { sweep: false }).find(row => row.instance === READER);
+    const processOf = role => ({ pid: f.pids[role], startTime: observeProcess(f.pids[role]).startTime });
+    const [own, launched] = [processOf("outsider"), processOf("mcp")];
+    const server = createMcpServer({ root: f.root, sessions: { autoHeartbeat: false, defaultPid: own.pid }, identity: {
+      status: () => ({ state: "identity_ready", attemptId: "fixture", instance: OTHER, sessionId: "sess:fixture", signingAvailable: true }),
+      start: () => {}, retry: () => false, cancel: () => {}, signer: () => undefined,
+    } });
+    const { sessionId } = server.sessions.open({ instance: OTHER, host: "muse", workspace, ...own,
+      launchContext: { cwd: f.main, command: "fixture", tmux: { session: "plain", pane: "%1" } } });
+    assert.throws(f.mcp(OTHER, "plain"), REFUSED, "no seat of its own");
+
+    const opened = await reopen(server, { instance: OTHER, host: "muse", sessionId, ...launched });
+    assert.equal(opened.error, undefined);
+    const row = presence.readPresence(f.root, sessionId);
+    assert.deepEqual({ pid: row.pid, startTime: row.startTime }, own, "the observed process is kept");
+    assert.throws(f.mcp(OTHER, "plain"), REFUSED);
+
+    // Control: that pid alone is what would have opened the seat.
+    presence.writePresence(f.root, { ...row, ...launched });
+    assert.doesNotThrow(f.mcp(OTHER, "plain"));
   });
 }
 
