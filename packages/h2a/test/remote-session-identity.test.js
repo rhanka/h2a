@@ -782,7 +782,7 @@ test("CONSENT-PAIR: fence never serves stale revisions or silent resets", (t) =>
 function fenceProbe(t, code) {
   const root = mkdtempSync(join(tmpdir(), "rc2-b4-fence-r4-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  const moduleUrl = new URL("../dist/runtime/drive/consent-fence.js", import.meta.url).href;
+  const moduleUrl = new URL("../../../node_modules/@sentropic/cluster-mesh/dist/workstation/local/h2a/runtime/drive/consent-fence.js", import.meta.url).href;
   const probe = spawnSync(process.execPath, ["--input-type=module", "-e", `
     import fs from "node:fs";
     import { syncBuiltinESMExports } from "node:module";

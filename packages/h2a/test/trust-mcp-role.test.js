@@ -268,7 +268,10 @@ test("a misspelled h2a_trust action is refused through the MCP dispatch, never g
 test("the central attachment keeps the session class and child markers the background gate reads", { timeout: TEST_TIMEOUT_MS }, (t) => {
   const box = makeBox(t);
   const shimEnv = { ...box.env, H2A_SESSION_CLASS: "background", H2A_JOB_ID: "job-inc7", REMOTE_JOB_ID: "remote-inc7",
-    CLAUDE_CODE_CHILD_SESSION: "1", H2A_SUBAGENT: "sub-inc7" };
+    CLAUDE_CODE_CHILD_SESSION: "1", H2A_SUBAGENT: "sub-inc7",
+    H2A_NATIVE_PRESENCE_NAME: "agy-trust",
+    H2A_NATIVE_PRESENCE_BINDING: "agy:22222222-2222-4222-8222-222222222222",
+    H2A_NATIVE_PTY_SESSION: "h2a-agy-trust" };
   const context = captureCentralAttachment(box.storeRoot, box.repoReal, { host: "agy" }, shimEnv);
   assert.equal(context.env.H2A_SESSION_CLASS, "background");
   for (const marker of ["H2A_JOB_ID", "REMOTE_JOB_ID", "CLAUDE_CODE_CHILD_SESSION", "H2A_SUBAGENT"]) {

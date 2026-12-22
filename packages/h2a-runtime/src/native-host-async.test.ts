@@ -141,3 +141,17 @@ it("should append the running h2a bin dir to child PATH so SessionEnd hooks reso
   expect(hookRun.status, `stderr=${hookRun.stderr} PATH=${capturedEnv["PATH"]}`).toBe(0);
   expect(hookRun.stdout.trim()).toBe("hook-ok:enroll --hook claude-end");
 });
+
+it("canonicalizes alias profiles for native presence on single-shot launch", async () => {
+  let capturedArgv: string[] = [];
+  native.operation.mockImplementation(async (argv: string[], emit) => {
+    capturedArgv = argv;
+    emit({ pid: 321, generation: "g", socketPath: join(root, "h") });
+    return 0;
+  });
+  await startNativeSessionSingleShot("muse-code", "muse", root, [], "alias-target", { resumeId: "conv-alias-1" });
+  const agentCommand = capturedArgv.slice(capturedArgv.indexOf("--") + 1);
+  const at = agentCommand.indexOf("muse:resume:conv-alias-1");
+  expect(at).toBeGreaterThan(1);
+  expect(agentCommand.slice(at - 2, at + 1)).toEqual(["muse", "alias-target", "muse:resume:conv-alias-1"]);
+});

@@ -109,7 +109,7 @@ test("routes the runtime subprocess environment for each supported agent profile
 });
 
 
-test("h2a_run descriptor allows name-only status and requires background launches", () => {
+test("h2a_run descriptor allows name-only status and lets launches omit the constant background flag", () => {
   withWorkspace(({ workspaceRoot, storeRoot }) => {
     const server = createMcpServer({
       root: storeRoot,
@@ -122,7 +122,7 @@ test("h2a_run descriptor allows name-only status and requires background launche
     assert.deepEqual(descriptor.inputSchema.required, ["name"]);
     assert.deepEqual(descriptor.inputSchema.anyOf, [
       { maxProperties: 1 },
-      { required: ["profile", "workspace", "prompt", "background"] }
+      { required: ["profile", "workspace", "prompt"] }
     ]);
     assert.equal(descriptor.inputSchema.properties.background.const, true);
     assert.deepEqual(descriptor.inputSchema.properties.profile.enum, [
@@ -221,9 +221,39 @@ test("h2a_run should admit Ember xhigh and max through Muse validation", async (
       assert.equal(invocation.args[invocation.args.indexOf("--model") + 1], "muse-ember-1.0");
       assert.equal(invocation.args[invocation.args.indexOf("--effort") + 1], effort);
     }
-    for (const profile of ["claude", "vibe"]) {
-      assert.throws(() => validateH2aRunRequest(request(workspace, { profile, effort: "max", headless: false }), workspaceRoot), /effort/);
-    }
+    assert.throws(() => validateH2aRunRequest(request(workspace, { profile: "vibe", effort: "max", headless: false }), workspaceRoot), /effort/);
+  });
+});
+
+test("h2a_run forwards Claude Opus at max effort to the run CLI", async () => {
+  await withWorkspaceAsync(async ({ workspaceRoot, workspace, storeRoot }) => {
+    let captured;
+    const server = createMcpServer({ root: storeRoot, workspaceRoot,
+      runExecutor: (req) => { captured = req; return runtimeResult(req); } });
+    const args = request(workspace, { profile: "claude", model: "claude-opus-5-5", effort: "max", headless: false });
+    assert.equal((await server.callTool("h2a_run", args)).error, undefined);
+    const { args: argv } = buildH2aRunInvocation(captured, "/opt/h2a/bin.js");
+    assert.equal(argv[argv.indexOf("--model") + 1], "claude-opus-5-5");
+    assert.equal(argv[argv.indexOf("--effort") + 1], "max");
+    assert.throws(() => validateH2aRunRequest({ ...args, effort: "ultra" }, workspaceRoot), /Claude, Codex and Muse also accept max/);
+  });
+});
+
+test("h2a_run accepts an omitted background flag, refuses false, and reads status by name", async () => {
+  await withWorkspaceAsync(async ({ workspaceRoot, workspace, storeRoot }) => {
+    let launches = 0;
+    const server = createMcpServer({ root: storeRoot, workspaceRoot,
+      runExecutor: (req) => { launches++; return runtimeResult(req); } });
+    const { background: _background, ...args } = request(workspace, { headless: false });
+    const launched = await server.callTool("h2a_run", args);
+    assert.equal(launched.error, undefined);
+    assert.equal(launched.session.background, true);
+    assert.deepEqual(await server.callTool("h2a_run", { name: args.name }), launched);
+    assert.deepEqual(await server.callTool("h2a_run", { name: args.name, background: true }), launched);
+    assert.equal((await server.callTool("h2a_run", { name: "never-launched", background: true })).code, "launch_not_found");
+    assert.match((await server.callTool("h2a_run", { ...args, background: false })).error, /'background' must be true/);
+    assert.match((await server.callTool("h2a_run", { name: args.name, workspace })).error, /'profile'/);
+    assert.equal(launches, 1);
   });
 });
 

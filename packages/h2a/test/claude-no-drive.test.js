@@ -17,7 +17,7 @@ function scratch(t) {
 test("claude_never_builds_a_driver_with_stale_flags_or_targets", async t => {
   // Observe construction separately from arming. Even on RED no driver can
   // reach a terminal. A legacy activation proves the spies are connected.
-  const drive = new URL("../dist/runtime/drive/index.js", import.meta.url).href;
+  const drive = new URL("../../../node_modules/@sentropic/cluster-mesh/dist/workstation/local/h2a/runtime/drive/index.js", import.meta.url).href;
   const spy = "data:text/javascript," + encodeURIComponent(`
     export * from "${drive}";
     export const calls = [];

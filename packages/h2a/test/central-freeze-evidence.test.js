@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 
-const handover = new URL('../dist/runtime/handover/', import.meta.url);
+const handover = new URL('../../../node_modules/@sentropic/cluster-mesh/dist/workstation/local/h2a/runtime/handover/', import.meta.url);
 const script = `
   import fs, { readSync, mkdirSync } from 'node:fs';
   import { syncBuiltinESMExports } from 'node:module';

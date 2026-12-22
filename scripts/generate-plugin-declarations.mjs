@@ -79,7 +79,7 @@ function syncDecisionDossierWritingBlock() {
 
 syncDecisionDossierWritingBlock();
 
-const { renderBridgeEntry } = await import(join(ROOT, "packages/h2a/dist/registry/host-bootstrap.js"));
+const { renderBridgeEntry } = await import(join(ROOT, "node_modules/@sentropic/cluster-mesh/dist/workstation/local/h2a/registry/host-bootstrap.js"));
 
 const subdir = (host) => (host === "claude" ? ".claude-plugin" : ".codex-plugin");
 

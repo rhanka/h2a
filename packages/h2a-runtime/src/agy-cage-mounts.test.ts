@@ -32,6 +32,7 @@ const AGY_BIN = "/opt/h2a/bin/agy";
 const UID = 4242;
 const STATE_MASKS = [
   `/run/user/${UID}/h2a-nt`,
+  `/run/user/${UID}/h2a-mcp-central`,
   `${HOME}/.config/sentropic/h2a`,
   `${HOME}/.local/state/h2a`,
   `${HOME}/.npm-global/lib/node_modules/@sentropic`,

@@ -49,7 +49,12 @@ function initRequest(name, version) {
 }
 
 function sessionEnv(host, id) {
-  return host === "claude" ? { CLAUDE_CODE_SESSION_ID: id } : {};
+  if (host === "claude") return { CLAUDE_CODE_SESSION_ID: id };
+  return {
+    H2A_NATIVE_PRESENCE_NAME: `${host}-fixture`,
+    H2A_NATIVE_PRESENCE_BINDING: `${host}:resume:${id}`,
+    H2A_NATIVE_PTY_SESSION: `h2a-${host}-fixture`
+  };
 }
 
 // The shipped production manifest admits nothing, on every host.

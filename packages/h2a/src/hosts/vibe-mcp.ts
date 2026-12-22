@@ -97,13 +97,13 @@ export function isValidVibeH2aEntry(server: unknown): boolean {
 /**
  * How convergence reshapes the single `h2a` block it found.
  *
- * An operator-disabled block is a selection, not drift: Vibe headless
- * delegation keeps the block inert through exactly this key
- * (packages/h2a-runtime/src/vibe-headless.ts:150), so no automatic path may
- * drop it. `editVibeMcpServers` therefore preserves a `disabled = true` block
- * by default and rewrites it in place when it is degraded; only an explicit
- * `host setup --host vibe --write` passes `preserveDisabled: false` and owns
- * re-enabling it. Absent or degraded entries stay repairable as before.
+ * An operator-disabled block is a selection, not drift, so no automatic path
+ * may drop it. `editVibeMcpServers` therefore preserves a `disabled = true`
+ * block by default and rewrites it in place when it is degraded; only an
+ * explicit `h2a host setup --host vibe --write` passes
+ * `preserveDisabled: false` and owns re-enabling it (which enables the h2a MCP
+ * for both interactive and headless Vibe). Absent or degraded entries stay
+ * repairable as before.
  */
 export function vibeMcpRepairMode(servers: readonly unknown[]): 'preserve' | 'repair' | 'absent' {
   const entries = servers.filter(isVibeH2aServer);

@@ -142,7 +142,7 @@ test("T-guard: dist, the npm pack tarball and package exports cannot load the se
     assert.equal(Object.hasOwn(agyContract, name), false);
   }
   for (const suffix of ["", "?rr3"]) {
-    const runtime = await import(new URL(`../dist/runtime/local-files/succession-lock.js${suffix}`, import.meta.url));
+    const runtime = await import(new URL(`../../../node_modules/@sentropic/cluster-mesh/dist/workstation/local/h2a/runtime/local-files/succession-lock.js${suffix}`, import.meta.url));
     assert.equal(Object.hasOwn(runtime, "__test"), false);
     assert.equal(Object.hasOwn(runtime, "PrefixLockHooks"), false);
     assert.equal(Object.hasOwn(runtime, "PrefixLockHookContext"), false);

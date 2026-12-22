@@ -7,7 +7,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
-let source = readFileSync(new URL("../dist/runtime/local-files/succession-lock.js", import.meta.url), "utf8");
+let source = readFileSync(new URL("../../../node_modules/@sentropic/cluster-mesh/dist/workstation/local/h2a/runtime/local-files/succession-lock.js", import.meta.url), "utf8");
 function instrument(anchor, replacement) {
   assert.equal(source.split(anchor).length, 2, `unique test instrumentation anchor: ${anchor}`);
   source = source.replace(anchor, replacement);

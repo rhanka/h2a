@@ -1,6 +1,7 @@
 import { existsSync } from 'node:fs'
 import { isAbsolute, resolve } from 'node:path'
 
+import { eventIdentity } from '../events/frame.js'
 import { EventStore } from '../events/store.js'
 import type { CliIO } from './index.js'
 
@@ -104,9 +105,14 @@ export function cmdEventsContains(args: string[], io: CliIO): number {
   return contained ? 0 : 1
 }
 
-/** The set of event `id`s in a `.track` log (read-only; never validates the integrity chain). */
+/**
+ * The set of event identities in a `.track` log (read-only; never validates the integrity chain).
+ * Identity is `eventIdentity` — the ULID `id` when present, else the `contentHash` for legacy
+ * id-less events — so distinct legacy cores never collapse into one `undefined` set entry and the
+ * loss of a single id-less event stays detectable (named by its hash).
+ */
 export function idsOf(path: string): Set<string> {
   const ids = new Set<string>()
-  for (const e of new EventStore(path).readAll()) ids.add(e.id)
+  for (const e of new EventStore(path).readAll()) ids.add(eventIdentity(e))
   return ids
 }

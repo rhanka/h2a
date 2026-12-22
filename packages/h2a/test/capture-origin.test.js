@@ -31,7 +31,7 @@ async function loadTrackBinResolver() {
 }
 
 async function loadCoreLedger() {
-  return import(new URL("../dist/runtime/drumbeat/injection-ledger.js", import.meta.url).href);
+  return import(new URL("../../../node_modules/@sentropic/cluster-mesh/dist/workstation/local/h2a/runtime/drumbeat/injection-ledger.js", import.meta.url).href);
 }
 
 function makeTempDir(prefix) {

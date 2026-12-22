@@ -53,7 +53,7 @@ pre-shell interception.
 
 | Host | Status today | Evidence / next action |
 |---|---|---|
-| Claude Code | `enforced` | Plugin `PreToolUse(Bash)` guard plus unit tests. Host E2E is release evidence. |
+| Claude Code | `gap` | Packaged `PreToolUse(Bash)` guard removed from the h2a plugin; manual `h2a` CLI use is permitted. |
 | Codex | `gap` | Existing marketplace hooks are lifecycle hooks; probe a Codex pre-shell tool interception API before implementing. |
 | Hermes | `gap` | MCP/skill rendering exists; probe documented hook/plugin pre-shell interception. |
 | OpenCode | `gap` | MCP/skill rendering exists; probe a `tool.execute.before`-equivalent plugin API and its deny semantics. |

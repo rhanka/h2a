@@ -64,7 +64,7 @@ async function assertMcpDelegation(useCentral) {
     const shim = join(fixtureRoot, "central-shim.mjs");
     if (useCentral) {
       // Exercise the real shim after the native client qualification gate.
-      const entry = new URL("../dist/runtime/mcp-central-shim.js", import.meta.url);
+      const entry = new URL("../../../node_modules/@sentropic/cluster-mesh/dist/workstation/local/h2a/runtime/mcp-central-shim.js", import.meta.url);
       writeFileSync(shim, `import { runCentralShim } from ${JSON.stringify(entry.href)};
 process.exitCode = await runCentralShim({ host: "claude", "auto-open": "true" }, process.env.H2A_ROOT);
 `);
@@ -631,6 +631,7 @@ test("headless_vibe_review_uses_build_launch_path", async t => {
   writeFileSync(vibeEnvFile, "MISTRAL_API_KEY=fictitious-review-key\n", { mode: 0o600 });
   const vibeHome = join(fixtureRoot, "vibe-home");
   mkdirSync(vibeHome, { recursive: true });
+  writeFileSync(join(vibeHome, "config.toml"), '[[mcp_servers]]\nname = "h2a"\ntransport = "stdio"\n');
   writeFileSync(join(bin, "vibe"), [
     "#!/bin/sh",
     "printf 'ARGS:%s\\n' \"$*\" > \"$H2A_TEST_CAPTURE\"",
@@ -661,6 +662,8 @@ test("headless_vibe_review_uses_build_launch_path", async t => {
       H2A_VIBE_ENV_FILE: vibeEnvFile,
       VIBE_HOME: vibeHome,
       H2A_TEST_CAPTURE: captureFile,
+      VIBE_ENABLE_MCP: "true",
+      VIBE_MCP_SERVERS: '[{"name":"h2a"}]',
     };
     const saved = new Map();
     for (const [k, v] of Object.entries({
@@ -668,6 +671,8 @@ test("headless_vibe_review_uses_build_launch_path", async t => {
       PATH: laneEnv.PATH,
       VIBE_HOME: vibeHome,
       H2A_TEST_CAPTURE: captureFile,
+      VIBE_ENABLE_MCP: "true",
+      VIBE_MCP_SERVERS: '[{"name":"h2a"}]',
       MISTRAL_API_KEY: undefined,
       H2A_VIBE_ENV_FILE: undefined,
     })) {
@@ -713,7 +718,7 @@ test("headless_vibe_review_uses_build_launch_path", async t => {
   assert.match(redactSessionId(reviewTrace), /^ARGS:--prompt-file <lane>\/\.h2a\/runs\/<name>\/prompt --model mistral-5-flash --workdir <lane> --auto-approve --output streaming --time-limit 3600 --session-id <uuid>$/m);
   assert.match(reviewTrace, /^KEY:fictitious-review-key$/m);
   assert.match(reviewTrace, /^TMP:<lane>\/\.tmp$/m);
-  assert.match(reviewTrace, /^MCP:false:\[\]$/m);
+  assert.match(reviewTrace, /^MCP:true:\[{"name":"h2a"}\]$/m);
 });
 
 test("headless_vibe_unknown_role_still_refused", t => {

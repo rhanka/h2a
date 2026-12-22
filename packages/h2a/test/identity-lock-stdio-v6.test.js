@@ -11,7 +11,7 @@ test('B incident: the real MCP JSON-RPC stdio transport reaches identity_ready w
  const dir=fs.mkdtempSync(join(tmpdir(),'idlock-stdio-'));const root=join(dir,'store');let child;
  try{const readers={env:name=>name==='CLAUDE_CODE_SESSION_ID'?'stdio-incident':undefined,codexThreadForCwd:()=>undefined,geminiSessionForCwd:()=>undefined,agyConversationForCwd:()=>undefined};
    const first=resolveLiveIdentity({root,cwd:dir,host:'claude',name:'incident',readers});
-   const base=pathToFileURL(join(process.env.IDLOCK_LANE,'base/packages/h2a/dist/runtime/identity/bindings.js')).href;
+   const base=pathToFileURL(join(process.env.IDLOCK_LANE,'base/node_modules/@sentropic/cluster-mesh/dist/workstation/local/h2a/runtime/identity/bindings.js')).href;
    const code=`import {reclaimOrMint} from ${JSON.stringify(base)};reclaimOrMint(${JSON.stringify(root)},{host:'claude',providerSessionId:'stdio-incident',workspaceId:'ws'},{verifyProof:()=>false,mint:()=>process.exit(0),now:()=>Date.now()});`;
    const holder=spawnSync(process.execPath,['--input-type=module','-e',code],{encoding:'utf8'});assert.equal(holder.status,0,holder.stderr);
    const start=performance.now();child=spawn(process.execPath,['--import',join(import.meta.dirname,'helpers/legacy-reboot-loader.mjs'),join(import.meta.dirname,'helpers/identity-stdio-child.mjs'),root],
@@ -39,7 +39,7 @@ test('R7: the actual 0.98.5 parent accepts a 0.98.6 worker with a v1 request and
    const code=`import {reclaimOrMint} from ${JSON.stringify(binder)};reclaimOrMint(${JSON.stringify(root)},{host:'claude',providerSessionId:'old-parent',workspaceId:'ws'},{verifyProof:()=>false,mint:()=>process.exit(0),now:()=>Date.now()});`;
    const holder=spawnSync(process.execPath,['--input-type=module','-e',code],{encoding:'utf8'});assert.equal(holder.status,0,holder.stderr);
    const parentFile=join(base,'runtime/mcp/identity-state.js');const original=fs.readFileSync(parentFile,'utf8');const anchor='new URL("../identity/worker.js", import.meta.url)';assert.equal(original.split(anchor).length,2);
-   const worker=pathToFileURL(join(import.meta.dirname,'../dist/runtime/identity/worker.js')).href;const copied=join(base,'runtime/mcp/identity-parent-compat.js');fs.writeFileSync(copied,original.replace(anchor,`new URL(${JSON.stringify(worker)})`));
+   const worker=pathToFileURL(join(import.meta.dirname,'../../../node_modules/@sentropic/cluster-mesh/dist/workstation/local/h2a/runtime/identity/worker.js')).href;const copied=join(base,'runtime/mcp/identity-parent-compat.js');fs.writeFileSync(copied,original.replace(anchor,`new URL(${JSON.stringify(worker)})`));
    const {createIdentityController}=await import(pathToFileURL(copied));const start=performance.now();
    controller=createIdentityController({request:{root,cwd:root,host:'claude',name:'fixture',providerEnv:{CLAUDE_CODE_SESSION_ID:'old-parent',IDLOCK_SIM_ROOT:root,NODE_OPTIONS:process.env.NODE_OPTIONS+' --import '+join(import.meta.dirname,'helpers/legacy-reboot-loader.mjs')}},timeoutMs:2000,activate:identity=>({ok:true,sessionId:'compatible'})});controller.start();
    while(controller.status().state==='identity_pending' && performance.now()-start<2000)await new Promise(r=>setTimeout(r,10));

@@ -631,12 +631,18 @@ test("the runtime CLI appends the preflight arguments to the AGY argv before the
   // The in-process launch above composes `buildAgentLaunchArgs` + `trustPreflightArgs`
   // exactly as the runtime does. Pin that order in the source: a later edit must not
   // hand the host a headless AGY argv the trust preflight never touched. Matched on
-  // whitespace-tolerant patterns, so a reformat is not a test failure.
+  // whitespace-tolerant patterns, so a reformat is not a test failure. The argv and
+  // trust-append searches start at this run path's preflight: the `--into` swap
+  // earlier in the file composes its own argv after its own preflight, and the
+  // first file-wide match would pin that unrelated occurrence instead.
   const runtime = readFileSync(join(REPO_ROOT, "packages", "h2a-runtime", "src", "index.ts"), "utf8");
-  const at = (pattern) => runtime.search(pattern);
+  const at = (pattern, from = 0) => {
+    const offset = runtime.slice(from).search(pattern);
+    return offset < 0 ? -1 : from + offset;
+  };
   const preflight = at(/trustPreflight = sessionClass === "background"\s*\?\s*checkProfileTrustPreflightSync\(/);
-  const args = at(/structuredLaunch\s*&&\s*isAgentLaunchProfile\(profile\)\s*\?\s*buildAgentLaunchArgs\(\{/);
-  const trust = at(/args = \[\.\.\.args, \.\.\.trustPreflightArgs\(trustPreflight\)\];/);
+  const args = at(/structuredLaunch\s*&&\s*isAgentLaunchProfile\(profile\)\s*\?\s*buildAgentLaunchArgs\(\{/, preflight);
+  const trust = at(/args = \[\.\.\.args, \.\.\.trustPreflightArgs\(trustPreflight\)\];/, args);
   const native = runtime.indexOf("startNativeHeadlessSession(", trust);
   const headless = runtime.indexOf("startHeadlessSession(", trust);
   assert.ok(preflight > 0, "the runtime preflights the profile before composing the argv");

@@ -26,11 +26,8 @@ import { fileURLToPath } from "node:url";
 import { nativePtyRequirements } from "./pty.js";
 import {
   HEADLESS_TERMINAL_SIZE,
+  buildLocalWrapperCommand,
   headlessCommand,
-  LOCAL_WRAPPER,
-  STRUCTURED_LOCAL_WRAPPER,
-  NATIVE_LOCAL_WRAPPER,
-  NATIVE_STRUCTURED_LOCAL_WRAPPER,
   localRelaunchCommand,
   localSessionName,
   procReaderDeps,
@@ -46,7 +43,7 @@ import { nativeAgentPid, type NativeLaunchForeground } from "./native-agent-pres
 import { applicationForeground, type NativePaneStopFence } from "./native-terminal/protocol.js";
 import type { NativeTerminalClient } from "./native-terminal/client.js";
 import type { NativeTerminalSessionState } from "./native-terminal/host.js";
-import { finalizeOwnerStopIntent, recordOwnerStopIntent, type OwnerStopTarget } from "./registry.js";
+import { coerceRegistryTool, finalizeOwnerStopIntent, recordOwnerStopIntent, type OwnerStopTarget } from "./registry.js";
 import {
   detectHostModal,
   paneHasBlockingActivity,
@@ -702,21 +699,23 @@ function launchNativeSession(
     }
     return { name, slug, pid: existing.session.pid };
   }
-  const agentCommand = metadata.terminateOnAgentExit
-    ? ["/bin/bash", "-lc", STRUCTURED_LOCAL_WRAPPER, command, ...args]
-    : [
-        "/bin/bash",
-        "-lc",
-        LOCAL_WRAPPER,
-        localRelaunchCommand(
-          profile,
-          cwd,
-          label,
-          metadata.resumeId ? ["--resume", metadata.resumeId] : [],
-        ),
-        command,
-        ...args,
-      ];
+  const agentCommand = buildLocalWrapperCommand({
+    profile: coerceRegistryTool(profile) ?? profile,
+    command,
+    args,
+    name: label ?? slug,
+    ...(metadata.resumeId ? { resumeId: metadata.resumeId } : {}),
+    ...(metadata.terminateOnAgentExit
+      ? { terminateOnAgentExit: true }
+      : {
+          relaunch: localRelaunchCommand(
+            profile,
+            cwd,
+            label,
+            metadata.resumeId ? ["--resume", metadata.resumeId] : [],
+          ),
+        }),
+  });
   const isAgy = isAgyNativeLaunch(profile, command, args);
   assertWorkPath(cwd);
   const effectiveCwd = isAgy ? (safeRealpath(cwd) ?? cwd) : cwd;
@@ -831,33 +830,23 @@ async function launchNativeSessionSingleShot(
 ): Promise<NativeSingleShotResult> {
   const slug = slugify(label ?? cwd);
   const name = localSessionName(slug);
-  const advertisePresence = ["codex", "muse", "agy", "vibe"].includes(profile);
-  const presenceArgs = advertisePresence
-    ? [profile, label ?? slug, `${profile}:${metadata.resumeId ? `resume:${metadata.resumeId}` : randomUUID()}`]
-    : [];
-  const agentCommand = metadata.terminateOnAgentExit
-    ? [
-        "/bin/bash",
-        "-lc",
-        advertisePresence ? NATIVE_STRUCTURED_LOCAL_WRAPPER : STRUCTURED_LOCAL_WRAPPER,
-        command,
-        ...presenceArgs,
-        ...args,
-      ]
-    : [
-        "/bin/bash",
-        "-lc",
-        advertisePresence ? NATIVE_LOCAL_WRAPPER : LOCAL_WRAPPER,
-        localRelaunchCommand(
-          profile,
-          cwd,
-          label,
-          metadata.resumeId ? ["--resume", metadata.resumeId] : [],
-        ),
-        ...presenceArgs,
-        command,
-        ...args,
-      ];
+  const agentCommand = buildLocalWrapperCommand({
+    profile: coerceRegistryTool(profile) ?? profile,
+    command,
+    args,
+    name: label ?? slug,
+    ...(metadata.resumeId ? { resumeId: metadata.resumeId } : {}),
+    ...(metadata.terminateOnAgentExit
+      ? { terminateOnAgentExit: true }
+      : {
+          relaunch: localRelaunchCommand(
+            profile,
+            cwd,
+            label,
+            metadata.resumeId ? ["--resume", metadata.resumeId] : [],
+          ),
+        }),
+  });
   const isAgy = isAgyNativeLaunch(profile, command, args);
   assertWorkPath(cwd);
   const effectiveCwd = isAgy ? (safeRealpath(cwd) ?? cwd) : cwd;
@@ -1193,29 +1182,40 @@ export function softRespawnNativeSessionIfIncarnation(
   }>,
   metadata: NativeLaunchMetadata = {},
 ): NativeSoftRespawnResult {
+  if (metadata.credentialInjection) {
+    throw new Error(
+      "credential injection is unsupported on soft respawn: respawn-if-incarnation carries no --redact-file scrubber; stop and relaunch instead",
+    );
+  }
   const slug = slugify(label);
   const name = fence.name;
-  const agentCommand = metadata.terminateOnAgentExit
-    ? ["/bin/bash", "-lc", STRUCTURED_LOCAL_WRAPPER, command, ...args]
-    : [
-        "/bin/bash",
-        "-lc",
-        LOCAL_WRAPPER,
-        localRelaunchCommand(
-          profile,
-          cwd,
-          label,
-          metadata.resumeId ? ["--resume", metadata.resumeId] : [],
-        ),
-        command,
-        ...args,
-      ];
+  const isAgy = isAgyNativeLaunch(profile, command, args);
+  const effectiveCwd = isAgy ? (safeRealpath(cwd) ?? cwd) : cwd;
+  const agentCommand = buildLocalWrapperCommand({
+    profile: coerceRegistryTool(profile) ?? profile,
+    command,
+    args,
+    name: label ?? slug,
+    ...(metadata.resumeId ? { resumeId: metadata.resumeId } : {}),
+    ...(metadata.terminateOnAgentExit
+      ? { terminateOnAgentExit: true }
+      : {
+          relaunch: localRelaunchCommand(
+            profile,
+            effectiveCwd,
+            label,
+            metadata.resumeId ? ["--resume", metadata.resumeId] : [],
+          ),
+        }),
+  });
   const env: Record<string, string> = {};
   for (const [key, value] of Object.entries(metadata.seat?.childEnv ?? process.env)) {
     if (value !== undefined) env[key] = value;
   }
   if (!metadata.seat) ensureH2aBinOnPath(env);
+  const observeProvider = providerLaunch(profile, command, args, effectiveCwd, name, metadata.sessionClass ?? "background", env);
   scrubCallerSessionEnv(env, profile);
+  if (isAgy) env["PWD"] = effectiveCwd;
   env["TERM"] = "xterm-256color";
   env["H2A_NATIVE_TERMINAL"] = "1";
   env["H2A_NATIVE_PTY_SESSION"] = name;
@@ -1223,8 +1223,8 @@ export function softRespawnNativeSessionIfIncarnation(
   if (metadata.sessionClass !== undefined) {
     env[SESSION_CLASS_ENV] = metadata.sessionClass;
   }
-  Object.assign(env, scopedLaunchEnv(env, cwd, name));
-  const envDir = scopedMkdtemp("env-", cwd, name);
+  Object.assign(env, scopedLaunchEnv(env, effectiveCwd, name));
+  const envDir = scopedMkdtemp("env-", effectiveCwd, name);
   const envFile = join(envDir, "env.json");
   try {
     writeFileSync(envFile, JSON.stringify(env), { mode: 0o600, flag: "wx" });
@@ -1238,7 +1238,7 @@ export function softRespawnNativeSessionIfIncarnation(
         "--incarnation",
         fence.incarnation,
         "--cwd",
-        cwd,
+        effectiveCwd,
         "--env-file",
         envFile,
         "--",
@@ -1263,6 +1263,7 @@ export function softRespawnNativeSessionIfIncarnation(
       throw new Error(`fenced soft respawn failed for ${slug}`);
     }
     const agentPid = nativeAgentPid({ ...applicationForeground(record), pid: record.pid });
+    observeProvider(record.pid, providerForeground(record), record);
     return {
       name,
       slug,

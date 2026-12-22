@@ -132,7 +132,7 @@ test('concurrent index publication and legacy appends never turn a known binding
   const { root, file } = fixture(t);
   rows(file, [binding('known')]);
   buildLaunchIndex(file, 'bindings');
-  const module = new URL('../dist/runtime/local-files/launch-index.js', import.meta.url).href;
+  const module = new URL('../../../node_modules/@sentropic/cluster-mesh/dist/workstation/local/h2a/runtime/local-files/launch-index.js', import.meta.url).href;
   const source = `import { appendFileSync } from 'node:fs';
     import { buildLaunchIndex } from ${JSON.stringify(module)};
     for (let i = 0; i < 40; i++) {

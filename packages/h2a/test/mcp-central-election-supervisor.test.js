@@ -1318,7 +1318,7 @@ test("T3.3b: --supervised Worker watchdog detects Atomics.wait freeze of main th
     );
 
     // Also verify clean exit code 1 via parentPort when ping fails 3 times on an unblocked main thread
-    const watchdogUrl = new URL("../dist/runtime/handover/supervisor-watchdog.js", import.meta.url).href;
+    const watchdogUrl = new URL("../../../node_modules/@sentropic/cluster-mesh/dist/workstation/local/h2a/runtime/handover/supervisor-watchdog.js", import.meta.url).href;
     const unblockedScript = `
       import { startSupervisorWatchdog } from ${JSON.stringify(watchdogUrl)};
       startSupervisorWatchdog({ endpoint: "http://127.0.0.1:9/mcp", intervalMs: 100, timeoutMs: 100, maxFailures: 3 });

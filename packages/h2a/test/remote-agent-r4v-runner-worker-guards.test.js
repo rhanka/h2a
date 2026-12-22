@@ -143,7 +143,7 @@ test("r4v (b3): a refusal the worker named survives the exit that follows it", a
       "setImmediate(() => process.exit(1));"
     ].join("\n")
   );
-  const moduleUrl = new URL("../dist/runtime/remote-agent/runner-control.js", import.meta.url).href;
+  const moduleUrl = new URL("../../../node_modules/@sentropic/cluster-mesh/dist/workstation/local/h2a/runtime/remote-agent/runner-control.js", import.meta.url).href;
   const freshParent = join(fx.base, "b3-fresh-parent.mjs");
   writeFileSync(
     freshParent,

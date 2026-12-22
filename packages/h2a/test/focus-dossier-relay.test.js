@@ -13,7 +13,7 @@ import { createEnvelope, createLocalStore, signEnvelope, verifyEnvelopeSignature
 import { identityKeyPaths } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/identity/live";
 import { dossierReturnRelayInstance, ensureDossierReturnRelay } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/focus-dossier-relay";
 
-const MODULE = fileURLToPath(new URL("../dist/runtime/mcp/focus-dossier-relay.js", import.meta.url));
+const MODULE = fileURLToPath(new URL("../../../node_modules/@sentropic/cluster-mesh/dist/workstation/local/h2a/runtime/mcp/focus-dossier-relay.js", import.meta.url));
 const INDEX = fileURLToPath(new URL("../dist/index.js", import.meta.url));
 const REQUESTER = "workstation-a:fixture";
 

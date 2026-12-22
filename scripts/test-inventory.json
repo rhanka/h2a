@@ -711,7 +711,6 @@
     "M17 context refuses a configured proof outside the disposable GitHub runner",
     "M17 producer seals only a successful same-run report after owned-process and volume cleanup"
   ],
-  "packages/h2a/test/manual-cli-hook.test.js": [],
   "packages/h2a/test/mcp-autoopen.test.js": [],
   "packages/h2a/test/mcp-central-attachments.test.js": [
     "fixture cleanup waits for its recorded daemon to finish late writes before removing private state"

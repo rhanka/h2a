@@ -19,7 +19,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
 const H2A_DIST = join(ROOT, "packages/h2a/dist/index.js");
-const H2A_EMBEDDED_DIST = join(ROOT, "packages/h2a/dist/runtime/mcp-central-descriptor.js");
+const H2A_EMBEDDED_DIST = join(ROOT, "node_modules/@sentropic/cluster-mesh/dist/workstation/local/h2a/runtime/mcp-central-descriptor.js");
 const TRACK_MCP_DIST = join(ROOT, "packages/track/dist/mcp/serve.js");
 
 const requiredArtifacts = [H2A_DIST, H2A_EMBEDDED_DIST, TRACK_MCP_DIST];
