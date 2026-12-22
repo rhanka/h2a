@@ -34,6 +34,7 @@ import {
 } from "@sentropic/cluster-mesh/workstation/terminal";
 import { loadHeadlessTerminal } from "./headless-terminal.js";
 import {
+  completeCutUrl,
   historyViewportFrame,
   lastTextLines,
   launchCardFrame,
@@ -245,7 +246,13 @@ describe("subject 2 — history on demand, page by page", () => {
     expect(parseHistoryViewportInput("q")).toEqual([{ kind: "close" }]);
     expect(parseHistoryViewportInput("v")).toEqual([{ kind: "pour" }]);
     expect(parseHistoryViewportInput("\x1b[<0;3;4M")).toEqual([
-      { kind: "mouse", raw: "\x1b[<0;3;4M", x: 3, y: 4, release: false },
+      { kind: "mouse", raw: "\x1b[<0;3;4M", button: 0, x: 3, y: 4, release: false },
+    ]);
+    // Changing window is not a key: a focus report never ends the parsing.
+    expect(parseHistoryViewportInput("\x1b[O\x1b[I\x1b[A")).toEqual([
+      { kind: "focus", raw: "\x1b[O" },
+      { kind: "focus", raw: "\x1b[I" },
+      { kind: "scroll", lines: -1 },
     ]);
     expect(parseHistoryViewportInput("ls\r")).toEqual([{ kind: "other", raw: "ls\r" }]);
     expect(opensHistoryViewport("\x1b[5~", false)).toBe(true);
@@ -264,6 +271,25 @@ describe("subject 2 — history on demand, page by page", () => {
     expect(frame).not.toContain("\n");
     expect(frame).toContain("\x1b[2;1H\x1b[2mchargement…");
     expect(frame).toContain("\x1b[4;1H\x1b[0;7mHistorique · lignes 1–3 sur 9 ");
+  });
+});
+
+describe("subject 2 — a plain URL cut by the width stays one link in the history", () => {
+  const view = ["voir https://a.io/12", "34/fin et la suite\x1b[K"];
+
+  it("wraps the row that continues a URL and positions every other row", () => {
+    const paint = (lines: string[]): string =>
+      historyViewportFrame({ lines, rows: 3, cols: 20, footer: "f", loading: "l" });
+    expect(paint(view)).toContain("https://a.io/1234/fin et la suite");
+    // A full row without a URL at its end says nothing about the next one.
+    expect(paint(["─".repeat(20), "texte\x1b[K"])).toContain("\x1b[2;1Htexte");
+    expect(paint(["voir https://a.io/1\x1b[K", "texte\x1b[K"])).toContain("\x1b[2;1Htexte");
+  });
+
+  it("completes only the URL that the bottom of the view cuts", () => {
+    expect(completeCutUrl("https://a.io/12", view.slice(0, 1), view.slice(1), 20)).toBe("https://a.io/1234/fin");
+    expect(completeCutUrl("https://b.io/", view.slice(0, 1), view.slice(1), 20)).toBe("https://b.io/");
+    expect(completeCutUrl("https://a.io/12", view.slice(0, 1), [undefined], 20)).toBe("https://a.io/12");
   });
 });
 
