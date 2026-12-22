@@ -209,7 +209,7 @@ test('L0 plugins: missing helpers and stale selected Codex sources cannot pass w
   const f = fixture(t);
   const bad = [];
   for (const h of f.hosts.filter(h => h.registration)) {
-    const helper = join(h.root, 'plugins/cache/sentropic/h2a', f.a.version, 'hooks/deny-manual-h2a-cli.mjs');
+    const helper = join(h.root, 'plugins/cache/sentropic/h2a', f.a.version, 'hooks/deny-attribution-trailer.mjs');
     const bytes = readFileSync(helper);
     rmSync(helper);
     bad.push(await observation(f, h.host, 'registered effective plugin cache'));
@@ -247,7 +247,7 @@ test('L0 reviewers reproduction: version MCPs, echo hooks and incomplete unselec
     if (h.host === 'codex') put(h.mcp, f.legacy.get(h.host));
     writeMcp(h, f.a, ['version']);
     if (h.hooks) put(h.hooks, readFileSync(h.hooks, 'utf8').replaceAll(process.execPath, '/bin/echo'));
-    if (h.registration) rmSync(join(h.root, 'plugins/cache/sentropic/h2a', f.a.version, 'hooks/deny-manual-h2a-cli.mjs'));
+    if (h.registration) rmSync(join(h.root, 'plugins/cache/sentropic/h2a', f.a.version, 'hooks/deny-attribution-trailer.mjs'));
   }
   const observations = await observeHosts(f.a, f.hosts);
   assert.equal(observations.filter(o => o.actual === false).length, 12, 'eight MCPs, two hooks and two plugin sources/caches');

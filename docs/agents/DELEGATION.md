@@ -66,7 +66,7 @@ Before you start, and these override any instinct you have about this repo:
 9. Work in an isolated git worktree based on origin/main, and run
    git branch --show-current before any commit: twelve actors share one checkout.
 10. Do not widen the scope. Report other defects you find; do not fix them.
-11. Never invoke the h2a CLI from a shell; a PreToolUse hook blocks it. Use MCP tools.
+11. Prefer the h2a MCP tools over invoking the h2a CLI from a shell.
 12. No Co-Authored-By or AI-attribution trailer. No backticks or $(...) in a git -m
     string; use -F file.
 13. If your task needs any statement above to be false, stop and say so.
@@ -152,7 +152,7 @@ Then, verbatim:
 > - `.track/` is append-only and single-writer (the conductor): PR branches and delegated
 >   agents never write or commit `.track/`. Report what to record; the conductor writes the
 >   live store at the repo root and publishes the journal to `main` after merges.
-> - Never invoke the `h2a` CLI from a shell; a PreToolUse hook blocks it. Use the MCP tools.
+> - Prefer the `h2a` MCP tools over invoking the `h2a` CLI from a shell.
 > - **Do not widen the scope.** If you find another defect, report it and continue; do not
 >   fix it.
 > - No `Co-Authored-By` or AI-attribution trailer. No backticks or `$(...)` inside a
