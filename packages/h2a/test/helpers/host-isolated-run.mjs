@@ -71,7 +71,10 @@ const env = { ...process.env, HOME: join(lane, 'home'), TMPDIR: join(lane, 'tmp'
   VIBE_HOME: '', CLAUDE_CONFIG_DIR: '', CODEX_HOME: '',
   NODE_OPTIONS: '--import ' + join(repo, 'packages/h2a/test/helpers/identity-isolation-guard.mjs') };
 const d16Preload = join(repo, 'packages/h2a/test/helpers/native-isolation.js');
-const result = spawnSync(process.execPath, ['--import', d16Preload, '--test', ...files], { cwd: root, env, encoding: 'utf8', maxBuffer: 20 * 1024 * 1024 });
+// Same order as scripts/run-node-tests.mjs. The seams come from the candidate
+// compiled above, never from the checkout or an installed h2a.
+const seamsPreload = join(root, 'packages/h2a/test/helpers/cm-injections-preload.js');
+const result = spawnSync(process.execPath, ['--import', d16Preload, '--import', seamsPreload, '--test', ...files], { cwd: root, env, encoding: 'utf8', maxBuffer: 20 * 1024 * 1024 });
 fs.writeFileSync(join(lane, 'tests.tap'), result.stdout + result.stderr);
 process.stdout.write(`LANE=${lane}\n${result.stdout}${result.stderr}`);
 process.exitCode = result.status ?? 1;
