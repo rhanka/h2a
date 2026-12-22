@@ -192,6 +192,7 @@ function baitedSession(overrides = {}) {
     providerTransport: "stdio",
     providerEvidence: { cwd: BAIT_CWD, agentProcessIdentity: { pid: BAIT_PID } },
     attachmentId: "attachment-bait-0001",
+    attachmentSeal: { by: "claude:bait", alg: "ed25519", value: "BAITSEAL" },
     sessionId: SESSION_ID,
     instance: INSTANCE,
     host: "claude",
