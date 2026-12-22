@@ -17,7 +17,7 @@
  * rewritten to the same cluster-mesh targets.
  *
  * TODO(P9): development consumes cluster-mesh through a local `npm pack`
- * tarball of sentropic PR #1311 (`tmp/sentropic-cluster-mesh-0.45.0.tgz`,
+ * tarball of sentropic PR #1311 (`tmp/f5/sentropic-cluster-mesh-0.48.0.tgz`,
  * `file:` dependency). Switch the pin to the published version as soon
  * as #1311 ships, then mark the P9 PR ready.
  *
@@ -25,9 +25,13 @@
  *   node scripts/codemod-thin-h2a-p9.mjs --dry-run   # report only
  *   node scripts/codemod-thin-h2a-p9.mjs             # apply
  *
- * Only import/export/dynamic-import/require specifiers are rewritten;
- * string-literal path references (spawn targets, fs reads, assertions)
- * are intentionally left for hand triage. Every rewritten cluster-mesh
+ * Import/export/dynamic-import/require specifiers are rewritten everywhere.
+ * In tests (and the generator scripts listed in PATH_REF_SCRIPTS), string
+ * literals that name a moved *built* file (`packages/h2a/dist/{runtime,registry}`)
+ * are re-pointed to the installed cluster-mesh dist by path: those are spawn or
+ * `new URL()` targets, which must not depend on the package export map.
+ * Source paths, packed-artifact layouts (mh-*, release-*, registry-packed-*)
+ * and assertions are intentionally left for hand triage. Every rewritten cluster-mesh
  * target is checked against the installed
  * `node_modules/@sentropic/cluster-mesh/dist` when present.
  */
@@ -53,6 +57,27 @@ const SPEC_RES = [
   /\bimport\s*\(\s*(["'])([^"']+)\1\s*\)/g,
   /\brequire\s*\(\s*(["'])([^"']+)\1\s*\)/g,
 ];
+const PATH_REF_SCRIPTS = new Set(["scripts/check-mcp-schemas.mjs", "scripts/generate-registry-entries.mjs",
+  "scripts/generate-plugin-declarations.mjs"]);
+const PATH_REF_SKIP = /\/(?:mh-|release-|registry-packed-)/;
+const PATH_REF_RE = /((?:\.\.\/)+dist\/|packages\/h2a\/dist\/)(runtime|registry)(?=\/)/g;
+
+function rewritePathRefs(text, fileRel) {
+  const inScope = PATH_REF_SCRIPTS.has(fileRel) || (fileRel.startsWith("packages/h2a/test/") && !PATH_REF_SKIP.test(fileRel));
+  if (!inScope) return { text, n: 0 };
+  let n = 0;
+  const next = text.replace(PATH_REF_RE, (whole, base, tree) => {
+    if (base.startsWith("../")) {
+      if (resolve(ROOT, dirname(fileRel), base) !== join(ROOT, "packages/h2a/dist")) return whole;
+      n++;
+      return `${relative(resolve(ROOT, dirname(fileRel)), CM_DIST)}/${tree}`;
+    }
+    n++;
+    return `${relative(ROOT, CM_DIST)}/${tree}`;
+  });
+  return { text: next, n };
+}
+
 const dryRun = process.argv.includes("--dry-run");
 
 function walk(dir, out) {
@@ -106,6 +131,9 @@ for (const file of files) {
       return whole.replace(`${quote}${spec}${quote}`, `${quote}${next}${quote}`);
     });
   }
+  const refs = rewritePathRefs(text, fileRel);
+  text = refs.text;
+  fileRewrites += refs.n;
   if (fileRewrites > 0) {
     changedFiles++;
     rewrites += fileRewrites;

@@ -2595,7 +2595,9 @@ export async function runMcpServe(
         const worker = spawn(
           process.execPath,
           [
-            fileURLToPath(new URL("./runtime/upgrade/boot-worker.js", import.meta.url)),
+            // The worker lives in cluster-mesh, next to the exported h2a barrel.
+            fileURLToPath(new URL("./runtime/upgrade/boot-worker.js",
+              import.meta.resolve("@sentropic/cluster-mesh/workstation/local/h2a"))),
             root,
             String(ttlMs),
             wantAutoUpgrade ? "auto" : "check"
@@ -2661,9 +2663,13 @@ export async function runMcpServe(
     // The worker sends the real workspace object over IPC (typed `unknown` there
     // because IPC carries no nominal types); it is an H2AWorkspaceRef at runtime.
     const workspace = identity.workspace as H2AWorkspaceRef | undefined;
+    const providerAnchorPid = io.centralAttachment ? io.agentPid : process.pid;
     const providerStart = host === "muse" && flags["auto-open"] !== undefined && nativePresence &&
-      !io.centralAttachment && nativeSessionId === undefined && flags.instance === undefined &&
-      identity.action === "reclaim" && identity.privateKeyPath ? museProviderStart(readinessEnv) : undefined;
+      providerAnchorPid !== undefined && nativeSessionId === undefined && flags.instance === undefined &&
+      (identity.action === "reclaim" || (io.centralAttachment && identity.action === "mint")) &&
+      identity.privateKeyPath
+        ? museProviderStart(readinessEnv, providerAnchorPid)
+        : undefined;
     return {
       ...(providerStart ? { museProviderStart: providerStart } : {}),
       instance: identity.instance,
@@ -2686,7 +2692,14 @@ export async function runMcpServe(
     if (host === "claude" || flags.host === "claude") return undefined;
     // The MCP reader started by the native wrapper owns wake delivery. A
     // provider-started MCP can share its signing identity without firing a second wake.
-    if (wakeKind === undefined || (nativePresence && nativeSessionId === undefined)) return undefined;
+    // On central tmux launches (no H2A_NATIVE_TERMINAL=1), tmux.ts skips the companion
+    // reader when the central marker exists while still exporting H2A_NATIVE_PTY_SESSION
+    // for presence binding; allow the central attachment to wake that tmux pane.
+    const centralTmuxWake = Boolean(
+      io.centralAttachment && nativeSessionId === undefined &&
+      readinessEnv.TMUX && readinessEnv.TMUX_PANE && readinessEnv.H2A_NATIVE_TERMINAL !== "1"
+    );
+    if (wakeKind === undefined || (nativePresence && nativeSessionId === undefined && !centralTmuxWake)) return undefined;
     try {
       const log = (line: string) => io.stderr.write(`${line}\n`);
       const driver = buildInboxWakeDriver(wakeKind as H2ADriverKind, nativeSessionId, log, readinessEnv);
@@ -2723,7 +2736,7 @@ export async function runMcpServe(
           // remaining sync reads cannot stall the central loop for 5 s.
           return loadClusterMeshMessaging(
             io.sharedStore ?? createLocalStore({
-              root, initialize: false,
+              root, initialize: false, disableConsentHistoryMaintenance: true,
               ...(io.centralAttachment ? { centralEventLoopMaxSyncWaitMs: 25 } : {})
             }),
             signer, modulePath);
@@ -4769,8 +4782,16 @@ export function nativePtyBackchannelDriver(log: (line: string) => void, env: Nod
         log(`drive[native-pty]: ${request.to} (${guard})`);
         return false;
       };
-      const unassigned = !draftHolds.has(request.to) && env.H2A_NATIVE_TARGET_SESSION === undefined && env.H2A_NATIVE_PTY_SESSION === undefined &&
-        !request.launchContext?.nativePty;
+      const tmuxLaunchOnly = Boolean(
+        env.TMUX && env.TMUX_PANE && env.H2A_NATIVE_TERMINAL !== "1" &&
+        env.H2A_NATIVE_TARGET_SESSION === undefined &&
+        env.H2A_NATIVE_PRESENCE_NAME?.trim() &&
+        env.H2A_NATIVE_PRESENCE_BINDING &&
+        env.H2A_NATIVE_PTY_SESSION?.startsWith("h2a-")
+      );
+      const unassigned = !draftHolds.has(request.to) && env.H2A_NATIVE_TARGET_SESSION === undefined &&
+        (env.H2A_NATIVE_PTY_SESSION === undefined || tmuxLaunchOnly) &&
+        (!request.launchContext?.nativePty || tmuxLaunchOnly);
       const parse = (status: number | null, stdout: string, expired: boolean) => {
         if (expired) return stop("helper-expired");
         if (status !== 0) return stop("helper-unknown");
@@ -5918,7 +5939,7 @@ function mergeStopHooksFile(
     claudeDriveReceiveHookEntry(receive)
   ];
   // Remove the former default scope hooks unless this invocation opts in.
-  // Keep unrelated hooks, including deny-manual-h2a-cli, unchanged.
+  // Keep unrelated hooks unchanged.
   const retainedHooks = { ...existingHooks };
   for (const event of ['SessionStart', 'PreToolUse']) {
     if (Array.isArray(retainedHooks[event])) retainedHooks[event] = withoutWorkspaceScopeGuardHooks(retainedHooks[event]);

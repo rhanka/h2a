@@ -14,7 +14,7 @@ vi.mock("./native-terminal/op.js", () => ({
   runNativeTerminalOp: native.operation, closeAllNativeTerminalOpClients: native.close, probeNativeSession: native.probe,
 }));
 vi.mock("./proc-cpu.js", async original => ({ ...await original<object>(), readWorkerPid: () => undefined }));
-const { startNativeSession, startNativeSessionSingleShot } = await import("./native-host.js");
+const { softRespawnNativeSessionIfIncarnation, startNativeSession, startNativeSessionSingleShot } = await import("./native-host.js");
 type Injection = NonNullable<Parameters<typeof startNativeSession>[5]>["credentialInjection"];
 
 let root: string;
@@ -100,5 +100,16 @@ describe("native launch credential injection (#1140 inc 3a)", () => {
     const refused = injection();
     expect(() => startNativeSession("vibe", "vibe", root, [], "cred-lane", { credentialInjection: refused })).toThrow("already exists");
     expect(refused.cleanup).toHaveBeenCalledOnce();
+  });
+
+  it("soft respawn refuses credential injection before any host operation (no unscrubbed env)", () => {
+    const cred = injection();
+    expect(() => softRespawnNativeSessionIfIncarnation(
+      "vibe", "vibe", root, [], "cred-lane",
+      { name: "h2a-cred-lane", generation: "gen-1", incarnation: "inc-1" },
+      { credentialInjection: cred },
+    )).toThrow(/credential injection is unsupported on soft respawn/);
+    expect(native.operation).not.toHaveBeenCalled();
+    expect(native.spawnSync).not.toHaveBeenCalled();
   });
 });

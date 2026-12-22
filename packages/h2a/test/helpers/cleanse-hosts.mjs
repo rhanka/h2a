@@ -396,7 +396,7 @@ export function observeHosts(a, inventory) {
   assert.ok(resource, 'candidate payload missing required linked resource');
   for (const path of ['.claude-plugin/plugin.json', '.codex-plugin/plugin.json',
     '.claude-plugin/registry.mcp.json', '.codex-plugin/registry.mcp.json', 'hooks/hooks.json',
-    'hooks/deny-manual-h2a-cli.mjs', ...scopeFiles.map(name => 'hooks/' + name)]) {
+    'hooks/deny-attribution-trailer.mjs', ...scopeFiles.map(name => 'hooks/' + name)]) {
     assert.ok(digest(join(a.packages, 'h2a', path)), 'candidate payload missing required ' + path);
   }
   const expectedHelpers = Object.fromEntries(scopeFiles.map(name => [name, digest(join(a.packages, 'h2a/hooks', name))]));

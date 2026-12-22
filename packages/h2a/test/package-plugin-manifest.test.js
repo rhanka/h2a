@@ -18,16 +18,13 @@ function json(relative) {
   return JSON.parse(readFileSync(new URL(relative, import.meta.url), "utf8"));
 }
 
-test("default packaged hooks omit the workspace scope guard and retain the manual CLI hook", () => {
+test("default packaged hooks omit the workspace scope guard and the manual CLI hook", () => {
   const { hooks } = json("../hooks/hooks.json");
   assert.doesNotMatch(JSON.stringify(hooks), /workspace-scope-guard/);
+  assert.doesNotMatch(JSON.stringify(hooks), /deny-manual-h2a-cli/);
   assert.deepEqual(hooks.PreToolUse, [{
     matcher: "Bash",
     hooks: [{
-      type: "command",
-      command: 'node "${CLAUDE_PLUGIN_ROOT}/hooks/deny-manual-h2a-cli.mjs"',
-      timeout: 5
-    }, {
       type: "command",
       command: 'node "${CLAUDE_PLUGIN_ROOT}/hooks/deny-attribution-trailer.mjs"',
       timeout: 5

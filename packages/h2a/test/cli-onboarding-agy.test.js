@@ -488,14 +488,14 @@ test("CLI integration in disposable HOME: h2a run agy pre-check refusal, owner-o
     assert.equal(parsed.creationAttempted, false);
     assert.equal(parsed.retrySafe, true);
 
-    // 2. h2a trust inside H2A_SESSION_CLASS refuses cleanly.
+    // 2. h2a trust inside H2A_SESSION_CLASS without a TTY no longer refuses on session/TTY.
     const trustInsideRes = spawnSync(
       process.execPath,
       [BIN_JS, "trust", "agy", ws],
-      { env: { ...baseEnv, H2A_SESSION_CLASS: "human" }, encoding: "utf8" },
+      { env: { ...baseEnv, H2A_SESSION_CLASS: "human" }, input: "wrong\n", encoding: "utf8" },
     );
     assert.notEqual(trustInsideRes.status, 0);
-    assert.match(trustInsideRes.stderr, /forbidden inside any h2a session|interactive owner TTY required/i);
+    assert.doesNotMatch(trustInsideRes.stderr, /forbidden inside any h2a session|interactive owner TTY required/i);
 
     // 3. Out-of-band entry in settings.json surfaces alert on stderr in `h2a ls --local` and `h2a status`.
     mkdirSync(join(home, ".gemini", "antigravity-cli"), { recursive: true, mode: 0o700 });

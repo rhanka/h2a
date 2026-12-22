@@ -1,7 +1,7 @@
 {
   "name": "h2a",
   "private": true,
-  "version": "0.98.13-rc.16",
+  "version": "0.98.13-rc.17",
   "type": "module",
   "workspaces": [
     "packages/*",
@@ -38,5 +38,14 @@
     "yaml": "^2.9.0",
     "esbuild": "0.28.2",
     "fflate": "0.8.3"
+  },
+  "overrides": {
+    "@sentropic/engram": {
+      "parse5": "8.1.1"
+    },
+    "@sentropic/cluster-mesh": {
+      "@sentropic/engram": "0.33.0",
+      "jose": "^6.0.0"
+    }
   }
 }

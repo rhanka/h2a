@@ -295,7 +295,7 @@ test("T-machine-id: me memoizes host acquisition across lock operations", {
       return originalSpawnSync(...args);
     };
     syncBuiltinESMExports();
-    const lock = await import(`${new URL("../dist/runtime/local-files/succession-lock.js", import.meta.url).href}?case=${moduleCase++}`);
+    const lock = await import(`${new URL("../../../node_modules/@sentropic/cluster-mesh/dist/workstation/local/h2a/runtime/local-files/succession-lock.js", import.meta.url).href}?case=${moduleCase++}`);
     const first = lock.me();
     assert.strictEqual(lock.me(), first, "me returns the memoized identity object");
     const record = lock.makeLockRec("c".repeat(20));

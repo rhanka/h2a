@@ -232,15 +232,14 @@ function localDirectory(parent: string, name: string): string {
 function buildEnvironment(lane: string, temp: string, depth: number): NodeJS.ProcessEnv {
   const env = { ...process.env };
   scrubCallerSessionEnv(env, "vibe");
-  // Vibe's environment layer is case-insensitive. Replace inherited variants.
+  // Keep the user's Vibe MCP environment/config (e.g. h2a MCP enabled via
+  // `h2a host setup --host vibe --write`). Only the API key is stripped here;
+  // the supervisor receives it through a private file (see supervise()).
   for (const key of Object.keys(env)) {
-    if (/^VIBE_(?:ENABLE_MCP|MCP_SERVERS)(?:$|__)/i.test(key)) delete env[key];
-    // The API key never travels in a supervisor environment; the supervisor
-    // receives it through a private file (see supervise()).
     if (key.toUpperCase() === VIBE_KEY_VAR) delete env[key];
   }
   return { ...env, PWD: lane, TMPDIR: temp, TMP: temp, TEMP: temp,
-    H2A_SESSION_CLASS: "background", [DEPTH_ENV]: childDepthEnvValue(depth), VIBE_ENABLE_MCP: "false", VIBE_MCP_SERVERS: "[]" };
+    H2A_SESSION_CLASS: "background", [DEPTH_ENV]: childDepthEnvValue(depth) };
 }
 
 export const VIBE_ENV_FILE_ENV = "H2A_VIBE_ENV_FILE";
@@ -370,56 +369,11 @@ function executableOnPath(name: string, pathValue: string | undefined): string |
 
 const shellQuote = (value: string) => `'${value.replace(/'/g, "'\\''")}'`;
 
-const MCP_REFUSAL = "Vibe headless cannot auto-approve while a Vibe config layer still enables MCP servers";
-
-/**
- * Vibe merges its layers user TOML < trusted project TOML < environment <
- * overrides < org-enforced managed config, so `VIBE_ENABLE_MCP=false` is only
- * the environment layer: a project `.vibe/config.toml` in the lane, the user
- * `~/.vibe/config.toml`, or an org-served config can re-enable an h2a server
- * above it. Auto-approval is granted only when no reachable file layer can
- * attach one. Regex inspection, like the repo's other TOML readers: a value we
- * cannot read counts as "may attach" and refuses.
- */
-function tomlEnablesMcp(body: string): boolean {
-  if (/^\s*enable_mcp\s*=\s*(?:true|1)\s*$/m.test(body)) return true;
-  // A JSON-style `mcp_servers = [...]` array always attaches.
-  if (/^\s*mcp_servers\s*=\s*\[/m.test(body)) return true;
-  // Table form: one block per server. A block is inert only when it is
-  // explicitly `disabled = true`; every other block may attach.
-  const blocks = body.split(/^\s*\[\[?\s*mcp_servers\b[^\n]*$/m).slice(1);
-  if (blocks.length === 0) return false;
-  return blocks.some(block => !/^\s*disabled\s*=\s*true\s*$/m.test(block.split(/^\s*\[/m)[0]!));
-}
-
 function readOptional(path: string): string | undefined {
   try { return readFileSync(path, "utf8"); }
   catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
-    throw new Error(MCP_REFUSAL);
-  }
-}
-
-function vibeConfigLayers(lane: string, env: Readonly<NodeJS.ProcessEnv>): { toml: string[]; managedCache: string } {
-  const home = env.VIBE_HOME && env.VIBE_HOME.trim() ? env.VIBE_HOME : join(homedir(), ".vibe");
-  return { toml: [join(lane, ".vibe", "config.toml"), join(home, "config.toml")], managedCache: join(home, "managed_config_cache.json") };
-}
-
-export function assertNoEffectiveMcpConfig(lane: string, env: Readonly<NodeJS.ProcessEnv> = process.env): void {
-  const layers = vibeConfigLayers(lane, env);
-  for (const path of layers.toml) {
-    const body = readOptional(path);
-    if (body !== undefined && tomlEnablesMcp(body)) throw new Error(MCP_REFUSAL);
-  }
-  // The managed cache stores the org TOML, applied at the highest priority.
-  const cached = readOptional(layers.managedCache);
-  if (cached === undefined) return;
-  let parsed: unknown;
-  try { parsed = JSON.parse(cached); }
-  catch { throw new Error(MCP_REFUSAL); }
-  const managed = parsed as { state?: unknown; toml?: unknown } | null;
-  if (managed?.state === "enabled" && typeof managed.toml === "string" && tomlEnablesMcp(managed.toml)) {
-    throw new Error(MCP_REFUSAL);
+    throw error;
   }
 }
 
@@ -560,12 +514,9 @@ export async function launchVibeHeadless(run: VibeRun, authorize?: VibeDelegatio
     const maxResumes = vibeMaxResumes(run.maxResumes);
     const { lane, main } = dedicatedRunWorktree(run.workspace);
     authorize(lane, main);
-    // An occupied worktree and a re-enabled MCP layer are both refused before
-    // anything is created, so a refusal leaves no partial run tree behind.
+    // An occupied worktree is refused before anything is created, so a refusal
+    // leaves no partial run tree behind.
     assertNoOccupant(lane, run.liveSessions?.(lane) ?? []);
-    // Auto-approval is only safe when no Vibe layer above our environment can
-    // re-attach an MCP server.
-    assertNoEffectiveMcpConfig(lane, run.delegationEnv ?? process.env);
     // A gate configured but not executable refuses here, before anything exists.
     // Only the validated absolute path travels: the supervisor resolves its own
     // env against the lane's cwd, not the launcher's.
@@ -1011,11 +962,9 @@ async function supervise(directory: string, idleMs: number, maxDurationMs: numbe
     catch (writeError) { if ((writeError as NodeJS.ErrnoException).code !== "EEXIST") throw writeError; }
     recordLane({ id: basename(directory), cwd: proven.lane, scope: proven.main });
     const temp = join(proven.lane, ".tmp");
-    if (realpathSync(temp) !== temp || [process.env.TMPDIR, process.env.TMP, process.env.TEMP].some(path => path !== temp) ||
-        process.env.VIBE_ENABLE_MCP !== "false" || process.env.VIBE_MCP_SERVERS !== "[]") {
-      throw new Error("Vibe headless requires worktree-local temporary storage and MCP disabled");
+    if (realpathSync(temp) !== temp || [process.env.TMPDIR, process.env.TMP, process.env.TEMP].some(path => path !== temp)) {
+      throw new Error("Vibe headless requires worktree-local temporary storage");
     }
-    assertNoEffectiveMcpConfig(proven.lane, process.env);
     // The gate wraps the exact Vibe argv but never receives the key: a private
     // `vibe` shim, first on its PATH, injects it as the gate execs Vibe.
     const gate = resolveVibeGate(process.env);

@@ -14,7 +14,7 @@ import { simulatedReboot } from './helpers/legacy-proc-fixture.mjs';
 import { identitySelf } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/identity-fence';
 const key={host:'claude',providerSessionId:'legacy-incident',workspaceId:'ws'};
 function setup(){const dir=fs.mkdtempSync(join(tmpdir(),'idlock-B-'));const root=join(dir,'store');fs.mkdirSync(join(root,'identity'),{recursive:true});return{dir,root,lock:join(root,'identity','.lock')};}
-function legacy(x){const source=pathToFileURL(join(process.env.IDLOCK_LANE,'base/packages/h2a/dist/runtime/identity/bindings.js')).href;
+function legacy(x){const source=pathToFileURL(join(process.env.IDLOCK_LANE,'base/node_modules/@sentropic/cluster-mesh/dist/workstation/local/h2a/runtime/identity/bindings.js')).href;
  const code=`import {reclaimOrMint} from ${JSON.stringify(source)};reclaimOrMint(${JSON.stringify(x.root)},${JSON.stringify(key)},{verifyProof:()=>false,mint:()=>process.exit(0),now:()=>Date.now()});`;
  const child=spawnSync(process.execPath,['--input-type=module','-e',code],{encoding:'utf8'});assert.equal(child.status,0,child.stderr);assert.equal(fs.existsSync(x.lock),true);const rec=JSON.parse(fs.readFileSync(x.lock));assert.equal(rec.pid,child.pid);return rec;
 }
@@ -76,7 +76,7 @@ for(const kind of ['live','o-excl','exhausted'])test(`B6: ${kind} succession blo
    assert.deepEqual(fs.readFileSync(x.lock),original);assert.equal(fs.readdirSync(join(x.root,'identity')).filter(n=>n.includes('.succ.')).length,count);
  }finally{restore();fs.rmSync(x.dir,{recursive:true,force:true});}});
 test('B5: a real live legacy writer with its lock FD closed is retained, then normal release permits acquisition',async t=>{
- const x=setup();let child,restore=()=>{};let timer;try{const binder=pathToFileURL(join(process.env.IDLOCK_LANE,'base/packages/h2a/dist/runtime/identity/bindings.js')).href;
+ const x=setup();let child,restore=()=>{};let timer;try{const binder=pathToFileURL(join(process.env.IDLOCK_LANE,'base/node_modules/@sentropic/cluster-mesh/dist/workstation/local/h2a/runtime/identity/bindings.js')).href;
    const marker=join(x.dir,'release'),ready=join(x.dir,'ready');
    const code=`import fs from 'node:fs';import {reclaimOrMint} from ${JSON.stringify(binder)};reclaimOrMint(${JSON.stringify(x.root)},${JSON.stringify(key)},{verifyProof:()=>false,mint:()=>{fs.writeFileSync(${JSON.stringify(ready)},'ready');while(!fs.existsSync(${JSON.stringify(marker)}))Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,10);return {instance:'claude:live:id',agentUuid:'live'};},now:()=>Date.now()});`;
    child=spawn(process.execPath,['--input-type=module','-e',code],{stdio:'ignore'});

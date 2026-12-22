@@ -10,9 +10,9 @@ import { provisionBridgeLock } from "@sentropic/cluster-mesh/workstation/local/h
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 
-const central = new URL("../../dist/runtime/mcp-central.js", import.meta.url).href;
+const central = new URL("../../../../node_modules/@sentropic/cluster-mesh/dist/workstation/local/h2a/runtime/mcp-central.js", import.meta.url).href;
 const bin = fileURLToPath(new URL("../../dist/bin.js", import.meta.url));
-const shim = new URL("../../dist/runtime/mcp-central-shim.js", import.meta.url).href;
+const shim = new URL("../../../../node_modules/@sentropic/cluster-mesh/dist/workstation/local/h2a/runtime/mcp-central-shim.js", import.meta.url).href;
 const worktree = fileURLToPath(new URL("../../../../", import.meta.url));
 
 export async function eventually(action, message, timeout = 12_000) {

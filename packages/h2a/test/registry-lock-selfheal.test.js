@@ -97,7 +97,7 @@ for (const bytes of ['', '{"pid":']) for (const mode of ['sync', 'async']) {
 
 test('should leave no published lock when a child crashes between exclusive create and owner write', t => {
   const { lock } = lab(t);
-  const module = new URL('../dist/runtime/local-files/locks.js', import.meta.url).href;
+  const module = new URL('../../../node_modules/@sentropic/cluster-mesh/dist/workstation/local/h2a/runtime/local-files/locks.js', import.meta.url).href;
   const child = spawnSync(process.execPath, ['--input-type=module', '-e', `
     import fs from 'node:fs'; import {syncBuiltinESMExports} from 'node:module';
     const original=fs.openSync;
@@ -114,7 +114,7 @@ test('should leave no published lock when a child crashes between exclusive crea
 
 test('should recover a dead holder that crashed after link publication before staging cleanup', t => {
   const { lock } = lab(t);
-  const module = new URL('../dist/runtime/local-files/locks.js', import.meta.url).href;
+  const module = new URL('../../../node_modules/@sentropic/cluster-mesh/dist/workstation/local/h2a/runtime/local-files/locks.js', import.meta.url).href;
   const child = spawnSync(process.execPath, ['--input-type=module', '-e', `
     import fs from 'node:fs'; import {syncBuiltinESMExports} from 'node:module';
     const original=fs.linkSync;

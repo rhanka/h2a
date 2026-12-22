@@ -267,7 +267,7 @@ test("r4s: the production runner defaults are built from the CLI's own options",
   // machine has both HOME/.config and XDG_CONFIG_HOME.
   assert.match(cliSource, /configDir/, "cli.ts must pass configDir to the remote verbs");
   const runnerSource = readFileSync(
-    new URL("../dist/runtime/remote-agent/cli-up-runner.js", import.meta.url),
+    new URL("../../../node_modules/@sentropic/cluster-mesh/dist/workstation/local/h2a/runtime/remote-agent/cli-up-runner.js", import.meta.url),
     "utf8"
   );
   assert.match(

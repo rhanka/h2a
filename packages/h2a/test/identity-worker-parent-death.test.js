@@ -24,7 +24,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-const WORKER = fileURLToPath(new URL("../dist/runtime/identity/worker.js", import.meta.url));
+const WORKER = fileURLToPath(new URL("../../../node_modules/@sentropic/cluster-mesh/dist/workstation/local/h2a/runtime/identity/worker.js", import.meta.url));
 
 /** A private store root with the minimal layout the worker's resolver expects. */
 function storeRoot(t) {

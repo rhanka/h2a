@@ -32,7 +32,7 @@ import { fileURLToPath } from "node:url";
 import { withIdentityFence } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/identity-fence";
 import { withLockSync } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/locks";
 
-const WORKER = fileURLToPath(new URL("../dist/runtime/identity/worker.js", import.meta.url));
+const WORKER = fileURLToPath(new URL("../../../node_modules/@sentropic/cluster-mesh/dist/workstation/local/h2a/runtime/identity/worker.js", import.meta.url));
 const FENCE = "identity/.lock";
 
 /** Process state from `/proc/<pid>/stat`; undefined once the pid is gone. */

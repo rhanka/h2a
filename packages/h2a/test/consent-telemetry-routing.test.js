@@ -74,8 +74,94 @@ test("the periodic maintenance readdir failure (non-ENOENT) goes to consentTelem
 
 test("without a sink, the CLI default stays console.error", async (t) => {
   const root = scratch(t);
+  const originalIsTTY = Object.getOwnPropertyDescriptor(process.stderr, "isTTY");
+  Object.defineProperty(process.stderr, "isTTY", { value: false, configurable: true });
+  t.after(() => {
+    if (originalIsTTY) Object.defineProperty(process.stderr, "isTTY", originalIsTTY);
+    else delete process.stderr.isTTY;
+  });
   const leaked = await captureProcessStderr(() => {
     createLocalStore({ root, alwaysEmitConsentBudget: true });
   });
   assert.match(leaked, /^\{"event":"drive-consent\.full-verification",/m);
+});
+
+test("on a TTY, the default sink discards drive-consent telemetry including replayed budget markers", async (t) => {
+  const root = scratch(t);
+  mkdirSync(root, { recursive: true });
+  writeFileSync(
+    join(root, "drive-consent-budget.json"),
+    JSON.stringify({ durationMs: 999, thresholdMs: 500, identityDeadlineMs: 5000, crossedAt: "2026-12-21T00:00:00.000Z", track: "01M39VC11XBNSE8W2ASMQRRKZV" }) + "\n"
+  );
+  const originalIsTTY = Object.getOwnPropertyDescriptor(process.stderr, "isTTY");
+  Object.defineProperty(process.stderr, "isTTY", { value: true, configurable: true });
+  t.after(() => {
+    if (originalIsTTY) Object.defineProperty(process.stderr, "isTTY", originalIsTTY);
+    else delete process.stderr.isTTY;
+  });
+  const leaked = await captureProcessStderr(() => {
+    createLocalStore({ root, alwaysEmitConsentBudget: true });
+  });
+  assert.equal(leaked, "", "zero drive-consent bytes may reach a TTY stderr");
+});
+
+test("central-shaped store (initialize:false, defer:true, alwaysEmitConsentBudget:true) still arms its timer and emits off-TTY", async (t) => {
+  const root = scratch(t);
+  createLocalStore({ root, disableConsentHistoryMaintenance: true });
+  const originalIsTTY = Object.getOwnPropertyDescriptor(process.stderr, "isTTY");
+  Object.defineProperty(process.stderr, "isTTY", { value: false, configurable: true });
+  mock.timers.enable({ apis: ["setInterval"] });
+  t.after(() => {
+    mock.timers.reset();
+    if (originalIsTTY) Object.defineProperty(process.stderr, "isTTY", originalIsTTY);
+    else delete process.stderr.isTTY;
+  });
+  const store = createLocalStore({
+    root, initialize: false, deferConsentHistoryVerification: true, alwaysEmitConsentBudget: true
+  });
+  const leaked = await captureProcessStderr(async () => {
+    let sawEvent = false;
+    const origWrite = process.stderr.write;
+    process.stderr.write = (chunk) => {
+      if (String(chunk).includes("drive-consent.full-verification")) sawEvent = true;
+      return origWrite(chunk);
+    };
+    try {
+      mock.timers.tick(60_000);
+      const deadline = Date.now() + 2_000;
+      while (!sawEvent && Date.now() < deadline) {
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+    } finally {
+      process.stderr.write = origWrite;
+    }
+  });
+  assert.ok(store, "store stays referenced across the maintenance pass");
+  assert.match(leaked, /^\{"event":"drive-consent\.full-verification",/m);
+});
+
+test("disableConsentHistoryMaintenance skips marker replay, initial verification, and the 60s timer", async (t) => {
+  const root = scratch(t);
+  mkdirSync(root, { recursive: true });
+  writeFileSync(
+    join(root, "drive-consent-budget.json"),
+    JSON.stringify({ durationMs: 999, thresholdMs: 500, identityDeadlineMs: 5000, crossedAt: "2026-12-21T00:00:00.000Z", track: "01M39VC11XBNSE8W2ASMQRRKZV" }) + "\n"
+  );
+  const originalIsTTY = Object.getOwnPropertyDescriptor(process.stderr, "isTTY");
+  Object.defineProperty(process.stderr, "isTTY", { value: false, configurable: true });
+  mock.timers.enable({ apis: ["setInterval"] });
+  t.after(() => {
+    mock.timers.reset();
+    if (originalIsTTY) Object.defineProperty(process.stderr, "isTTY", originalIsTTY);
+    else delete process.stderr.isTTY;
+  });
+  const leaked = await captureProcessStderr(async () => {
+    const store = createLocalStore({
+      root, initialize: false, alwaysEmitConsentBudget: true, disableConsentHistoryMaintenance: true
+    });
+    mock.timers.tick(60_000);
+    for (let i = 0; i < 20; i += 1) await new Promise((resolve) => setImmediate(resolve));
+    assert.ok(store);
+  });
+  assert.equal(leaked, "", "maintenance-disabled store emits nothing even off-TTY with a planted budget marker");
 });

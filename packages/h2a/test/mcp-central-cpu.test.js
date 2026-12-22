@@ -354,7 +354,7 @@ test('#854: reads stay available and a mutation waits during identity reconnects
     // while the flock stays held for the reads below (#958). The probe
     // still runs while the FLOCK is held; only the overlap changes.
     const worker = round === 0 ? undefined : fork(
-      fileURLToPath(new URL('../dist/runtime/identity/worker.js', import.meta.url)), [], {
+      fileURLToPath(new URL('../../../node_modules/@sentropic/cluster-mesh/dist/workstation/local/h2a/runtime/identity/worker.js', import.meta.url)), [], {
         env: { ...process.env, H2A_ROOT: f.root, CLAUDE_CODE_SESSION_ID: 'lock-starve-0' },
         stdio: ['ignore', 'ignore', 'inherit', 'ipc']
       });

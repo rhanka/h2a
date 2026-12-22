@@ -1,5 +1,5 @@
 {
-  "description": "Prevents manual H2A MCP bypass, AI attribution trailers in commits/PRs, and artifact publishes of pages that are not a Focus build. Guides /reload-plugins when the h2a MCP bridge is lost after an account switch.",
+  "description": "Prevents AI attribution trailers in commits/PRs and artifact publishes of pages that are not a Focus build. Guides /reload-plugins when the h2a MCP bridge is lost after an account switch.",
   "hooks": {
     "SessionStart": [
       {
@@ -29,11 +29,6 @@
       {
         "matcher": "Bash",
         "hooks": [
-          {
-            "type": "command",
-            "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/deny-manual-h2a-cli.mjs\"",
-            "timeout": 5
-          },
           {
             "type": "command",
             "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/deny-attribution-trailer.mjs\"",

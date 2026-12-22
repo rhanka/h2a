@@ -503,7 +503,9 @@ if (process.argv[2] === "resume" && ${JSON.stringify(profile)} === "codex") {
       mkdirSync(settingsDir, { recursive: true });
       writeFileSync(join(settingsDir, "settings.json"), JSON.stringify({ trustedWorkspaces: [workspace] }));
       // Provide the queue and cgroup inputs inside the fixture. The test
-      // namespace has neither a login runtime directory nor user systemd.
+      // namespace has neither a login runtime directory nor user systemd,
+      // so the fixed agy start lock (start queue and trust mutations in
+      // `h2a run`) is pointed at the same fixture lock file.
       const onboarding = new URL("../../h2a-runtime/dist/onboarding-core.js", import.meta.url).href;
       const runtime = new URL("../../h2a-runtime/dist/", import.meta.url).href;
       const queue = join(directory, "fixture-queue.mjs");
@@ -516,6 +518,7 @@ import {
 export const withAgyStartQueueAsync = (start, options) => queue(start, {
   ...options, spacingMs: 0, lockPath: ${JSON.stringify(join(directory, "agy-start.lock"))},
 });
+export const resolveAgyStartLockPath = () => ${JSON.stringify(join(directory, "agy-start.lock"))};
 export const verifyNativeHostScopeFromProc = pid => verify(pid, true, ${JSON.stringify(join(directory, "cgroups"))});
 export const inspectAgyAgentsSliceSync = () => inspect({
   totalMemBytes: 16 * 1024 ** 3,

@@ -541,7 +541,7 @@ test('real crash between slot link and tmp unlink leaves a hard-linked tmp; stal
   try {
     fixtureIdentity(x.root, 'claude:crashed:fixture00002', 'uuid-crashed');
     const key = { host: 'claude', providerSessionId: 'crashed-session', workspaceId: 'ws-fixture' };
-    const url = pathToFileURL(join(import.meta.dirname, '../dist/runtime/identity/bindings.js')).href;
+    const url = pathToFileURL(join(import.meta.dirname, '../../../node_modules/@sentropic/cluster-mesh/dist/workstation/local/h2a/runtime/identity/bindings.js')).href;
     const script = `import fs from 'node:fs';import {syncBuiltinESMExports} from 'node:module';import {reclaimOrMint} from ${JSON.stringify(url)};
       const unlink=fs.unlinkSync;fs.unlinkSync=(p,...a)=>{if(String(p).includes('.json.tmp.'))process.exit(0);return unlink(p,...a);};syncBuiltinESMExports();
       reclaimOrMint(${JSON.stringify(x.root)},${JSON.stringify(key)},{verifyProof:()=>true,mint:()=>({instance:'claude:crashed:fixture00002',agentUuid:'uuid-crashed'}),now:()=>Date.now()});`;
@@ -681,7 +681,7 @@ test('registry lock contention while preparing slot receipts is a retryable Lock
   let holder;
   try {
     writeSlot(x, row('claude', 'pending-session', 'claude:pending:fixture00004', 'uuid-p'));
-    const locks = pathToFileURL(join(import.meta.dirname, '../dist/runtime/local-files/locks.js')).href;
+    const locks = pathToFileURL(join(import.meta.dirname, '../../../node_modules/@sentropic/cluster-mesh/dist/workstation/local/h2a/runtime/local-files/locks.js')).href;
     const script = `import {withLockSync} from ${JSON.stringify(locks)};withLockSync(${JSON.stringify(join(x.root, 'registry', '.lock'))},()=>{process.stdout.write('held\\n');Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,3000);},{timeoutMs:2000});`;
     holder = spawn(process.execPath, ['--input-type=module', '-e', script], { stdio: ['ignore', 'pipe', 'inherit'] });
     await new Promise((resolve, reject) => { holder.stdout.on('data', (b) => { if (String(b).includes('held')) resolve(); }); holder.on('exit', (c) => reject(new Error(`holder exited ${c}`))); });
@@ -699,7 +699,7 @@ test('same MCP connection: identity_storage_failed on an invalid slot heals afte
     // The production binding path, in a worker-like child process, refuses the store with
     // this slot (global barrier, non-retryable) and exits leaving its retained fence behind.
     fixtureIdentity(x.root, 'claude:unrelated:fixture00001', 'uuid-unrelated');
-    const url = pathToFileURL(join(import.meta.dirname, '../dist/runtime/identity/bindings.js')).href;
+    const url = pathToFileURL(join(import.meta.dirname, '../../../node_modules/@sentropic/cluster-mesh/dist/workstation/local/h2a/runtime/identity/bindings.js')).href;
     const script = `import {reclaimOrMint} from ${JSON.stringify(url)};try{reclaimOrMint(${JSON.stringify(x.root)},${JSON.stringify(unrelatedKey)},{verifyProof:()=>false,mint:()=>({instance:'claude:unrelated:fixture00001',agentUuid:'uuid-unrelated'}),now:()=>Date.now()});process.stdout.write('{}');}catch(e){process.stdout.write(JSON.stringify({cause:e.cause,message:e.message}));}`;
     const child = spawnSync(process.execPath, ['--input-type=module', '-e', script], { encoding: 'utf8' });
     assert.equal(child.status, 0, child.stderr);

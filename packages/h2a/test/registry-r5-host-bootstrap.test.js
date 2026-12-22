@@ -54,8 +54,7 @@ args = ["serve"]
 `;
 
 // Operator-disabled interim entry: `h2a host setup --remove` plus a manual
-// `disabled = true`, which Vibe headless delegation relies on
-// (packages/h2a-runtime/src/vibe-headless.ts). Migration must carry it over.
+// `disabled = true`. Migration must carry it over.
 const VIBE_DISABLED_CONFIG = VIBE_DIRECT_CONFIG.replace(
   'args = ["mcp-serve", "--auto-open", "--host", "vibe", "--wake", "auto"]\n',
   'args = ["mcp-serve", "--auto-open", "--host", "vibe", "--wake", "auto"]\ndisabled = true\n'
@@ -586,20 +585,26 @@ test("R5 LOT-4 RQ-08: agy installs one JSON entry keyed h2a", async () => {
   });
 });
 
-test("R5 LOT-4 RQ-08: muse file install stays blocked with zero writes", async () => {
+test("R5 LOT-4 RQ-08: muse file install uses JSON adapter with --wake auto --auto-open", async () => {
   const { installBridgeEntry, previewInstall, uninstallBridgeEntry } = await loadLib();
   await withTempDir((dir) => {
     const config = join(dir, "settings.json");
-    writeFileSync(config, JSON.stringify({ mcpServers: {} }));
-    assert.throws(
-      () => installBridgeEntry({ host: "muse", configPath: config, profile: "default", lockPath: join(dir, "x.h2a-lock.json") }),
-      /unsupported_host/
-    );
-    assert.throws(() => previewInstall({ host: "muse", configPath: config }), /unsupported_host/);
-    assert.throws(() => uninstallBridgeEntry({ host: "muse", configPath: config }), /unsupported_host/);
-    assert.equal(readFileSync(config, "utf8"), JSON.stringify({ mcpServers: {} }));
-    assert.ok(!existsSync(`${config}.h2a-registry.json`));
-    assert.ok(!existsSync(join(dir, "x.h2a-lock.json")));
+    const lock = join(dir, "x.h2a-lock.json");
+    writeFileSync(config, JSON.stringify({ mcpServers: { other: { command: "other", args: [] } } }));
+    assert.equal(previewInstall({ host: "muse", configPath: config }).action, "install");
+    const result = installBridgeEntry({ host: "muse", configPath: config, profile: "default", lockPath: lock });
+    assert.equal(result.action, "installed");
+    const installed = JSON.parse(readFileSync(config, "utf8"));
+    assert.deepEqual(Object.keys(installed.mcpServers).sort(), ["h2a", "other"]);
+    assert.ok(installed.mcpServers.h2a.args.includes("--host"));
+    assert.ok(installed.mcpServers.h2a.args.includes("muse"));
+    assert.ok(installed.mcpServers.h2a.args.includes("--wake"));
+    assert.ok(installed.mcpServers.h2a.args.includes("auto"));
+    assert.ok(installed.mcpServers.h2a.args.includes("--auto-open"));
+    assert.ok(existsSync(`${config}.h2a-registry.json`));
+    assert.equal(result.lockAction, "skipped-no-entries");
+    const removed = uninstallBridgeEntry({ host: "muse", configPath: config });
+    assert.equal(removed.action, "uninstalled");
   });
 });
 

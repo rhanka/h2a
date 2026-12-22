@@ -28,7 +28,7 @@ import { captureCentralAttachment } from '@sentropic/cluster-mesh/workstation/lo
 import { startCentralMcpServer } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central';
 
 const BIN_PATH = fileURLToPath(new URL('../dist/bin.js', import.meta.url));
-const OWNERSHIP_DIST = fileURLToPath(new URL('../dist/runtime/handover/ownership.js', import.meta.url));
+const OWNERSHIP_DIST = fileURLToPath(new URL('../../../node_modules/@sentropic/cluster-mesh/dist/workstation/local/h2a/runtime/handover/ownership.js', import.meta.url));
 
 function writeCanonicalFile(path, value) {
   fs.writeFileSync(path, Buffer.concat([canonicalBytes(value), Buffer.from('\n')]), { mode: 0o600 });

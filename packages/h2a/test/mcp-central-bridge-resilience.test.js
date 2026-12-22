@@ -19,7 +19,7 @@ import { centralOperator } from "@sentropic/cluster-mesh/workstation/local/h2a/r
 import { trackRegistryPackageManifest } from "@sentropic/track/registry/manifest";
 
 const BIN = fileURLToPath(new URL("../dist/bin.js", import.meta.url));
-const IDENTITY_WORKER = fileURLToPath(new URL("../dist/runtime/identity/worker.js", import.meta.url));
+const IDENTITY_WORKER = fileURLToPath(new URL("../../../node_modules/@sentropic/cluster-mesh/dist/workstation/local/h2a/runtime/identity/worker.js", import.meta.url));
 const SHIM_SCRIPT = fileURLToPath(new URL("../scripts/h2a-bridge-shim.mjs", import.meta.url));
 
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));

@@ -161,7 +161,7 @@ test("journal bounds: flood rotates files and keeps directory within cap by drop
 });
 
 test("journal bounds: separate processes write separate files with no lock dependency", async () => {
-  const modUrl = pathToFileURL(resolve(import.meta.dirname, "../dist/runtime/reliability-journal.js")).href;
+  const modUrl = pathToFileURL(resolve(import.meta.dirname, "../../../node_modules/@sentropic/cluster-mesh/dist/workstation/local/h2a/runtime/reliability-journal.js")).href;
   const stateDir = scratchDir("jb-multi-");
   try {
     const runWriter = (role, host) =>

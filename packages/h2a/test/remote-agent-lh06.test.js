@@ -1156,7 +1156,7 @@ test("LH-06 owner choice: CLI/MCP off, real PTY on, syntax guards, persistence, 
       [
         "--input-type=module",
         "-e",
-        `import { readShareAllowlist } from ${JSON.stringify(join(REPO_ROOT, "packages/h2a/dist/runtime/remote-agent/index.js"))};
+        `import { readShareAllowlist } from ${JSON.stringify(join(REPO_ROOT, "node_modules/@sentropic/cluster-mesh/dist/workstation/local/h2a/runtime/remote-agent/index.js"))};
          const res = readShareAllowlist({ env: process.env });
          console.log(JSON.stringify(res));`
       ],

@@ -61,7 +61,7 @@ test("unmanagedClaimRaceHasOneWinner", async t => {
         parentPort.once("message", () => parentPort.postMessage(handleConductorClaim(...workerData.args)));
         parentPort.postMessage("ready");
       });
-    `, { eval: true, workerData: { args, url: new URL("../dist/runtime/mcp/handlers.js", import.meta.url).href } });
+    `, { eval: true, workerData: { args, url: new URL("../../../node_modules/@sentropic/cluster-mesh/dist/workstation/local/h2a/runtime/mcp/handlers.js", import.meta.url).href } });
     t.after(() => worker.terminate());
     return { worker, ready: once(worker, "message") };
   });
