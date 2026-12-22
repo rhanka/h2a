@@ -328,6 +328,21 @@ describe("named Claude fork relaunch (#852)", () => {
     expect(() => localResumeArgs("claude", CONV_ID, { forkSession: true })).toThrow(/name/i);
   });
 
+  it("maps explicit --last to each non-Claude CLI's most-recent form", () => {
+    expect(localResumeArgs("muse", undefined, { last: true })).toEqual(["resume", "--last"]);
+    expect(localResumeArgs("agy", undefined, { last: true })).toEqual(["--continue"]);
+    expect(localResumeArgs("vibe", undefined, { last: true })).toEqual(["-c"]);
+    expect(localResumeArgs("agy", CONV_ID, {})).toEqual(["--resume", CONV_ID]);
+    expect(localResumeArgs("mistral-vibe", CONV_ID, {})).toEqual(["--resume", CONV_ID]);
+    expect(localResumeArgs("antigravity", CONV_ID, {})).toEqual(["--resume", CONV_ID]);
+  });
+
+  it("refuses a bare muse/agy/vibe resume without an id or --last", () => {
+    for (const profile of ["muse", "muse-code", "agy", "antigravity", "vibe", "mistral-vibe"]) {
+      expect(() => localResumeArgs(profile, undefined, {})).toThrow(/conversation id/);
+    }
+  });
+
   it("refuses an unnamed registry row before connecting to the pane", async () => {
     connectNative.mockClear();
     writeRegistry([nativeRow(name, { label: undefined })]);

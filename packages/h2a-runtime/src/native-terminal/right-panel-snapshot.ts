@@ -3114,6 +3114,13 @@ function stationRestorableFromPlan(args: {
   return byGroupKey;
 }
 
+/** Test seam (same pattern as `readPresenceWorkRecordsForTest`): pins the
+ * classification→row table for plan shapes no current registry or scan
+ * input can produce — notably a selected session whose tool has no
+ * verified resume argv, which must stay listed with its motif and
+ * never carry a relaunch gesture. */
+export const stationRestorableFromPlanForTest = stationRestorableFromPlan;
+
 type TrackBatchEntry = {
   source: TrackProjectSource;
   decisionsResult: TrackJournalDecisionsResult;

@@ -7,7 +7,7 @@ setupNativeTestEnvironment(afterAll);
  * The registry is REAL, pointed at a scratch file via the config mock; live
  * local writers are simulated with kind "local" + pid = process.pid (alive).
  */
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -308,6 +308,24 @@ function writeRegistry(entries: unknown[]): void {
 
 function stderrText(): string {
   return stderrWrite.mock.calls.map((c) => String(c[0])).join("");
+}
+
+/**
+ * A background agy resume runs the native trust precheck (fail-closed): the
+ * current directory must be a trusted agy workspace or the resume is
+ * refused before any launch. Seed the same settings fixture as
+ * agy-launch.test.ts / host-selection-invariants.test.ts under the test
+ * HOME so the explicit-profile agy cases below reach the launch wiring
+ * they assert.
+ */
+function seedAgyTrustForCwd(cwd: string): void {
+  const settingsDir = join(process.env.HOME!, ".gemini", "antigravity-cli");
+  mkdirSync(settingsDir, { recursive: true, mode: 0o700 });
+  writeFileSync(
+    join(settingsDir, "settings.json"),
+    JSON.stringify({ trustedWorkspaces: [realpathSync(cwd)] }),
+    { mode: 0o600 },
+  );
 }
 
 beforeEach(() => {
@@ -1235,6 +1253,101 @@ describe("h2a resume <slug>", () => {
       expectedSlug,
       undefined,
       { attachedTerminal: true, sessionClass: "background", refuseExisting: true },
+    );
+  });
+
+  it.each([
+    { flag: "--muse", profile: "muse", command: "muse", convId: "muse-conv-1", expectedArgs: ["resume", "muse-conv-1"] },
+    { flag: "--agy", profile: "agy", command: "agy", convId: "agy-conv-1", expectedArgs: ["--resume", "agy-conv-1"] },
+    { flag: "--vibe", profile: "vibe", command: "vibe", convId: "vibe-conv-1", expectedArgs: ["--resume", "vibe-conv-1"] },
+  ])("resumes $profile by conversation id with $flag", async ({ flag, profile, command, convId, expectedArgs }) => {
+    const cwd = process.cwd();
+    if (profile === "agy") seedAgyTrustForCwd(cwd);
+    const expectedSlug = (cwd.split("/").filter(Boolean).pop() ?? "session")
+      .replace(/^h2a-/, "");
+
+    const exitCode = await main(["node", "remote", "resume", flag, convId]);
+
+    expect(exitCode).toBe(0);
+    expect(startLocalSession).toHaveBeenCalledWith(
+      profile,
+      command,
+      cwd,
+      expectedArgs,
+      expectedSlug,
+      undefined,
+      { attachedTerminal: true, sessionClass: "background", refuseExisting: true },
+    );
+  });
+
+  it.each([
+    { flag: "--muse", profile: "muse", command: "muse", expectedArgs: ["resume", "--last"] },
+    { flag: "--agy", profile: "agy", command: "agy", expectedArgs: ["--continue"] },
+    { flag: "--vibe", profile: "vibe", command: "vibe", expectedArgs: ["-c"] },
+  ])("resumes $profile's most recent session with $flag --last", async ({ flag, profile, command, expectedArgs }) => {
+    const cwd = process.cwd();
+    if (profile === "agy") seedAgyTrustForCwd(cwd);
+    const expectedSlug = (cwd.split("/").filter(Boolean).pop() ?? "session")
+      .replace(/^h2a-/, "");
+
+    const exitCode = await main(["node", "remote", "resume", flag, "--last"]);
+
+    expect(exitCode).toBe(0);
+    expect(startLocalSession).toHaveBeenCalledWith(
+      profile,
+      command,
+      cwd,
+      expectedArgs,
+      expectedSlug,
+      undefined,
+      { attachedTerminal: true, sessionClass: "background", refuseExisting: true },
+    );
+  });
+
+  it.each([
+    { flag: "--muse", profile: "muse" },
+    { flag: "--agy", profile: "agy" },
+    { flag: "--vibe", profile: "vibe" },
+  ])("refuses bare $flag without a conversation id or --last", async ({ flag, profile }) => {
+    const exitCode = await main(["node", "remote", "resume", flag]);
+
+    expect(exitCode).toBe(1);
+    expect(startLocalSession).not.toHaveBeenCalled();
+    expect(stderrText()).toContain(
+      `resume --${profile} requires a conversation id`,
+    );
+  });
+
+  it.each([
+    { flag: "--muse" },
+    { flag: "--agy" },
+    { flag: "--vibe" },
+  ])("strict owner-stop resume rejects the $flag override", async ({ flag }) => {
+    const exitCode = await main([
+      "node",
+      "remote",
+      "resume",
+      "some-slug",
+      flag,
+      "conv-1",
+      "--json",
+    ]);
+
+    expect(exitCode).toBe(1);
+    expect(startLocalSession).not.toHaveBeenCalled();
+    expect(stderrText()).toContain("strict resume rejects overrides");
+  });
+
+  it("rejects passing more than one explicit profile flag to resume", async () => {
+    // Assert through the module-level stderr spy like every sibling test:
+    // a local spyOn + mockRestore here would restore the REAL
+    // process.stderr.write and silently empty stderrText() for every
+    // later test in this file.
+    const exitCode = await main(["node", "remote", "resume", "--muse", "m-1", "--agy", "a-1"]);
+    expect(exitCode).toBe(1);
+    expect(startLocalSession).not.toHaveBeenCalled();
+    expect(stderrText()).toContain(
+      "pass only one of --claude, --codex, --muse, --agy, or --vibe",
     );
   });
 

@@ -25,6 +25,13 @@ export function installedEvidence(root) {
   const lock = JSON.parse(readFileSync(join(repo, 'package-lock.json'), 'utf8'));
   const dependencies = Object.fromEntries(packedPackages.map((p, i) => [p.name, `file:${archives[i]}`]));
   const metadata = { name: 'focus-consumer', version: '1.0.0', private: true, type: 'module', dependencies };
+  // The locked closure was resolved under the root manifest's overrides
+  // (engram's exact parse5 pin is forced to the patched release). npm keeps
+  // overrides only in package.json, never in the lockfile, so carry them
+  // verbatim: without them ci re-resolves the un-overridden spec and needs
+  // a registry packument this witness deliberately withholds.
+  const rootManifest = JSON.parse(readFileSync(join(repo, 'package.json'), 'utf8'));
+  if (rootManifest.overrides) metadata.overrides = rootManifest.overrides;
   lock.name = metadata.name; lock.version = metadata.version;
   const original = lock.packages;
   const hydrate = (path, entry) => {

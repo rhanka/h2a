@@ -286,7 +286,7 @@ describe("trust pre-check (Q1-A, Q2-C) and owner-only h2a trust", () => {
     expect(existsSync(join(env.XDG_STATE_HOME!, "h2a"))).toBe(false);
   });
 
-  it("refuses h2a trust in non-TTY or inside any h2a session (owner-only Q1-A)", async () => {
+  it("keeps assertOwnerTerminalAccess strict while h2a trust runs in-session without a TTY", async () => {
     const { env, startLockPath, ws } = makeSandboxEnv();
     expect(isInsideH2aSessionEnv({ H2A_SESSION_CLASS: "human" })).toBe(true);
     expect(isInsideH2aSessionEnv({ H2A_SESSION_CLASS: "background" })).toBe(true);
@@ -300,9 +300,9 @@ describe("trust pre-check (Q1-A, Q2-C) and owner-only h2a trust", () => {
       assertOwnerTerminalAccess({ env, stdinIsTTY: false, stdoutIsTTY: true }),
     ).toThrow(/interactive owner TTY required/i);
 
-    await expect(
-      runTrustAgyCommand(ws, {}, { env: { ...env, H2A_SESSION_CLASS: "background" }, stdinIsTTY: true, stdoutIsTTY: true, startLockPath }),
-    ).rejects.toThrow(/forbidden inside any h2a session/i);
+    expect(
+      await runTrustAgyCommand(ws, {}, { env: { ...env, H2A_SESSION_CLASS: "background" }, stdinIsTTY: false, stdoutIsTTY: false, startLockPath, stdout: () => {}, stderr: () => {}, promptLine: async () => "wrong" }),
+    ).toBe(1);
   });
 
   it("aborts cleanly on basename mismatch and approves Q2-C subtrees on exact retype", async () => {
