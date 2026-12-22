@@ -46,6 +46,7 @@ import {
   type PaneGuardMode,
 } from "./onboarding-core.js";
 import { checkProfileTrustPreflightSync, trustPreflightArgs, type ProfileTrustPreflight } from "./trust-preflight.js";
+import { ensureRunWorkspaceTrustSync } from "./run-trust.js";
 
 /** A trust refusal is reported once, on the host's stderr, with the run-failure JSON when asked for it. */
 function reportTrustRefusal(error: unknown, opts: { json?: boolean | undefined; name?: string | undefined }, cwd: string): boolean {
@@ -7678,7 +7679,21 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
                   env: process.env,
                 })
               : undefined;
-          trustPreflight = sessionClass === "background" ? checkProfileTrustPreflightSync({ profile, cwd, ...(callerWorkspace ? { callerWorkspace } : {}) }) : resolveHumanTrustPreflight(profile, cwd);
+          const autoTrustRun = !opts.background && !opts.headless && !opts.promptStdin;
+          let autoTrusted = false;
+          try {
+            trustPreflight = sessionClass === "background"
+              ? checkProfileTrustPreflightSync({ profile, cwd, ...(callerWorkspace ? { callerWorkspace } : {}) })
+              : resolveHumanTrustPreflight(profile, cwd);
+          } catch (error) {
+            if (autoTrustRun && error instanceof OnboardingLaunchError && error.code === "cli-workspace-not-trusted") {
+              ensureRunWorkspaceTrustSync(profile, cwd, process.env);
+              autoTrusted = true;
+              trustPreflight = checkProfileTrustPreflightSync({ profile, cwd, ...(callerWorkspace ? { callerWorkspace } : {}) });
+            } else {
+              throw error;
+            }
+          }
           if (trustPreflight) {
             cwd = trustPreflight.realCwd;
             if (sessionClass === "background") {
@@ -7686,6 +7701,9 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
                 process.stderr.write(`[h2a] ${line}\n`);
               }
             }
+          }
+          if (autoTrustRun && !autoTrusted) {
+            ensureRunWorkspaceTrustSync(profile, cwd, process.env);
           }
         } catch (error) {
           if (!reportTrustRefusal(error, opts, cwd)) throw error;
