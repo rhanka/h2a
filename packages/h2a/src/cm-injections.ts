@@ -21,7 +21,7 @@
 import "./cm-injections-early.js";
 import { createRequire } from "node:module";
 import { requireEsm } from "./require-esm.js";
-import type { H2aLaneScopeAdapterModulePort, H2aRuntimePort } from "@sentropic/cluster-mesh/workstation/local/h2a";
+import type { FocusDossierValidatorPort, H2aLaneScopeAdapterModulePort, H2aRuntimePort } from "@sentropic/cluster-mesh/workstation/local/h2a";
 import {
   assertInjected,
   registerConductorTrustLoader,
@@ -72,9 +72,13 @@ registerFocusThemeValidator({
   validateThemeCss: (...args) => focus().validateThemeCss(...args),
   validateThemeId: (...args) => focus().validateThemeId(...args),
 });
+// Getter, not a wrapper: `createUiRenderValidator()` reads this property while the
+// ui-render module is created. A missing Focus kit must throw there, where the
+// transports catch it and disable the surface, not at the first dossier render.
 registerFocusDossierValidator({
-  validateDecisionDossierDocument: (...args) => focusValidate().validateDecisionDossierDocument(
-    ...args as Parameters<ReturnType<typeof focusValidate>["validateDecisionDossierDocument"]>),
+  get validateDecisionDossierDocument() {
+    return focusValidate().validateDecisionDossierDocument as FocusDossierValidatorPort["validateDecisionDossierDocument"];
+  },
 });
 registerH2aRuntimeLoader(async () => (await import("@sentropic/h2a-runtime")) as unknown as H2aRuntimePort);
 registerHumanOutputLoader(() => import("@sentropic/h2a-runtime/human-output"));
