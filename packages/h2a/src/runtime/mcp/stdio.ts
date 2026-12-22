@@ -14,7 +14,7 @@ import {
 } from "../drive/index.js";
 import { MutationLockUnavailableError, withoutLockOwnership, withRequestLockBudget } from "../handover/mutation.js";
 import { createLocalStore } from "../local-files/index.js";
-import { reapDeadInstancePresence, reapDeadInstancePresenceAsync, startPresenceJanitor } from "../local-files/presence.js";
+import { launchedTerminal, listPresence, reapDeadInstancePresence, reapDeadInstancePresenceAsync, startPresenceJanitor } from "../local-files/presence.js";
 import { agentVersion } from "../version/agent-version.js";
 import { currentCliVersion } from "../upgrade/index.js";
 import { captureHostOperatorNotices } from '../../hosts/operator-notices.js';
@@ -565,6 +565,16 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
   // The stdio transport carries live agent sessions; enable autoHeartbeat so
   // the presence file stays fresh while this mcp-serve process is alive.
   let delegation: H2aRunDelegation | undefined;
+  let delegableInstance: string | undefined;
+  // Muse and Vibe start their MCP server without the launch environment. Read
+  // per call: the launch reader that knows the terminal may publish after us.
+  const launchedDelegation = (): H2aRunDelegation | undefined => {
+    if (options.centralAttachment || !autoOpenedSessionId || !delegableInstance) return undefined;
+    const live = listPresence(root, { sweep: false });
+    const own = live.find(row => row.sessionId === autoOpenedSessionId && row.instance === delegableInstance);
+    const terminal = own && launchedTerminal(live, own);
+    return terminal ? { origin: "mcp:h2a_run", delegatorInstance: delegableInstance, delegatorTmuxSession: terminal } : undefined;
+  };
   // L1: forward reference — the notification sink is installed on the server
   // below, but the bounded emitter needs `server.frameBudget`/`payloadStore`,
   // which only exist after creation. Ticks are unref'd and interval-driven, so
@@ -614,7 +624,7 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
     get identity() {
       return identityController;
     },
-    delegationContext: () => delegation,
+    delegationContext: () => delegation ?? launchedDelegation(),
     sessions: {
       autoHeartbeat: true,
       // One line per backoff window, not per tick: `suppressed` is how many
@@ -975,6 +985,7 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
     if (cfg.refreshDisplayName) {
       server.sessions.setDisplayNameResolver(opened.sessionId, cfg.refreshDisplayName);
     }
+    delegableInstance = cfg.delegationEligible === true ? cfg.instance : undefined;
     if (lc && delegatorTmuxSession && cfg.delegationEligible === true) {
       delegation = {
         origin: "mcp:h2a_run",
@@ -1041,6 +1052,7 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
     if (cfg.refreshDisplayName) {
       server.sessions.setDisplayNameResolver(opened.sessionId, cfg.refreshDisplayName);
     }
+    delegableInstance = cfg.delegationEligible === true ? cfg.instance : undefined;
     if (lc && delegatorTmuxSession && cfg.delegationEligible === true) {
       delegation = {
         origin: "mcp:h2a_run",
