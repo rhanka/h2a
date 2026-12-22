@@ -2601,12 +2601,9 @@ export async function runMcpServe(
         const worker = spawn(
           process.execPath,
           [
-            // Register the h2a package root there too: a hoisted cluster-mesh is a
-            // sibling of h2a and cannot find the installed h2a version by walking up.
-            "--import", new URL("./cm-injections-early.js", import.meta.url).href,
-            // The worker lives in cluster-mesh, next to the exported h2a barrel.
-            fileURLToPath(new URL("./runtime/upgrade/boot-worker.js",
-              import.meta.resolve("@sentropic/cluster-mesh/workstation/local/h2a"))),
+            // h2a-owned entry: it registers the seams, then runs the cluster-mesh boot
+            // worker. No --import here: a managed image refuses any foreign preload.
+            fileURLToPath(new URL("./upgrade-boot-worker.js", import.meta.url)),
             root,
             String(ttlMs),
             wantAutoUpgrade ? "auto" : "check"

@@ -94,7 +94,7 @@ if(mode.startsWith('internal-')){
  const result=await budget(execute(method,file,[]));process.stdout.write(JSON.stringify({...result,marker:fs.existsSync(process.env.EXECUTION_MARKER)})+'\n');
 }
 if(mode==='boot-check'||mode==='boot-auto'){
- const entry=fileURLToPath(new URL('./node_modules/@sentropic/cluster-mesh/dist/workstation/local/h2a/runtime/upgrade/boot-worker.js',import.meta.url));
+ const entry=fileURLToPath(new URL('./node_modules/@sentropic/h2a/dist/upgrade-boot-worker.js',import.meta.url));
  const result=cp.spawnSync(process.execPath,[entry,root,'3600000',mode==='boot-auto'?'auto':'check'],{encoding:'utf8'});
  process.stdout.write(JSON.stringify({code:result.status,stderr:result.stderr,stdout:result.stdout,cache:JSON.parse(fs.readFileSync(root+'/upgrade-check.json','utf8'))})+'\n');
 }
