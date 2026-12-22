@@ -35,6 +35,8 @@ import test from "node:test";
 
 const HERE = dirname(new URL(import.meta.url).pathname);
 const DIST = join(HERE, "..", "dist");
+// The upgrade engine lives in cluster-mesh.
+const UPGRADE_DIST = join(dirname(new URL(import.meta.resolve("@sentropic/cluster-mesh/workstation/local/h2a")).pathname), "runtime", "upgrade");
 const BIN = join(DIST, "bin.js");
 
 const { runCli } = await import("../dist/index.js");
@@ -717,7 +719,7 @@ test("LOT-1 (m2): automatic pass honours the opt-out while the manual run procee
   // Automatic (non-explicit) pass: recorded no-op. Drive the real boot worker
   // file directly so the test observes the detached pass deterministically.
   const worker = spawnSync(process.execPath,
-    [join(DIST, "runtime", "upgrade", "boot-worker.js"), join(fixture.root, "auto-cache"), "3600000", "auto"],
+    [join(UPGRADE_DIST, "boot-worker.js"), join(fixture.root, "auto-cache"), "3600000", "auto"],
     {
       env: { ...process.env, H2A_MANAGED_ROOT: fixture.managedRoot, HOME: fixture.home, npm_config_registry: registry.url, npm_config_prefix: join(fixture.root, "npmprefix") },
       encoding: "utf8",
@@ -739,7 +741,7 @@ test("LOT-1 (m3): mcp-serve --upgrade-check boot is notice-only", { timeout: 120
   fixture.image({ version: "0.98.7", buildId: "build-b" });
   const journalBefore = snapshotTree(join(fixture.managedRoot, "state"));
   const worker = spawnSync(process.execPath,
-    [join(DIST, "runtime", "upgrade", "boot-worker.js"), join(fixture.root, "check-cache"), "3600000", "check"],
+    [join(UPGRADE_DIST, "boot-worker.js"), join(fixture.root, "check-cache"), "3600000", "check"],
     {
       env: { ...process.env, H2A_MANAGED_ROOT: fixture.managedRoot, HOME: fixture.home, npm_config_registry: registry.url, npm_config_prefix: join(fixture.root, "npmprefix") },
       encoding: "utf8",
@@ -758,15 +760,15 @@ test("LOT-1 (m3): mcp-serve --upgrade-check boot is notice-only", { timeout: 120
 
 test("LOT-1 (n): the H4 dispatch modules import no process spawner or signal", async () => {
   const modules = [
-    "runtime/upgrade/upgrade-cli.js",
-    "runtime/upgrade/upgrade-dispatch.js",
-    "runtime/upgrade/upgrade-run.js",
-    "runtime/upgrade/status-report.js",
-    "runtime/upgrade/unmanage.js",
-    "runtime/upgrade/boot-worker.js"
+    "upgrade-cli.js",
+    "upgrade-dispatch.js",
+    "upgrade-run.js",
+    "status-report.js",
+    "unmanage.js",
+    "boot-worker.js"
   ];
   for (const rel of modules) {
-    const source = readFileSync(join(DIST, rel), "utf8");
+    const source = readFileSync(join(UPGRADE_DIST, rel), "utf8");
     assert.doesNotMatch(source, /child_process/, `${rel} must not spawn`);
     assert.doesNotMatch(source, /process\.kill/, `${rel} must not signal`);
   }
