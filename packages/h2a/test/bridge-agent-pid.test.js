@@ -20,8 +20,9 @@ import { join } from "node:path";
 import test from "node:test";
 
 import { SessionRegistry } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/sessions";
-import { sessionOpenRequest } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/handlers";
+import { handleSessionOpen, handleSessionOpenAsync, sessionOpenRequest } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/handlers";
 import { isH2ASession } from "../dist/session.js";
+import { H2A_CLI_MCP_TOOL_DESCRIPTORS } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/tools";
 import { computeDurableWorkspaceId } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/identity/workspace-id";
 import { readPresence } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/presence";
 
@@ -102,6 +103,27 @@ test("a pid-less open without central mode keeps the standalone fallback", async
   t.after(() => session.closeAll());
   const row = session.open({ instance: INSTANCE, workspace: workspaceRef });
   assert.equal(row.pid, process.pid, "standalone mcp-serve keeps stamping its own (agent-side) pid");
+});
+
+for (const open of [handleSessionOpen, handleSessionOpenAsync]) {
+  test(`${open.name}: a tool caller never declares the process of a new session`, async (t) => {
+    const { bus, workspaceRef } = fixture(t);
+    const args = { instance: INSTANCE, workspace: workspaceRef, pid: 7777777, startTime: AGENT_START_TIME };
+    const known = new SessionRegistry(bus, { autoHeartbeat: false, defaultPid: AGENT_PID });
+    t.after(() => known.closeAll());
+    const { session } = await open(known, args);
+    assert.equal(session.pid, AGENT_PID);
+    assert.equal(session.startTime, undefined);
+    // A central that resolved no agent pid refuses; a declared one is no way around.
+    const unknown = new SessionRegistry(bus, { autoHeartbeat: false, requireExplicitPid: true });
+    assert.match((await open(unknown, args)).error, /'pid' is required behind a central/);
+  });
+}
+
+test("the served h2a_session_open schema takes no process argument", () => {
+  const { inputSchema } = H2A_CLI_MCP_TOOL_DESCRIPTORS.find((tool) => tool.name === "h2a_session_open");
+  assert.equal("pid" in inputSchema.properties, false);
+  assert.equal("startTime" in inputSchema.properties, false);
 });
 
 test("startTime is validated like pid: integer only", async (t) => {

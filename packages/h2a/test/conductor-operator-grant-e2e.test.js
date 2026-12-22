@@ -372,3 +372,55 @@ test("E2E central upgrade: rc.8 unversioned claim survives upgrade as legacy-cla
     f.cleanup();
   }
 });
+
+test("E2E central restart: the same attachment returns under a new sessionId and keeps its operator grant", { timeout: 120_000 }, async () => {
+  const f = fixture();
+  let server, grantorCh, granteeCh;
+  const start = url => startCentralMcpServer({
+    root: f.root, runtimeBase: f.runtimeBase, env: { ...f.env, H2A_MCP_CENTRAL_ENDPOINT: url },
+    runExecutor: request => ({ workspace: request.workspace })
+  });
+  const hello = { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test-client", version: "1.0.0" } };
+  const rowOf = instance => listPresence(f.root, { sweep: false }).find(s => s.instance === instance);
+  try {
+    const url = await endpoint();
+    server = await start(url);
+    grantorCh = connect(f, url, "claude", f.swarmWs, "restart-grantor-conv");
+    granteeCh = connect(f, url, "claude", f.targetWs, "restart-grantee-conv");
+    for (const channel of [grantorCh, granteeCh]) assert.ok(!(await channel.call("initialize", hello)).error);
+    const grantor = await waitReady(grantorCh), grantee = await waitReady(granteeCh);
+    grantControl(f.root, grantor.instance, durableWorkspaceId(f.targetWs));
+    const granted = parseToolResult(await grantorCh.call("tools/call", {
+      name: "h2a_conductor_grant", arguments: { instance: grantee.instance, workspacePath: f.targetWs, reason: "restart survival" }
+    }));
+    assert.equal(granted.granted, true, JSON.stringify(granted));
+    const before = rowOf(grantee.instance);
+    const journal = join(f.root, "governance", "conductor-claims.jsonl"), bytes = readFileSync(journal, "utf8");
+
+    await centralOperator("stop", { runtimeBase: f.runtimeBase });
+    await server.stop?.();
+    server = await start(url);
+
+    let after;
+    const end = Date.now() + 45_000;
+    while (Date.now() < end && !(after && after.sessionId !== before.sessionId)) {
+      await granteeCh.call("tools/call", { name: "h2a_identity_status", arguments: {} }).catch(() => {});
+      after = rowOf(grantee.instance);
+      await delay(100);
+    }
+    assert.ok(after && after.sessionId !== before.sessionId, "the restarted central must mint a new sessionId");
+    assert.equal(after.attachmentId, before.attachmentId, "the shim keeps its attachmentId across generations");
+    const seat = parseToolResult(await granteeCh.call("tools/call", { name: "h2a_conductor", arguments: { workspacePath: f.targetWs } }));
+    assert.equal(seat.conductor, grantee.instance, JSON.stringify(seat));
+    assert.equal(seat.grantId, granted.grantId);
+    assert.equal(readFileSync(journal, "utf8"), bytes, "re-attachment never writes the seat journal");
+  } finally {
+    await grantorCh?.close().catch(() => {});
+    await granteeCh?.close().catch(() => {});
+    if (server) {
+      await centralOperator("stop", { runtimeBase: f.runtimeBase }).catch(() => {});
+      await server.stop?.().catch(() => {});
+    }
+    f.cleanup();
+  }
+});
