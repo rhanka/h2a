@@ -71,7 +71,7 @@ import { agentVersion } from "../version/agent-version.js";
 import type { SessionRegistry } from "./sessions.js";
 import type { DiscoveryPager } from "./discovery-pagination.js";
 import type { McpTransportResult } from "./server.js";
-import { MutationLockUnavailableError, withWriterMutation } from "../handover/mutation.js";
+import { GOVERNANCE_MUTATION_LOCK_WAIT_MS, MutationLockUnavailableError, withWriterMutation } from "../handover/mutation.js";
 import { LockTimeoutError, lockTimeoutMessage, withLockSync } from "../local-files/locks.js";
 import { runRemoteControlVerb, runRemoteControlVerbAsync } from "../remote-agent/service.js";
 import { resolveNodeKeyDir } from "../remote-agent/keyring.js";
@@ -1440,7 +1440,7 @@ export function checkConductorClaim(
         catch (error) {
           throw claimJournal(canonical).events.at(-1)?.decisionId === decisionId ? new Error("claim-durability-uncertain " + decisionId) : error;
         }
-      }, { timeoutMs: 0 })), { bothLocks: true, nonBlocking: true });
+      }, { timeoutMs: 0 })), { bothLocks: true, timeoutMs: GOVERNANCE_MUTATION_LOCK_WAIT_MS });
     const result = conductorFor(scope);
     return result as unknown as McpToolResult;
   } catch (err) {
