@@ -11,7 +11,7 @@ test('B incident: the real MCP JSON-RPC stdio transport reaches identity_ready w
  const dir=fs.mkdtempSync(join(tmpdir(),'idlock-stdio-'));const root=join(dir,'store');let child;
  try{const readers={env:name=>name==='CLAUDE_CODE_SESSION_ID'?'stdio-incident':undefined,codexThreadForCwd:()=>undefined,geminiSessionForCwd:()=>undefined,agyConversationForCwd:()=>undefined};
    const first=resolveLiveIdentity({root,cwd:dir,host:'claude',name:'incident',readers});
-   const base=pathToFileURL(join(process.env.IDLOCK_LANE,'base/node_modules/@sentropic/cluster-mesh/dist/workstation/local/h2a/runtime/identity/bindings.js')).href;
+   const base=pathToFileURL(join(process.env.IDLOCK_LANE,'base/packages/h2a/dist/runtime/identity/bindings.js')).href;
    const code=`import {reclaimOrMint} from ${JSON.stringify(base)};reclaimOrMint(${JSON.stringify(root)},{host:'claude',providerSessionId:'stdio-incident',workspaceId:'ws'},{verifyProof:()=>false,mint:()=>process.exit(0),now:()=>Date.now()});`;
    const holder=spawnSync(process.execPath,['--input-type=module','-e',code],{encoding:'utf8'});assert.equal(holder.status,0,holder.stderr);
    const start=performance.now();child=spawn(process.execPath,['--import',join(import.meta.dirname,'helpers/legacy-reboot-loader.mjs'),join(import.meta.dirname,'helpers/identity-stdio-child.mjs'),root],
