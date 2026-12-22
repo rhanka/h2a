@@ -2,8 +2,9 @@
  * Trust baseline, approval, refusal, and audit CLI (`h2a trust`).
  *
  * Security invariants (Q1-A, Q2-C):
- * - `h2a trust` handlers run without a session/TTY gate (owner lines 1+2);
- *   `assertOwnerTerminalAccess` remains for the subcontractor owner flow.
+ * - `h2a trust` folder handlers run without a session/TTY gate (owner lines 1+2);
+ *   `h2a trust policy` (kill switch) and the subcontractor owner flow still
+ *   require `assertOwnerTerminalAccess`.
  * - Requires owner to retype the folder basename before approving/refusing.
  * - Acquires double flock (`~/.local/state/h2a/trust-write.lock` -> `/run/user/<uid>/agy-start.lock`)
  *   and creates `settings.json.bak-<ts>` (`0600`) + atomic write before mutation.
@@ -2150,6 +2151,8 @@ export async function runTrustAuditCommand(
 }
 
 export async function runTrustPolicyCommand(action: "show" | "disable" | "enable" | "set", opts: TrustPolicySetOptions & { readonly json?: boolean } = {}, deps: TrustCliDeps = {}): Promise<number> {
+  // Kill switch stays owner-TTY only (#1245 lifted the gate for folder trust, not for policy).
+  assertOwnerTerminalAccess(deps);
   const env = deps.env ?? process.env, stdout = deps.stdout ?? ((s: string) => { process.stdout.write(s); });
   emitAlertsHeader(deps);
   if (action === "show") { const r = loadTrustPolicy({ env }); stdout(opts.json ? `${JSON.stringify(r, null, 2)}\n` : `enabled=${r.policy.enabled} source=${r.source} path=${r.path} profiles=${r.policy.allowedProfiles.join(",")}\n`); return 0; }
