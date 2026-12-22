@@ -267,7 +267,7 @@ describe("ensureRunWorkspaceTrustSync", () => {
 });
 
 describe("h2a trust without session or TTY refusals", () => {
-  it("allows h2a trust agy, muse, list, and policy inside an h2a session without a TTY", async () => {
+  it("allows h2a trust agy, muse, and list inside an h2a session without a TTY (policy stays owner-TTY)", async () => {
     const { home, xdgConfig, ws, startLockPath, env } = makeSandbox();
     const inSessionEnv = { ...env, H2A_SESSION_CLASS: "human", H2A_NATIVE_TERMINAL: "1" };
     const deps = {
@@ -287,6 +287,9 @@ describe("h2a trust without session or TTY refusals", () => {
     expect(JSON.parse(readFileSync(join(xdgConfig, "muse", "trust.json"), "utf8")).projects[ws].decision).toBe("trusted");
 
     expect(await runTrustListCommand({}, deps)).toBe(0);
-    expect(await runTrustPolicyCommand("show", {}, deps)).toBe(0);
+    // Kill switch exception: `trust policy` refuses in-session / non-TTY callers.
+    await expect(runTrustPolicyCommand("show", {}, deps)).rejects.toMatchObject({
+      code: "cli-workspace-not-trusted",
+    });
   });
 });
