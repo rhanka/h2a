@@ -99,7 +99,7 @@ function checkDelegation(root: string, lane: string, main: string, ownsSession: 
     return elected !== null && canonicalAddress(elected) === instance;
   })) return;
   // CONTROL is the registered swarm role used by the central MCP policy.
-  const store = createLocalStore({ root, allowVersionMismatch: true, initialize: false });
+  const store = createLocalStore({ root, allowVersionMismatch: true, initialize: false, disableConsentHistoryMaintenance: true });
   if (!hasControlRole(store, instance)) throw new Error(REFUSAL);
 }
 
