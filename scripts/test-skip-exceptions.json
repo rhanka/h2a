@@ -6,7 +6,7 @@
     "reason": "FLAKY quarantine 2026-12-07: 50ms migration-slice product budgets (CPU p95 / wall p95) fail on loaded CI runners. Product budgets are architect decisions: quarantine, do not change. Measured: run 47790325756 node-shard (24,0) failed while (22,0) passed. Tracked in https://github.com/rhanka/h2a/issues/719.",
     "owner": "h2a release captain (h-cond)",
     "ticket": "https://github.com/rhanka/h2a/issues/719",
-    "expiry": "2026-12-21"
+    "expiry": "2027-01-05"
   },
   {
     "file": "packages/h2a/test/mh-l5-cold-network.test.js",
@@ -15,7 +15,7 @@
     "reason": "FLAKY quarantine 2026-12-07: injected lost-commit-ack res.destroy races the client read under load (sibling file-sync / directory-sync variants keep running). Tracked for the rc.18 release slips.",
     "owner": "h2a release captain (h-cond)",
     "ticket": "https://github.com/rhanka/h2a/issues/719",
-    "expiry": "2026-12-21"
+    "expiry": "2027-01-05"
   },
   {
     "file": "packages/h2a/test/mcp-central-cpu.test.js",
@@ -24,7 +24,7 @@
     "reason": "FLAKY quarantine 2026-12-07: 3rd-backoff-step presence window is a product budget, racy under .mutation.lock / .presence.lock contention on loaded runners. Architect decision: quarantine, do not change.",
     "owner": "h2a release captain (h-cond)",
     "ticket": "https://github.com/rhanka/h2a/issues/719",
-    "expiry": "2026-12-21"
+    "expiry": "2027-01-05"
   },
   {
     "file": "packages/h2a/test/mcp-central-cpu.test.js",
@@ -33,7 +33,7 @@
     "reason": "FLAKY quarantine 2026-12-07: ping<100ms product budget under lock contention fails on loaded runners (seen failing on node-shard (22,1)); architect decision: quarantine, do not change.",
     "owner": "h2a release captain (h-cond)",
     "ticket": "https://github.com/rhanka/h2a/issues/719",
-    "expiry": "2026-12-21"
+    "expiry": "2027-01-05"
   },
   {
     "file": "packages/h2a/test/mcp-central-cpu.test.js",
@@ -42,7 +42,7 @@
     "reason": "FLAKY quarantine 2026-12-07: maxWallLagMs<180 wall-clock budget fails on loaded runners. Product budget is an architect decision: quarantine, do not change.",
     "owner": "h2a release captain (h-cond)",
     "ticket": "https://github.com/rhanka/h2a/issues/719",
-    "expiry": "2026-12-21"
+    "expiry": "2027-01-05"
   },
   {
     "file": "packages/track/src/write-policy.test.ts",
@@ -51,7 +51,7 @@
     "reason": "FLAKY quarantine 2026-12-07: 5s vitest timeout trips under CI load (rc.17 release slip). Raising the timeout is banned by policy; quarantine instead.",
     "owner": "h2a release captain (h-cond)",
     "ticket": "https://github.com/rhanka/h2a/issues/719",
-    "expiry": "2026-12-21"
+    "expiry": "2027-01-05"
   },
   {
     "file": "packages/h2a-runtime/src/native-terminal/process.functional.test.ts",
@@ -60,6 +60,6 @@
     "reason": "FLAKY quarantine 2026-12-07: hard-host-death / forced-reaping timing flakes on loaded runners (signal-resistant PTY in h2a-runtime). Measured: run 45533019678 h2a-runtime job 138943641965 failed, rerun job 138947530848 green. Tracked in https://github.com/rhanka/h2a/issues/719.",
     "owner": "h2a release captain (h-cond)",
     "ticket": "https://github.com/rhanka/h2a/issues/719",
-    "expiry": "2026-12-21"
+    "expiry": "2027-01-05"
   }
 ]

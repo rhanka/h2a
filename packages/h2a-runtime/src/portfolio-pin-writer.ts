@@ -224,10 +224,13 @@ export function writePortfolioPin(args: {
   label?: string;
   restoreTarget?: { workspaceId: string; scopeRef: string };
   expectedRevision?: number;
+  /** Validate under the lock and report `changed` without writing the config or journal. */
+  dryRun?: boolean;
   opId?: string;
 } & (
   | { action: PinWriteAction; target: string }
   | { action: "replace"; replacement: string; switchProof?: PaneSwitch }
+  | { action: "retool"; newConvId?: string; profile: string }
 )): PinWriteResult {
   const opId = args.opId ?? `pin-${randomBytes(8).toString("hex")}`;
   const fail = (
@@ -308,10 +311,25 @@ export function writePortfolioPin(args: {
     });
     const { indices, reason } = args.action === "replace"
       ? { indices: pinGroups(args.convId), reason: undefined }
-      : resolveGroupIndex(rawGroups, args.target);
+      : args.action === "retool"
+        ? {
+            indices: rawGroups.flatMap((raw, i) => {
+              const g = raw as Record<string, unknown> | null;
+              if (!g || typeof g !== "object") return [];
+              const inPins = Array.isArray(g.pinned) && g.pinned.some(
+                (p) => p !== null && typeof p === "object" && (p as Record<string, unknown>).convId === args.convId,
+              );
+              const inMgrs = Array.isArray(g.managers) && g.managers.some(
+                (m) => m !== null && typeof m === "object" && (m as Record<string, unknown>).agentRef === args.convId,
+              );
+              return inPins || g.managerConvId === args.convId || inMgrs ? [i] : [];
+            }),
+            reason: undefined,
+          }
+        : resolveGroupIndex(rawGroups, args.target);
     if (reason) return fail("not-found", reason);
     if (indices.length === 0) return fail("not-found", "group-not-found");
-    if (indices.length > 1) return fail("ambiguous", args.action === "replace"
+    if (indices.length > 1) return fail("ambiguous", args.action === "replace" || args.action === "retool"
       ? `duplicate-convId:${args.convId}` : `multiple groups match "${args.target}"`);
     const idx = indices[0]!;
     const group = rawGroups[idx] as Record<string, unknown>;
@@ -325,7 +343,15 @@ export function writePortfolioPin(args: {
     if (sv !== undefined && sv !== 1) {
       return fail("error", `invalid-schema-version:${String(sv)}`);
     }
-    if (args.action !== "unpin") {
+    if (args.action === "retool") {
+      if (args.newConvId !== undefined && (!args.newConvId || /\s/.test(args.newConvId))) {
+        return fail("error", "invalid-replacement");
+      }
+      if (!args.profile || /\s/.test(args.profile)) return fail("error", "invalid-profile");
+      if (args.newConvId !== undefined && args.newConvId !== args.convId && pinGroups(args.newConvId).length > 0) {
+        return fail("ambiguous", `duplicate-convId:${args.newConvId}`);
+      }
+    } else if (args.action !== "unpin") {
       const id = args.action === "replace" ? args.replacement : args.convId;
       if (typeof id !== "string" || !id || /\s/.test(id) || (args.action === "replace" && id === args.convId)) {
         return fail("error", "invalid-replacement");
@@ -369,7 +395,38 @@ export function writePortfolioPin(args: {
     let changed = false;
     let transfer;
     const before = proof ? structuredClone(group as LayoutGroup) : undefined;
-    if (args.action === "replace") {
+    if (args.action === "retool") {
+      const nextConvId = args.newConvId ?? args.convId;
+      for (let i = 0; i < pins.length; i++) {
+        const p = pins[i];
+        if (p && typeof p === "object" && (p as Record<string, unknown>).convId === args.convId) {
+          const rec = p as Record<string, unknown>;
+          if (rec.convId !== nextConvId || rec.profile !== args.profile) {
+            pins[i] = { ...rec, convId: nextConvId, profile: args.profile };
+            changed = true;
+          }
+        }
+      }
+      if (args.newConvId !== undefined && group.managerConvId === args.convId && group.managerConvId !== nextConvId) {
+        group.managerConvId = nextConvId;
+        changed = true;
+      }
+      if (Array.isArray(group.managers)) {
+        group.managers = group.managers.map((m) => {
+          if (m && typeof m === "object" && (m as Record<string, unknown>).agentRef === args.convId) {
+            const rec = m as Record<string, unknown>;
+            if (rec.agentRef !== nextConvId || rec.profileRef !== args.profile) {
+              changed = true;
+              return { ...rec, agentRef: nextConvId, profileRef: args.profile };
+            }
+          }
+          return m;
+        });
+      }
+      if (!changed) {
+        return { ok: true, status: "saved", changed: false, opId, groupKey: groupKeyOf(group, idx) };
+      }
+    } else if (args.action === "replace") {
       if (forward) {
         if (groupKeyOf(group, idx) !== forward.groupKey) return conflict();
         rawGroups[idx] = forward.before;
@@ -440,7 +497,9 @@ export function writePortfolioPin(args: {
         return fail("error", `revision-mismatch: expected ${String(args.expectedRevision)}, got ${String(current)}`);
       }
     }
-    if (args.action !== "replace") group.pinned = pins;
+    if (args.action !== "replace" && (args.action !== "retool" || Array.isArray(group.pinned))) {
+      group.pinned = pins;
+    }
     // Atomic replace in the same directory (tmp + fsync + rename).
     const nextText = JSON.stringify(root, null, 2) + "\n";
     // Validate the mutated JSON parses and preserves the group count.
@@ -448,6 +507,9 @@ export function writePortfolioPin(args: {
     const reparsedGroups = (reparsed.layout as Record<string, unknown>).groups as unknown[];
     if (reparsedGroups.length !== rawGroups.length) {
       return fail("error", "group-count-changed");
+    }
+    if (args.dryRun) {
+      return { ok: true, status: "saved", changed, opId, groupKey: groupKeyOf(group, idx) };
     }
     let digest: string | undefined;
     if (proof && before && args.action === "replace") {
@@ -484,6 +546,7 @@ export function writePortfolioPin(args: {
       ...(transfer && { ...transfer, groupKey: groupKeyOf(group, idx) }),
       group: group.title,
       convId: args.convId,
+      ...(args.action === "retool" ? { profile: args.profile, ...(args.newConvId ? { newConvId: args.newConvId } : {}) } : {}),
       ...(args.label ? { label: args.label } : {}),
     });
     return {

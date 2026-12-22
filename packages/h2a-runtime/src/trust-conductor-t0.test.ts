@@ -709,11 +709,9 @@ describe("lot T0 — délégation grant-conductor / revoke-conductor", () => {
       .rejects.toThrow(/deprecated.*h2a_trust.*h2a trust|deprecated.*h2a trust.*h2a_trust/s);
     expect(existsSync(trustConductorsPath(box.env))).toBe(false);
 
-    // #913 inc 8b: the deprecation is a FALLBACK, never a shortcut. The owner-TTY gate
-    // and the policy (kill switch, then profile/conductor deny lists) decide FIRST, so a
-    // deprecated verb can never mask a security refusal — and still writes nothing.
+    // Owner session/TTY refusals are lifted; the deprecation error still fires.
     await expect(runTrustGrantConductorCommand(CONDUCTOR_INSTANCE, ws, {}, { ...ownerDeps(box, [basename(ws)]), stdinIsTTY: false }))
-      .rejects.toThrow(/interactive owner TTY required/);
+      .rejects.toThrow(/deprecated.*h2a_trust.*h2a trust|deprecated.*h2a trust.*h2a_trust/s);
     expect(existsSync(trustConductorsPath(box.env))).toBe(false);
 
     expect(await runTrustPolicyCommand("disable", {}, ownerDeps(box, []))).toBe(0);

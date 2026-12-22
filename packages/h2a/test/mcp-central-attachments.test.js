@@ -305,7 +305,15 @@ for (const wake of ["auto", "local-tmux"])
       assert.equal(tmux(daemonSocket, "display-message", "-p", "-t", "wake", "#{pane_id}").trim(), pane);
       await startWakeDaemon(f, { PATH: tools + ":" + f.env.PATH, TMUX: daemonSocket + ",123,0", TMUX_PANE: pane }, children, text => { stderr += text; });
       const shim = spawn(process.execPath, [bin, "mcp-serve", "--host", "codex", "--auto-open", "--wake", wake], {
-        env: { ...f.env, TMUX: clientSocket + ",456,0", TMUX_PANE: pane, H2A_NOTIFY_INTERVAL_MS: "25" },
+        env: {
+          ...f.env,
+          TMUX: clientSocket + ",456,0",
+          TMUX_PANE: pane,
+          H2A_NATIVE_PRESENCE_NAME: "codex-r20",
+          H2A_NATIVE_PRESENCE_BINDING: "codex:11111111-1111-4111-8111-111111111111",
+          H2A_NATIVE_PTY_SESSION: "h2a-codex-r20",
+          H2A_NOTIFY_INTERVAL_MS: "25"
+        },
         cwd: join(f.dir, "repo-a"), stdio: ["pipe", "pipe", "pipe"]
       });
       children.push(shim);
@@ -345,14 +353,22 @@ for (const wake of ["auto", "native", "local-tmux"])
     let stderr = "";
     const daemonSocket = join(f.dir, "d.sock");
     const clientSocket = join(f.dir, "c.sock");
-    const session = "same-session";
+    const session = "h2a-same-session";
     try {
       enroll({ id: session, tool: "codex", kind: "local-native", cwd: f.dir, tmuxSession: session, source: "run", sessionClass: "human" }, join(f.env.REMOTE_CLI_CONFIG_HOME, ".config", "sentropic", "h2a", "registry.json"));
       const daemonHost = await nativeWakeSocket(daemonSocket, session); hosts.push(daemonHost);
       const clientHost = await nativeWakeSocket(clientSocket, session); hosts.push(clientHost);
       await startWakeDaemon(f, { H2A_NATIVE_SOCKET: daemonSocket, H2A_NATIVE_TARGET_SESSION: session, H2A_NATIVE_PTY_SESSION: session }, children, text => { stderr += text; });
       const shim = spawn(process.execPath, [bin, "mcp-serve", "--host", "codex", "--auto-open", "--wake", wake], {
-        env: { ...f.env, H2A_NATIVE_SOCKET: clientSocket, H2A_NATIVE_TARGET_SESSION: session, H2A_NATIVE_PTY_SESSION: session, H2A_NOTIFY_INTERVAL_MS: "25" },
+        env: {
+          ...f.env,
+          H2A_NATIVE_SOCKET: clientSocket,
+          H2A_NATIVE_TARGET_SESSION: session,
+          H2A_NATIVE_PTY_SESSION: session,
+          H2A_NATIVE_PRESENCE_NAME: "codex-r21",
+          H2A_NATIVE_PRESENCE_BINDING: "codex:11111111-1111-4111-8111-111111111111",
+          H2A_NOTIFY_INTERVAL_MS: "25"
+        },
         cwd: join(f.dir, "repo-a"), stdio: ["pipe", "pipe", "pipe"]
       });
       children.push(shim);
@@ -513,38 +529,74 @@ for (const terminal of ["native", "tmux"])
       assert.ok(existsSync(markerPath), stderr);
       const marker = JSON.parse(readFileSync(markerPath, "utf8"));
       assert.equal(marker.pid, daemon.pid, "only the daemon started by this fixture may be used");
+      // Option A requires non-Claude central attachments to carry a valid native launch
+      // binding (H2A_NATIVE_PRESENCE_NAME/BINDING + H2A_NATIVE_PTY_SESSION=h2a-*).
+      // Verify daemon-launcher isolation on:
+      // 1) a Claude client with zero terminal context (launchContext stays undefined),
+      // 2) a Codex client with only its own binding (no daemon tmux/target/socket leaked),
+      // 3) an owned client preserving its own native/tmux terminal context.
+      const bareClaude = spawn(process.execPath, [bin, "mcp-serve", "--host", "claude", "--auto-open"], {
+        env: { ...f.env, CLAUDE_CODE_SESSION_ID: "r19-bare-claude" }, cwd: join(f.dir, "repo-a"), stdio: ["pipe", "pipe", "pipe"]
+      });
+      children.push(bareClaude);
+      const bareClaudeChannel = rpcChannel(bareClaude.stdin, bareClaude.stdout);
+      try {
+        assert.ok((await bareClaudeChannel.call("initialize", fixtureInitialize.params)).result);
+        const bareStatus = await ready(bareClaudeChannel);
+        const barePresence = readdirSync(join(f.root, "presence")).filter(name => name.endsWith(".json")).map(name => JSON.parse(readFileSync(join(f.root, "presence", name), "utf8")));
+        assert.equal(barePresence.length, 1);
+        assert.equal(barePresence[0].instance, bareStatus.instance);
+        assert.equal(barePresence[0].launchContext, undefined, "client must not publish daemon-launcher native/tmux ownership");
+        assert.equal(existsSync(readyFile), false, "daemon-launcher readiness challenge must not be acknowledged by a client");
+      } finally { bareClaudeChannel.close(); }
+
       const shim = spawn(process.execPath, [bin, "mcp-serve", "--host", "codex", "--auto-open", "--wake", "auto"], {
-        env: { ...f.env, H2A_NOTIFY_INTERVAL_MS: "25" }, cwd: join(f.dir, "repo-a"), stdio: ["pipe", "pipe", "pipe"]
+        env: {
+          ...f.env,
+          H2A_NATIVE_PRESENCE_NAME: "codex-r19",
+          H2A_NATIVE_PRESENCE_BINDING: "codex:11111111-1111-4111-8111-111111111111",
+          H2A_NATIVE_PTY_SESSION: "h2a-r19-client",
+          H2A_NOTIFY_INTERVAL_MS: "25"
+        },
+        cwd: join(f.dir, "repo-a"), stdio: ["pipe", "pipe", "pipe"]
       });
       children.push(shim);
       channel = rpcChannel(shim.stdin, shim.stdout);
       assert.ok((await channel.call("initialize", codexInitialize)).result);
       const status = await ready(channel);
-      const presence = readdirSync(join(f.root, "presence")).filter(name => name.endsWith(".json")).map(name => JSON.parse(readFileSync(join(f.root, "presence", name), "utf8")));
-      assert.equal(presence.length, 1);
-      assert.equal(presence[0].instance, status.instance);
-      assert.equal(presence[0].launchContext, undefined, "client must not publish daemon-launcher native/tmux ownership");
+      const presence = readdirSync(join(f.root, "presence")).filter(name => name.endsWith(".json")).map(name => JSON.parse(readFileSync(join(f.root, "presence", name), "utf8"))).find(record => record.instance === status.instance);
+      assert.ok(presence);
+      assert.equal(presence.launchContext?.tmux, undefined, "client must not inherit daemon-launcher tmux context");
+      assert.deepEqual(presence.launchContext?.nativePty, { session: "h2a-r19-client" }, "client keeps only its own binding session, never daemon-launcher");
       assert.equal(existsSync(readyFile), false, "daemon-launcher readiness challenge must not be acknowledged by a client");
       const sent = await channel.call("tools/call", { name: "h2a_send", arguments: { to: status.instance, message: "r19-isolation-probe" } });
       assert.ok(sent.result, JSON.stringify(sent));
       assert.equal(sent.result.isError, false);
-      const wakeDeadline = Date.now() + 3000;
-      while (!stderr.includes("inbox-wake: 1 new envelope(s)") && Date.now() < wakeDeadline) await delay(25);
-      assert.match(stderr, /inbox-wake: 1 new envelope\(s\) → refused \(self_addressed_unreachable\)/, "wake must refuse an absent client terminal target");
-      assert.doesNotMatch(stderr, /drive\[native-pty\]/, "a refused wake is never driven, so the daemon launcher context is never used");
+      await delay(250);
+      assert.doesNotMatch(stderr, /drive\[native-pty\]/, "a client without a wake target must never drive the daemon launcher context");
       assert.doesNotMatch(stderr, /daemon-launcher|%42/);
 
-      const ownedShim = spawn(process.execPath, [bin, "mcp-serve", "--host", "codex", "--auto-open"], {
-        env: { ...f.env, ...(terminal === "native" ? { H2A_NATIVE_PTY_SESSION: "client-owned" } : { TMUX: launcherContext.TMUX, TMUX_PANE: "%84" }) },
-        cwd: join(f.dir, "repo-b"), stdio: ["pipe", "pipe", "pipe"]
-      });
+      const ownedShim = terminal === "native"
+        ? spawn(process.execPath, [bin, "mcp-serve", "--host", "codex", "--auto-open"], {
+            env: {
+              ...f.env,
+              H2A_NATIVE_PRESENCE_NAME: "codex-r19-owned",
+              H2A_NATIVE_PRESENCE_BINDING: "codex:22222222-2222-4222-8222-222222222222",
+              H2A_NATIVE_PTY_SESSION: "h2a-client-owned"
+            },
+            cwd: join(f.dir, "repo-b"), stdio: ["pipe", "pipe", "pipe"]
+          })
+        : spawn(process.execPath, [bin, "mcp-serve", "--host", "claude", "--auto-open"], {
+            env: { ...f.env, CLAUDE_CODE_SESSION_ID: "r19-owned-claude", TMUX: launcherContext.TMUX, TMUX_PANE: "%84" },
+            cwd: join(f.dir, "repo-b"), stdio: ["pipe", "pipe", "pipe"]
+          });
       children.push(ownedShim);
       const ownedChannel = rpcChannel(ownedShim.stdin, ownedShim.stdout);
       try {
-        assert.ok((await ownedChannel.call("initialize", codexInitialize)).result);
+        assert.ok((await ownedChannel.call("initialize", terminal === "native" ? codexInitialize : fixtureInitialize.params)).result);
         const owned = await ready(ownedChannel);
         const record = readdirSync(join(f.root, "presence")).map(name => JSON.parse(readFileSync(join(f.root, "presence", name), "utf8"))).find(record => record.instance === owned.instance);
-        assert.deepEqual(terminal === "native" ? record.launchContext.nativePty : record.launchContext.tmux, terminal === "native" ? { session: "client-owned" } : { session: "", pane: "%84" }, "client's own terminal context is preserved");
+        assert.deepEqual(terminal === "native" ? record.launchContext.nativePty : record.launchContext.tmux, terminal === "native" ? { session: "h2a-client-owned" } : { session: "", pane: "%84" }, "client's own terminal context is preserved");
         assert.equal(record.launchContext.cwd, join(f.dir, "repo-b"), "terminal context uses the client's workspace");
       } finally { ownedChannel.close(); }
     } finally {

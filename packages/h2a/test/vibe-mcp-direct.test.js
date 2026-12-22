@@ -266,15 +266,12 @@ test('doctor --repair preserves a valid remote entry instead of overwriting it w
   assert.equal(vibeHostReport(repaired).mcp.changed, false);
 });
 
-// Headless delegation needs the h2a block inert:
-// packages/h2a-runtime/src/vibe-headless.ts:150 (tomlEnablesMcp) treats a
-// `[[mcp_servers]]` block as harmless only when it carries its own
-// `disabled = true`, and :139 refuses the run otherwise (MCP_REFUSAL).
-// `isValidVibeH2aEntry` (packages/h2a/src/hosts/vibe-mcp.ts:78) reads a
+// `isValidVibeH2aEntry` (packages/h2a/src/hosts/vibe-mcp.ts) reads a
 // disabled entry as degraded, so convergence used to rewrite it enabled.
-// `host setup --write` is the one path that owns enabling: it re-enables an
-// operator-disabled block, while every convergence caller (doctor --repair,
-// install-skills, host plugin, upgrade) preserves it.
+// `host setup --write` is the one path that owns enabling (for both
+// interactive and headless Vibe): it re-enables an operator-disabled block,
+// while every convergence caller (doctor --repair, install-skills, host plugin,
+// upgrade) preserves it.
 test('setup --write re-enables an operator-disabled h2a block', t => {
   const { dir, vibe } = fixture(t);
   const target = join(vibe, 'config.toml');
