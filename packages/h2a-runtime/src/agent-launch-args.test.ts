@@ -334,8 +334,14 @@ describe("agent launch allowlists", () => {
     expect(isAgentLaunchEffort("max")).toBe(false);
     expect(isAgentLaunchEffort("max", "muse")).toBe(true);
     expect(isAgentLaunchEffort("max", "codex")).toBe(true);
-    expect(isAgentLaunchEffort("max", "claude")).toBe(false);
+    expect(isAgentLaunchEffort("max", "claude")).toBe(true);
+    expect(isAgentLaunchEffort("max", "vibe")).toBe(false);
     expect(isAgentLaunchEffort("max", "unknown")).toBe(false);
+  });
+
+  it.each([true, false])("passes Claude max to the native --effort flag (headless: %s)", (headless) => {
+    expect(buildAgentLaunchArgs({ profile: "claude", model: "claude-opus-5-5", effort: "max", prompt: "Reply OK", headless }))
+      .toEqual(["--model", "claude-opus-5-5", "--effort", "max", ...(headless ? ["-p", "--input-format", "text"] : [])]);
   });
 
   it.each([
