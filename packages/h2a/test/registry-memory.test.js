@@ -171,7 +171,11 @@ test("L2: selected stdio shim reaches the real central memory dispatch with the 
     if (received.has(id)) return resolve(received.get(id));
     pending.set(id, resolve); input.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
   });
-  const attachment = captureCentralAttachment(root, root, { host: "codex", "registry-lock-digest": bridgeLockDigest(lock) }, {});
+  const attachment = captureCentralAttachment(root, root, { host: "codex", "registry-lock-digest": bridgeLockDigest(lock) }, {
+    H2A_NATIVE_PRESENCE_NAME: "codex-l2",
+    H2A_NATIVE_PRESENCE_BINDING: "codex:11111111-1111-4111-8111-111111111111",
+    H2A_NATIVE_PTY_SESSION: "h2a-codex-l2"
+  });
   const tools = (await composeDaemonRegistry({ view: "combined", root, ...registry })).tools();
   const serving = bridgeCentralMcpStdio({ runtimeBase, stdin: input, stdout: output, signal: controller.signal, workspaceRoot: root, attachment, registryTools: tools });
   // M-a2: initialize answers locally and immediately; connect() runs in the
@@ -216,7 +220,11 @@ test("L2: admission opens the memory catalogue and notifies tools/list_changed o
       if (line) frames.push(JSON.parse(line));
     }
   });
-  const attachment = captureCentralAttachment(root, root, { host: "codex", "registry-lock-digest": bridgeLockDigest(lock) }, {});
+  const attachment = captureCentralAttachment(root, root, { host: "codex", "registry-lock-digest": bridgeLockDigest(lock) }, {
+    H2A_NATIVE_PRESENCE_NAME: "codex-l2",
+    H2A_NATIVE_PRESENCE_BINDING: "codex:11111111-1111-4111-8111-111111111111",
+    H2A_NATIVE_PTY_SESSION: "h2a-codex-l2"
+  });
   const tools = (await composeDaemonRegistry({ view: "combined", root, ...registry })).tools();
   const serving = bridgeCentralMcpStdio({ runtimeBase, stdin: input, stdout: output, signal: controller.signal, workspaceRoot: root, attachment, registryTools: tools });
   const settled = (predicate, label) => new Promise((resolve, reject) => {
@@ -275,7 +283,11 @@ async function refusedMemoryBridge(root, configured) {
     }
   });
   const tools = (await composeDaemonRegistry({ view: "combined", root, lock, memory: f.memory })).tools();
-  const attachment = captureCentralAttachment(root, root, { host: "codex", "registry-lock-digest": configured ? "f".repeat(64) : bridgeLockDigest(lock) }, {});
+  const attachment = captureCentralAttachment(root, root, { host: "codex", "registry-lock-digest": configured ? "f".repeat(64) : bridgeLockDigest(lock) }, {
+    H2A_NATIVE_PRESENCE_NAME: "codex-l2",
+    H2A_NATIVE_PRESENCE_BINDING: "codex:11111111-1111-4111-8111-111111111111",
+    H2A_NATIVE_PTY_SESSION: "h2a-codex-l2"
+  });
   const serving = bridgeCentralMcpStdio({ runtimeBase, stdin: input, stdout: output, signal: controller.signal, workspaceRoot: root, attachment, registryTools: tools });
   try {
     // Review fix (PR #1217 BLOCKING 3): the base contract is restored — a
@@ -322,7 +334,11 @@ async function unreachableMemoryBridge(root) {
     }
   });
   const tools = (await composeDaemonRegistry({ view: "combined", root, lock, memory: f.memory })).tools();
-  const attachment = captureCentralAttachment(root, root, { host: "codex", "registry-lock-digest": bridgeLockDigest(lock) }, {});
+  const attachment = captureCentralAttachment(root, root, { host: "codex", "registry-lock-digest": bridgeLockDigest(lock) }, {
+    H2A_NATIVE_PRESENCE_NAME: "codex-l2",
+    H2A_NATIVE_PRESENCE_BINDING: "codex:11111111-1111-4111-8111-111111111111",
+    H2A_NATIVE_PTY_SESSION: "h2a-codex-l2"
+  });
   // No marker and no central: every connection attempt is refused locally.
   const serving = bridgeCentralMcpStdio({ runtimeBase, stdin: input, stdout: output, signal: controller.signal, workspaceRoot: root, attachment, registryTools: tools });
   const request = (id, method, params) => new Promise((resolve, reject) => {

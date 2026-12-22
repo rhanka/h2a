@@ -23,7 +23,7 @@ export function agyCageStateMaskTargets(home: string, env: Readonly<Record<strin
   const runtime = env["XDG_RUNTIME_DIR"], runtimeDir = runtime && isAbsolute(runtime) ? runtime : uid === undefined ? undefined : `/run/user/${uid}`;
   const xdg = (key: string, fallback: string) => { const value = env[key]; return value && isAbsolute(value) ? value : fallback; };
   return [
-    ...(runtimeDir === undefined ? [] : [join(runtimeDir, "h2a-nt")]),
+    ...(runtimeDir === undefined ? [] : [join(runtimeDir, "h2a-nt"), join(runtimeDir, "h2a-mcp-central")]),
     join(xdg("XDG_CONFIG_HOME", join(home, ".config")), "sentropic", "h2a"),
     join(xdg("XDG_STATE_HOME", join(home, ".local", "state")), "h2a"),
     join(home, ".npm-global/lib/node_modules/@sentropic"),

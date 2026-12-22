@@ -1,4 +1,4 @@
-import { contentHashOf, stripFrame } from './frame.js'
+import { contentHashOf, eventIdentity, stripFrame } from './frame.js'
 import type { Head } from './head.js'
 import type { Sha256, TrackEvent } from './types.js'
 
@@ -72,7 +72,7 @@ export function validate(
       findings.push({
         kind: 'content-hash',
         index: i,
-        eventId: e.id,
+        eventId: eventIdentity(e),
         expected: expectedHash,
         actual: e.contentHash,
       })
@@ -83,7 +83,7 @@ export function validate(
       findings.push({
         kind: 'prev-hash',
         index: i,
-        eventId: e.id,
+        eventId: eventIdentity(e),
         expected: prevHash,
         actual: e.prevHash,
       })
@@ -95,7 +95,7 @@ export function validate(
       findings.push({
         kind: 'aggregate-seq',
         index: i,
-        eventId: e.id,
+        eventId: eventIdentity(e),
         aggregateId: e.aggregateId,
         expected: expectedSeq,
         actual: e.seq,
@@ -111,7 +111,7 @@ export function validate(
       findings.push({
         kind: 'aggregate-mismatch',
         index: i,
-        eventId: e.id,
+        eventId: eventIdentity(e),
         aggregateId: e.aggregateId,
         expected: knownKind,
         actual: e.aggregate,
@@ -123,7 +123,7 @@ export function validate(
       findings.push({
         kind: 'batch-frame',
         index: i,
-        eventId: e.id,
+        eventId: eventIdentity(e),
         cmdId: e.cmdId,
         reason: 'cmdId without cmd:{i,n}',
       })
@@ -132,7 +132,7 @@ export function validate(
       findings.push({
         kind: 'batch-frame',
         index: i,
-        eventId: e.id,
+        eventId: eventIdentity(e),
         cmdId: null,
         reason: 'cmd:{i,n} without cmdId',
       })
@@ -176,7 +176,7 @@ function validateBlockerScope(events: ReadonlyArray<TrackEvent>): IntegrityFindi
         reason = 'intra-scope dependency requires a ref'
       }
     }
-    if (reason !== undefined) findings.push({ kind: 'blocker-scope', index: i, eventId: e.id, reason })
+    if (reason !== undefined) findings.push({ kind: 'blocker-scope', index: i, eventId: eventIdentity(e), reason })
   }
   return findings
 }
@@ -224,7 +224,7 @@ function validateReopen(events: ReadonlyArray<TrackEvent>): IntegrityFinding[] {
     } else if (typeof p.reason !== 'string' || p.reason.trim().length === 0) {
       shape = 'a reopening requires a non-empty reason'
     }
-    if (shape !== undefined) findings.push({ kind: 'reopen-motive', index: i, eventId: e.id, reason: shape })
+    if (shape !== undefined) findings.push({ kind: 'reopen-motive', index: i, eventId: eventIdentity(e), reason: shape })
 
     // The payload must name the aggregate it lands on. `itemId` is required by ReopenPayload: absent or
     // divergent identity would let a foreign event move work without carrying the declared subject.
@@ -233,7 +233,7 @@ function validateReopen(events: ReadonlyArray<TrackEvent>): IntegrityFinding[] {
       findings.push({
         kind: 'reopen-illegal',
         index: i,
-        eventId: e.id,
+        eventId: eventIdentity(e),
         reason: p.itemId === undefined
           ? `payload.itemId is required to address the reopened aggregate "${e.aggregateId}"`
           : `payload.itemId "${String(p.itemId)}" does not address the reopened aggregate "${e.aggregateId}"`,
@@ -252,7 +252,7 @@ function validateReopen(events: ReadonlyArray<TrackEvent>): IntegrityFinding[] {
       findings.push({
         kind: 'reopen-illegal',
         index: i,
-        eventId: e.id,
+        eventId: eventIdentity(e),
         reason: `nothing to reopen: the item is ${current}, not done/cancelled (a reopening corrects a closure)`,
       })
     }

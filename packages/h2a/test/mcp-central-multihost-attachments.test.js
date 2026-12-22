@@ -68,7 +68,13 @@ function rpcChannel(input, output) {
 }
 
 function sessionEnv(host, id) {
-  return host === "claude" ? { CLAUDE_CODE_SESSION_ID: id } : {};
+  if (host === "claude") return { CLAUDE_CODE_SESSION_ID: id };
+  const conv = id ?? `h1-${host}-session`;
+  return {
+    H2A_NATIVE_PRESENCE_NAME: `${host}-fixture`,
+    H2A_NATIVE_PRESENCE_BINDING: `${host}:resume:${conv}`,
+    H2A_NATIVE_PTY_SESSION: `h2a-${host}-fixture`
+  };
 }
 
 function connect(f, url, host, repo, session) {
@@ -135,8 +141,12 @@ test("H1: one shared service carries isolated attachments from three native CLIs
     const instances = attached.map(entry => entry.status.instance);
     assert.equal(new Set(instances).size, 3, "each CLI attachment owns its identity");
     assert.deepEqual(bindings(f.root).map(({ host, providerSessionId, instance }) => ({ host, providerSessionId, instance })),
-      [{ host: "claude", providerSessionId: claudeSession, instance: instances[0] }],
-      "only the attachment with a provider conversation id writes a binding");
+      [
+        { host: "claude", providerSessionId: claudeSession, instance: instances[0] },
+        { host: "codex", providerSessionId: "h1-codex-session", instance: instances[1] },
+        { host: "agy", providerSessionId: "h1-agy-session", instance: instances[2] }
+      ],
+      "each attachment with a native session id or launch binding writes its own binding");
     for (const { host, repo, status } of attached) {
       const track = await channels[attached.findIndex(entry => entry.host === host)]
         .call("tools/call", { name: "track_query", arguments: { baselineCommit: "fixture" } });

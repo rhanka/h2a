@@ -386,7 +386,7 @@ target in a loop that wakes it. A loop controller is not a reminder timer: its r
 
 ### `/h2a focus template [dossier|evidence|all]` & `/h2a focus build <dossier.json> <dossier.html>`
 
-Produce portable offline Focus owner decision dossiers **through the h2a MCP tools** — never by invoking `h2a focus build` or `h2a focus template` from Bash (the plugin hook `deny-manual-h2a-cli.mjs` blocks manual `h2a` CLI calls by design).
+Produce portable offline Focus owner decision dossiers **through the h2a MCP tools** (`h2a_focus_build` / `h2a_focus_template`) rather than invoking `h2a focus build` or `h2a focus template` from Bash.
 
 - **Fetch templates:** call `h2a_focus_template` with `{ kind: "dossier" }` (v1 `dossier.schema.json`), `{ kind: "evidence" }` (v2 embedded-evidence `dossier.v2.schema.json`), or `{}` / `{ kind: "all" }` for both shipped focus-kit templates.
 - **Build portable HTML:** write the edited `DecisionDossierDocument` JSON inside the workspace, then call `h2a_focus_build` with `{ input: "<abs-workspace-path>/dossier.json", output: "<abs-workspace-path>/dossier.html" }`.

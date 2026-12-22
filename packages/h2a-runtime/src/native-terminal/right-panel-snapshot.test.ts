@@ -1333,11 +1333,11 @@ describe("S2 canal des restaurables (plan 09-S2)", () => {
         tmuxSession: "h2a-unknown",
         lastSeenAt: "2026-11-20T10:04:00.000Z",
       }),
-      // Selected agy session whose argv is not verified: motif, never a gesture.
+      // Selected gemini session whose argv is not verified: motif, never a gesture.
       deadEntry(home, {
-        id: "dead-agy",
+        id: "dead-gemini",
         project: "shared-a",
-        tool: "agy",
+        tool: "gemini",
         lastSeenAt: "2026-11-20T10:03:00.000Z",
       }),
       // Beyond the shared pool: same motif, gesture offered.
@@ -1465,18 +1465,18 @@ describe("S2 canal des restaurables (plan 09-S2)", () => {
       expect(otherRow(key).relaunch).toBeUndefined();
     }
 
-    // The tmux session under an unknown view and the selected agy session
+    // The tmux session under an unknown view and the selected gemini session
     // are listed under the config group of their project, never relaunched.
     expect(otherRow("registry:unknown-one")).toMatchObject({
       reason: "unknown-view",
       state: "ended",
     });
     expect(otherRow("registry:unknown-one").relaunch).toBeUndefined();
-    expect(otherRow("registry:dead-agy")).toMatchObject({
+    expect(otherRow("registry:dead-gemini")).toMatchObject({
       reason: "resume-argv-unverified",
       state: "ended",
     });
-    expect(otherRow("registry:dead-agy").relaunch).toBeUndefined();
+    expect(otherRow("registry:dead-gemini").relaunch).toBeUndefined();
 
     const allKeys = snap.workspaces.flatMap((w) => [
       ...w.sessions.map((s) => s.id),
@@ -1585,6 +1585,17 @@ describe("S2 canal des restaurables (plan 09-S2)", () => {
     const snap = await buildLiveRightPanelSnapshot({
       currentSessionId: "",
       home,
+      // Hermetic seams: without them the snapshot reads the shared
+      // `env.H2A_ROOT` store and scans the REAL host process table, so any
+      // foreign agent CLI on the machine (a parallel functional test's fake
+      // CLI in CI) leaks in as an unmanaged live session under `other`.
+      env: {},
+      h2aRoot: join(home, ".h2a"),
+      unmanagedProbe: {
+        listProcesses: () => [],
+        readUid: () => undefined,
+        readCwd: () => undefined,
+      },
       config,
       registryPath,
       collectNative: async () => ({ complete: true, sessions: [], hosts: [] }),

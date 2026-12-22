@@ -1687,13 +1687,24 @@ export function buildRestorePlan(
 }
 
 /**
- * S2 pré-porte argv (plan 09-S2) : the restore path emits `--resume`, and
- * only a dedicated alignment PR (outside S2) can prove the agy resume argv.
- * Neither D qualification nor the mere presence of `--resume` in a source
- * lifts it: removing the profile from this function is the only way.
+ * Tools whose local resume argv is verified. `agy --resume <id>` is verified
+ * against `agy --help` (alias for `--conversation`). Fail-closed allowlist:
+ * exactly the profiles (and aliases) for which `localResumeArgs` /
+ * `resumeArgsFor` produce a non-empty argv; everything else (`gemini`,
+ * `mistral`, `opencode`, `shell`, unknown names) is unverified.
  */
 export function resumeArgvVerified(tool: string): boolean {
-  return tool !== "agy" && tool !== "antigravity";
+  return (
+    tool === "claude" ||
+    tool === "claude-code" ||
+    tool === "codex" ||
+    tool === "muse" ||
+    tool === "muse-code" ||
+    tool === "agy" ||
+    tool === "antigravity" ||
+    tool === "vibe" ||
+    tool === "mistral-vibe"
+  );
 }
 
 export type TabRunTokens = Readonly<{

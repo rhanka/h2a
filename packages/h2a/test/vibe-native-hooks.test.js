@@ -54,8 +54,16 @@ test('Vibe lifecycle records only explicit parent null, never touches the record
   const parsed = JSON.parse(bytes);
   assert.deepEqual(parsed.slice(0, 6), ['drumbeat', 'record', '--instance', 'parent-id', '--status', 'paused']);
   for (const flag of ['--root', '--command', '--resume-command', '--tmux-session', '--tmux-pane']) assert.ok(parsed.includes(flag));
+  assert.equal(parsed[parsed.indexOf('--resume-command') + 1], 'vibe --resume any-prefix');
+  assert.equal(parsed[parsed.indexOf('--command') + 1], 'vibe --resume any-prefix');
+  const noSid = invoke(JSON.stringify({ parent_session_id: null }));
+  assert.equal(noSid.status, 0);
+  const noSidParsed = JSON.parse(fs.readFileSync(record, 'utf8'));
+  assert.equal(noSidParsed[noSidParsed.indexOf('--resume-command') + 1], 'vibe');
+  assert.ok(!noSidParsed.includes('vibe -c'));
+  const afterNoSid = fs.readFileSync(record, 'utf8'), mtimeNoSid = fs.statSync(record).mtimeMs;
   for (const payload of ['{', '{}', '{"parent_session_id":""}', '{"parent_session_id":2}', '{"parent_session_id":"parent-id"}']) {
     const r = invoke(payload); assert.equal(r.status, 0); assert.equal(r.stdout, '');
-    assert.equal(fs.readFileSync(record, 'utf8'), bytes); assert.equal(fs.statSync(record).mtimeMs, mtime);
+    assert.equal(fs.readFileSync(record, 'utf8'), afterNoSid); assert.equal(fs.statSync(record).mtimeMs, mtimeNoSid);
   }
 });

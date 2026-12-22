@@ -274,7 +274,7 @@ export function manualEnroll(
   if (!tool) {
     return {
       ok: false,
-      error: `unknown tool "${opts.tool}" (known: claude, codex, agy, muse)`,
+      error: `unknown tool "${opts.tool}" (known: claude, codex, agy, muse, vibe)`,
     };
   }
   const cwd = resolve(opts.cwd ?? process.cwd());

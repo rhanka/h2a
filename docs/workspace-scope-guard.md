@@ -1,12 +1,12 @@
 # Workspace scope guard
 
 The workspace scope guard is **opt-in and off by default on every host**.
-Packaged Claude/Codex hooks keep the manual h2a CLI refusal, but do not register
-the scope guard. Plugin rendering, Codex scaffolding, native installers, doctor
-and upgrade convergence do not activate it without an explicit selection.
+Packaged Claude/Codex hooks do not register the scope guard or the removed manual
+`h2a` CLI refusal hook. Plugin rendering, Codex scaffolding, native installers, doctor
+and upgrade convergence do not activate the scope guard without an explicit selection.
 
-Beside `deny-manual-h2a-cli`, the packaged Claude plugin ships a second
-unconditional PreToolUse guard, `hooks/deny-non-focus-publish.mjs`, matched on
+The packaged Claude plugin ships an unconditional PreToolUse guard,
+`hooks/deny-non-focus-publish.mjs`, matched on
 `mcp__claude-artifacts__publish_files`, `mcp__claude-artifacts__publish_version`
 and `mcp__claude-artifacts__edit_version`. Owner decision dossiers and reports
 are published only from a Focus build: the guard refuses a publish whose HTML
@@ -60,8 +60,7 @@ former default scope hooks while retaining unrelated hooks.
 To disable it, repeat the installation with `--workspace-scope off`. For hook
 files written by `host plugin`, repeat that command with `--workspace-scope off`
 and the same `--write` target (or Codex `--scaffold` target). For a manually merged
-optional fragment, remove its scope SessionStart/PreToolUse entries. Keep the
-`deny-manual-h2a-cli` entry. Disabling native installation persists
+optional fragment, remove its scope SessionStart/PreToolUse entries. Disabling native installation persists
 `workspaceScope.enabled: false`, so later convergence cannot re-enable it.
 Muse project hooks are changed only by an explicit project installation, never
 by doctor/upgrade acting on an implicit cwd.
@@ -298,7 +297,7 @@ it is not a claim of absence.
 
 | Host | Upstream pre-shell hook capability (documented) | Installed | h2a adapter today (origin/main) | Experimentally verified |
 |---|---|---|---|---|
-| Claude Code | `PreToolUse` supports `updatedInput` rewrite and `permissionDecision` (`allow`/`deny`/`ask`); exit 2 blocks | `2.1.337` | `packages/h2a/hooks/hooks.json:4` (Bash group), guards `hooks/deny-manual-h2a-cli.mjs:1`, `hooks/deny-attribution-trailer.mjs`; rewrite adapter `hooks/rtk-safe-rewrite.mjs:1` (this PR) | Hook payload/output shape exercised by tests only (`test/rtk-safe-rewrite.test.js`, `test/trailer-guard.test.js`); live `updatedInput` acceptance by the 2.1.337 binary: unverified |
+| Claude Code | `PreToolUse` supports `updatedInput` rewrite and `permissionDecision` (`allow`/`deny`/`ask`); exit 2 blocks | `2.1.337` | `packages/h2a/hooks/hooks.json` (Bash group), guard `hooks/deny-attribution-trailer.mjs`; rewrite adapter `hooks/rtk-safe-rewrite.mjs:1` | Hook payload/output shape exercised by tests only (`test/rtk-safe-rewrite.test.js`, `test/trailer-guard.test.js`); live `updatedInput` acceptance by the 2.1.337 binary: unverified |
 | Gemini | `gemini hooks` (yaml hooks); pre-tool block surface documented, rewrite semantics unverified | `0.71.1` | `packages/h2a/src/hosts/plugin.ts:22-36` (`renderWorkspaceScope`, gemini listed at `:26`) renders the scope guard command; `hooks/workspace-scope-guard.mjs` | Only `BeforeAgent` capture qualified at 0.67.0 (`fixtures/capture-qualification.json`); pre-tool rewrite: unverified |
 | Codex | `PreToolUse` in `.codex/hooks.json` with persisted hook trust; rewrite converges to `permissionDecision: "allow"` | `codex-cli 0.171.0` | `packages/h2a/src/hosts/plugin.ts:26` (codex is in the supported hosts list), `src/hosts/codex.ts` (plugin manifest + local marketplace) | `UserPromptSubmit` capture qualified at 0.163.0; pre-tool rewrite unsuitable — Codex requires `allow` to rewrite, so it cannot preserve the prompt flow |
 | agy | Named `SessionStart`/`PreToolUse` in `~/.gemini/config/hooks.json`, `decision: allow\|deny` (Google hook contract) | `1.5.25` | `packages/h2a/src/hosts/plugin.ts:39-43` (named-hook schema), wiring `docs/workspace-scope-guard.md:66` | `PreInvocation` capture qualified at 1.5.13; pre-tool command rewrite: unverified |

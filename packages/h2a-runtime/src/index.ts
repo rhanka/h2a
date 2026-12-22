@@ -46,6 +46,7 @@ import {
   type PaneGuardMode,
 } from "./onboarding-core.js";
 import { checkProfileTrustPreflightSync, trustPreflightArgs, type ProfileTrustPreflight } from "./trust-preflight.js";
+import { ensureRunWorkspaceTrustSync } from "./run-trust.js";
 
 /** A trust refusal is reported once, on the host's stderr, with the run-failure JSON when asked for it. */
 function reportTrustRefusal(error: unknown, opts: { json?: boolean | undefined; name?: string | undefined }, cwd: string): boolean {
@@ -306,6 +307,7 @@ import {
   type ProcProcessInfo,
   type TmuxPaneProbeResult,
 } from "./native-terminal/active-writers.js";
+import { isNonClaudePaneTool, refreshPaneConvId, resolvePaneConvId, type PaneStoreFile } from "./pane-session.js";
 import {
   isManagedLocalKind,
   advanceJob,
@@ -320,6 +322,7 @@ import {
   listLocalForLs,
   loadRegistry,
   loadRegistryWithDiagnostics,
+  persistReconciledConvIds,
   probeNativeSession,
   probeTmuxSession,
   recordOwnerStopIntent,
@@ -445,6 +448,7 @@ import { operatorBreak as operatorBreakToCore } from "./identity-operator-break.
 // load-time edge of this barrel — isolated installs of this package have
 // no core beside them.
 import { guardConvWriters } from "./conv-guard.js";
+import { intoFlagRefusal, swapPaneTool } from "./run-into.js";
 import { nativeAgentPresence, NativeSessionEmptyPtyError } from "./native-agent-presence.js";
 import {
   handleClaudeHook,
@@ -2385,6 +2389,8 @@ const LOCAL_CLI: Readonly<Record<string, string>> = {
   antigravity: "agy",
   muse: "muse",
   "muse-code": "muse",
+  vibe: "vibe",
+  "mistral-vibe": "vibe",
   gemini: "gemini",
   "gemini-cli": "gemini",
   mistral: "mistral",
@@ -2431,21 +2437,40 @@ export function localResumeArgs(
       return args;
     }
     case "codex":
-    case "muse":
-    case "muse-code":
       return [
         "resume",
         ...(opts.last && !convId ? ["--last"] : []),
         ...(convId ? [convId] : []),
       ];
+    case "muse":
+    case "muse-code": {
+      // Owner rule: no implicit picker/most-recent for muse — an explicit
+      // conversation id, or an explicit --last (`muse resume --last`).
+      if (!convId && !opts.last) {
+        throw new Error("muse resume requires a conversation id (or --last for the most recent session)");
+      }
+      return [
+        "resume",
+        ...(opts.last && !convId ? ["--last"] : []),
+        ...(convId ? [convId] : []),
+      ];
+    }
     case "agy":
-    case "antigravity":
-      return ["--resume", ...(convId ? [convId] : [])];
+    case "antigravity": {
+      // agy has no selector: a bare `--resume` fails (`flag needs an
+      // argument`). Most-recent is `--continue`, only on explicit --last.
+      if (convId) return ["--resume", convId];
+      if (opts.last) return ["--continue"];
+      throw new Error("agy resume requires a conversation id (or --last, which maps to agy --continue)");
+    }
     case "vibe":
-    case "mistral-vibe":
-      // vibe: explicit id → --resume <id>; bare/most-recent → -c (never a
-      // bare --resume: that would open the interactive picker).
-      return convId ? ["--resume", convId] : ["-c"];
+    case "mistral-vibe": {
+      // vibe: explicit id → --resume <id>; explicit --last → -c. Never an
+      // implicit bare --resume (picker) or -c (most recent) without --last.
+      if (convId) return ["--resume", convId];
+      if (opts.last) return ["-c"];
+      throw new Error("vibe resume requires a conversation id (or --last, which maps to vibe -c)");
+    }
     default:
       return [];
   }
@@ -3013,6 +3038,9 @@ export type ResolveStopTargetMetadataOptions = Readonly<{
     listProcProcesses?: () => readonly ProcProcessInfo[] | undefined;
     listClaudeSessions?: (home: string, env: NodeJS.ProcessEnv) => readonly ClaudeSessionRecord[];
     readProcCwd?: (pid: number) => string | undefined;
+    readFdLinks?: (pid: number) => readonly string[];
+    readStartTime?: (pid: number) => number | undefined;
+    listStoreFiles?: (roots: readonly string[]) => readonly PaneStoreFile[];
     bootTimeMs?: number | undefined;
   }>;
 }>;
@@ -3090,7 +3118,8 @@ export async function resolveStopTargetMetadata(
     }
   }
 
-  if (convId === undefined || cwd === undefined) {
+  const checkNonClaudeLive = isNonClaudePaneTool(matchedRow?.tool);
+  if (convId === undefined || cwd === undefined || checkNonClaudeLive) {
     const rootPids = new Set<number>();
     const paneStartCommands: string[] = [];
     if (matchedRow?.pid !== undefined && Number.isSafeInteger(matchedRow.pid) && matchedRow.pid > 1) {
@@ -3202,6 +3231,24 @@ export async function resolveStopTargetMetadata(
         if (cwd === undefined && best.cwd) {
           cwd = best.cwd;
         }
+      }
+
+      // Source 1b: non-Claude CLIs bound strictly to this pane's PID tree (overrides stale convId on /new).
+      if (checkNonClaudeLive && matchedRow) {
+        const paneConv = resolvePaneConvId({
+          tool: matchedRow.tool,
+          rootPids: sessionPids,
+          ...(cwd !== undefined ? { cwd } : {}),
+          home,
+          env,
+          ...(procList !== undefined ? { procs: procList } : {}),
+          readCwd,
+          ...(probes.readFdLinks !== undefined ? { readFdLinks: probes.readFdLinks } : {}),
+          ...(probes.readStartTime !== undefined ? { readStartTime: probes.readStartTime } : {}),
+          ...(probes.listStoreFiles !== undefined ? { listStoreFiles: probes.listStoreFiles } : {}),
+          ...(bootTimeMs !== undefined ? { bootTimeMs } : {}),
+        });
+        if (paneConv.state === "found") convId = paneConv.convId;
       }
 
       // Source 2: `/proc` argv of Claude processes inside this session tree.
@@ -3385,7 +3432,17 @@ function isCommanderNonErrorCode(code: string): boolean {
   );
 }
 
-export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDelegationCheck): Promise<number> {
+export type SeatConductorHook = (input: {
+  readonly phase: "preflight" | "seat";
+  readonly root: string;
+  readonly profile: string;
+  readonly cwd: string;
+  readonly workspace?: string;
+  readonly launched?: { readonly slug?: string; readonly pid?: number; readonly workerPid?: number };
+  readonly launchStartedAtMs?: number;
+}) => Promise<unknown>;
+
+export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDelegationCheck, seatConductor?: SeatConductorHook): Promise<number> {
   if (argv[2] === "run" && (argv.includes("muse") || argv.includes("muse-code")) && museIsolationOverride(argv.slice(3))) {
     const error = "Muse isolation settings are owned by the h2a supervisor";
     process.stderr.write(`[h2a] ${MUSE_SANDBOX_VIOLATION}: ${error}\n`);
@@ -6165,7 +6222,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
   program
     .command("resume [slug]")
     .description(
-      "Resume a LOCAL session. Known sessions come from the registry; use --claude/--codex from a repo to open that CLI's resume flow.",
+      "Resume a LOCAL session. Known sessions come from the registry; use --claude/--codex/--muse/--agy/--vibe from a repo to open that CLI's resume flow.",
     )
     .option(
       "--claude [convId]",
@@ -6176,8 +6233,20 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
       "resume/enroll a Codex conversation from the current directory; omit convId to let Codex show its selector",
     )
     .option(
+      "--muse [convId]",
+      "resume/enroll a Muse conversation from the current directory; convId is required — pass --last (muse resume --last) for the most recent session",
+    )
+    .option(
+      "--agy [convId]",
+      "resume/enroll an Antigravity conversation from the current directory; convId is required — pass --last (agy --continue) for the most recent conversation",
+    )
+    .option(
+      "--vibe [convId]",
+      "resume/enroll a Vibe conversation from the current directory; convId is required — pass --last (vibe -c) for the most recent session",
+    )
+    .option(
       "--last",
-      "with --claude/--codex, resume the last conversation for the current directory instead of showing a selector",
+      "with --claude/--codex/--muse/--agy/--vibe, resume the most recent conversation for the current directory (codex/muse: resume --last; agy: --continue; vibe: -c) instead of naming a conversation id",
     )
     .option(
       "--attach",
@@ -6290,28 +6359,23 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
         // NOTE: tmux availability is checked AFTER host resolution below — a
         // `--tmux` flag must not block acting on an existing session whose
         // recorded host does not need tmux at all.
-        const explicitProfile =
-          opts.claude !== undefined
-            ? "claude"
-            : opts.codex !== undefined
-              ? "codex"
-              : undefined;
-        if (opts.claude !== undefined && opts.codex !== undefined) {
+        const explicitProfiles = (
+          ["claude", "codex", "muse", "agy", "vibe"] as const
+        ).filter((name) => opts[name] !== undefined);
+        if (explicitProfiles.length > 1) {
           process.stderr.write(
-            "[h2a] pass only one of --claude or --codex.\n",
+            "[h2a] pass only one of --claude, --codex, --muse, --agy, or --vibe.\n",
           );
           process.exitCode = 1;
           return;
         }
+        const explicitProfile = explicitProfiles[0];
+        const explicitRaw = explicitProfile ? opts[explicitProfile] : undefined;
         const explicitConvId =
-          typeof opts.claude === "string"
-            ? opts.claude.trim()
-            : typeof opts.codex === "string"
-              ? opts.codex.trim()
-              : undefined;
+          typeof explicitRaw === "string" ? explicitRaw.trim() : undefined;
         if (opts.last && !explicitProfile) {
           process.stderr.write(
-            "[h2a] --last is only valid with --claude or --codex.\n",
+            "[h2a] --last is only valid with --claude, --codex, --muse, --agy, or --vibe.\n",
           );
           process.exitCode = 1;
           return;
@@ -6323,9 +6387,31 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
           process.exitCode = 1;
           return;
         }
+        // Owner rule: muse/agy/vibe never resume implicitly (no picker, no
+        // silent most-recent) — they take an explicit conversation id, or an
+        // explicit --last mapped to each CLI's most-recent form.
+        if (
+          (explicitProfile === "muse" ||
+            explicitProfile === "agy" ||
+            explicitProfile === "vibe") &&
+          !explicitConvId &&
+          !opts.last
+        ) {
+          const lastForm =
+            explicitProfile === "muse"
+              ? "muse resume --last"
+              : explicitProfile === "agy"
+                ? "agy --continue"
+                : "vibe -c";
+          process.stderr.write(
+            `[h2a] resume --${explicitProfile} requires a conversation id: pass \`h2a resume --${explicitProfile} <conversation-id>\`, or add --last to resume the most recent conversation explicitly (${lastForm}).\n`,
+          );
+          process.exitCode = 1;
+          return;
+        }
         if (slug === undefined && !explicitProfile) {
           process.stderr.write(
-            "[h2a] resume needs a known session name, or `h2a resume --claude [conversation-id]` / `h2a resume --codex [conversation-id]` from the repo directory.\n",
+            "[h2a] resume needs a known session name, or `h2a resume --claude|--codex [conversation-id]` / `--muse|--agy|--vibe <conversation-id>` (or --last) from the repo directory.\n",
           );
           process.exitCode = 1;
           return;
@@ -6615,7 +6701,9 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
         }
         if (args.length === 0) {
           process.stderr.write(
-            `[h2a] cannot resume ${displaySlug}: profile "${profile}" has no verified local resume argv.\n`,
+            !entry.convId
+              ? `[h2a] cannot resume ${displaySlug}: unknown conversation id for ${profile} (refusing to fall back to --last/-c).\n`
+              : `[h2a] cannot resume ${displaySlug}: profile "${profile}" has no verified local resume argv.\n`,
           );
           process.exitCode = 1;
           return;
@@ -6654,7 +6742,6 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
         ) {
           const gatewayEnvStatus =
             explicitProfile === "claude" &&
-            (profile === "claude" || profile === "claude-code") &&
             liveActTarget.kind === "local-tmux" &&
             process.env.ANTHROPIC_BASE_URL &&
             process.env.ANTHROPIC_AUTH_TOKEN
@@ -7030,7 +7117,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
     .option("--output-file <path>", "expected AGY Claude headless artifact; report missing or unchanged output at exit")
     .option(
       "--effort <level>",
-      "reasoning effort: low|medium|high|xhigh (Codex and Muse also accept max, subject to model support on Codex. AGY: low|medium|high, gemini-4-carbon refuses max, claude-*-5-5 maps max to high)",
+      "reasoning effort: low|medium|high|xhigh (Claude, Codex and Muse also accept max, subject to model support. AGY: low|medium|high, gemini-4-carbon refuses max, claude-*-5-5 maps max to high)",
     )
     .option(
       "--headless",
@@ -7062,8 +7149,20 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
       "keep Claude's native tools under --gw (default; overrides a pinned --bare on resume/restore)",
     )
     .option(
+      "--into <pane>",
+      "replace the tool in an existing pane (native PTY or tmux session) and update its registry/pin entries in place; the pane keeps its host, name and session class",
+    )
+    .option(
       "--launch-budget-ms <ms>",
       "serialized start queue and launch wait budget in milliseconds",
+    )
+    .option(
+      "--conductor",
+      "seat the launched session as the repo conductor and retire the previous conductor (owner terminal only)",
+    )
+    .option(
+      "--workspace <id|path>",
+      "explicit workspace id or main-root path override for --conductor",
     )
     .action(
       async (
@@ -7094,12 +7193,15 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
           noGw?: boolean;
           bare?: boolean;
           noBare?: boolean;
+          into?: string;
           launchBudgetMs?: string;
           idleTimeoutMs?: string;
           maxDurationMs?: string;
           completionMarker?: string;
           maxResumes?: string;
           interactive?: boolean;
+          conductor?: boolean;
+          workspace?: string;
         },
       ) => {
         // Vibe headless is opt-in (--headless) or an explicit build role. A
@@ -7146,13 +7248,28 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
         }
         if (opts.effort !== undefined && !isAgentLaunchEffort(opts.effort, profile)) {
           process.stderr.write(
-            `[h2a] --effort must be low|medium|high|xhigh (Codex and Muse also accept max)\n`,
+            `[h2a] --effort must be low|medium|high|xhigh (Claude, Codex and Muse also accept max)\n`,
           );
           process.exitCode = 2;
           return;
         }
         if (opts.agent !== undefined && profile !== "agy") {
           process.stderr.write("[h2a] --agent is supported only for the AGY profile\n");
+          process.exitCode = 2;
+          return;
+        }
+        if (opts.workspace !== undefined && !opts.conductor) {
+          process.stderr.write("[h2a] --workspace is only supported with --conductor\n");
+          process.exitCode = 2;
+          return;
+        }
+        if (opts.conductor && (opts.headless || opts.background || (opts.count !== undefined && opts.count !== "1"))) {
+          process.stderr.write("[h2a] --conductor requires one interactive session (cannot combine with --headless, --background, or --count > 1)\n");
+          process.exitCode = 2;
+          return;
+        }
+        if (opts.conductor && !seatConductor) {
+          process.stderr.write("[h2a] --conductor requires the h2a core CLI entrypoint\n");
           process.exitCode = 2;
           return;
         }
@@ -7224,6 +7341,18 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
           process.exitCode = 2;
           return;
         }
+        if (opts.into !== undefined) {
+          const refusal = intoFlagRefusal({
+            headless: opts.headless, vibeHeadless, promptStdin: opts.promptStdin,
+            count: opts.count, name: opts.name, background: opts.background,
+            tmux: opts.tmux, json: opts.json, launchBudgetMs: opts.launchBudgetMs,
+          });
+          if (refusal) {
+            process.stderr.write(`[h2a] ${refusal}\n`);
+            process.exitCode = 2;
+            return;
+          }
+        }
         if (vibeHeadless) {
           if (opts.role !== undefined && opts.role !== "build" && opts.role !== "review") {
             process.stderr.write("[h2a] Vibe headless is reserved for delegated builds and reviews\n");
@@ -7269,6 +7398,80 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
               phase: "pre-creation",
             })}\n`,
           );
+        }
+        if (opts.into !== undefined) {
+          const runModel = opts.model !== undefined ? (resolveGatewayModelAlias(opts.model) ?? opts.model) : undefined;
+          const launchGatewayMode = resolveResumedGatewayMode(profile, gatewayMode, undefined, undefined);
+          // Persist the new launch's pins like enrollFromRun; `bare` is only
+          // known after gateway env injection inside buildArgs, so it fills
+          // this shared holder before the registry retool reads it.
+          const launchPins: {
+            model?: string; effort?: string; bare?: boolean;
+            gatewayMode?: "gateway" | "direct"; gatewayProvenance?: "explicit";
+          } = {
+            ...(runModel && (profile === "muse" || profile === "claude") ? { model: runModel } : {}),
+            ...(opts.effort && profile === "muse" ? { effort: opts.effort } : {}),
+            ...(gatewayMode !== "auto" ? { gatewayMode: launchGatewayMode, gatewayProvenance: "explicit" as const } : {}),
+          };
+          let swapped: Awaited<ReturnType<typeof swapPaneTool>>;
+          try {
+          swapped = await swapPaneTool({
+            pane: opts.into,
+            profile,
+            command: localCliCommand(profile),
+            ...(path ? { cwd: resolve(path) } : {}),
+            ...(opts.resume !== undefined ? { convId: opts.resume } : {}),
+            ...(opts.force ? { force: true } : {}),
+            launchPins,
+            fetchRemoteSessions: async () => {
+              const url = getConfiguredRemoteOptional();
+              return url ? await listRemoteSessions(url) : [];
+            },
+            prepareResume: (targetCwd) => prepareClaudeResumeRestore(profile, opts.resume, [], targetCwd),
+            buildArgs: async (targetCwd, targetName) => {
+              await injectLlmMeshGatewayEnv(launchGatewayMode, true, targetName, profile);
+              const preflight = resolveHumanTrustPreflight(profile, targetCwd);
+              const useBare = resolveClaudeBare(profile, bareChoiceFromOptions(opts));
+              if (profile === "claude") launchPins.bare = useBare;
+              const base = structuredLaunch && isAgentLaunchProfile(profile)
+                ? buildAgentLaunchArgs({
+                    profile,
+                    ...(opts.agent !== undefined ? { agent: opts.agent } : {}),
+                    ...(runModel !== undefined ? { model: runModel } : {}),
+                    ...(opts.effort !== undefined ? { effort: opts.effort as AgentLaunchEffort } : {}),
+                    ...(opts.resume !== undefined ? { resumeId: opts.resume } : {}),
+                    ...(useBare ? { bare: true } : {}),
+                    ...(isD2ProxiedClaude(profile, launchGatewayMode) ? { gatewayProxied: true, cwd: targetCwd } : {}),
+                  })
+                : opts.resume
+                  ? localResumeArgs(profile, opts.resume, { bare: useBare, manual: isD2ProxiedClaude(profile, launchGatewayMode), cwd: targetCwd })
+                  : localStartArgs(profile, { bare: useBare, manual: isD2ProxiedClaude(profile, launchGatewayMode), cwd: targetCwd });
+              return [...base, ...trustPreflightArgs(preflight)];
+            },
+          });
+          } catch (error) {
+            process.stderr.write(`[h2a] cannot swap into ${opts.into}: ${(error as Error).message}\n`);
+            process.exitCode = 1;
+            return;
+          }
+          if (!swapped.ok) {
+            process.stderr.write(swapped.swapped
+              ? `[h2a] warning: ${swapped.reason}\n`
+              : `[h2a] cannot swap into ${opts.into}: ${swapped.reason}\n`);
+            process.exitCode = 1;
+            return;
+          }
+          if (swapped.pinResult && !swapped.pinResult.ok) {
+            process.stderr.write(`[h2a] warning: registry updated, but config pin update failed: ${swapped.pinResult.reason}\n`);
+          }
+          for (const warning of swapped.warnings ?? []) {
+            process.stderr.write(`[h2a] warning: ${warning}\n`);
+          }
+          process.stderr.write(`[h2a] swapped ${swapped.name} (${swapped.entry.id}) to ${swapped.entry.tool}${swapped.entry.convId ? ` (--resume ${swapped.entry.convId})` : ""}\n`);
+          if (opts.attach !== false) {
+            process.exitCode = swapped.host === "native" ? attachNativeSession(swapped.name) : attachLocalSession(swapped.name);
+          }
+          return;
         }
         const sessionHost: SessionHostKind = resolveSessionHostKind(opts);
         if (sessionHost === "local-tmux") {
@@ -7500,6 +7703,25 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
           process.exitCode = 2;
           return;
         }
+        const conductorRoot = process.env.H2A_ROOT ?? defaultLocalH2aRoot();
+        const conductorLaunchStartedAtMs = Date.now();
+        if (opts.conductor) {
+          try {
+            const info = await seatConductor!({
+              phase: "preflight", root: conductorRoot, profile, cwd,
+              ...(opts.workspace ? { workspace: opts.workspace } : {}),
+            }) as { evictingGrantees?: Array<{ grantId?: string; grantee?: string }> } | undefined;
+            for (const evicting of info?.evictingGrantees ?? []) {
+              process.stderr.write(
+                `[h2a] --conductor will retire current conductor ${evicting.grantee} (grant ${evicting.grantId})\n`,
+              );
+            }
+          } catch (error) {
+            process.stderr.write(`[h2a] --conductor preflight failed: ${(error as Error).message}\n`);
+            process.exitCode = 2;
+            return;
+          }
+        }
         let initialPrompt: string | undefined;
         if (opts.promptStdin) {
           initialPrompt = readFileSync(0, "utf8");
@@ -7603,7 +7825,21 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
                   env: process.env,
                 })
               : undefined;
-          trustPreflight = sessionClass === "background" ? checkProfileTrustPreflightSync({ profile, cwd, ...(callerWorkspace ? { callerWorkspace } : {}) }) : resolveHumanTrustPreflight(profile, cwd);
+          const autoTrustRun = !opts.background && !opts.headless && !opts.promptStdin;
+          let autoTrusted = false;
+          try {
+            trustPreflight = sessionClass === "background"
+              ? checkProfileTrustPreflightSync({ profile, cwd, ...(callerWorkspace ? { callerWorkspace } : {}) })
+              : resolveHumanTrustPreflight(profile, cwd);
+          } catch (error) {
+            if (autoTrustRun && error instanceof OnboardingLaunchError && error.code === "cli-workspace-not-trusted") {
+              ensureRunWorkspaceTrustSync(profile, cwd, process.env);
+              autoTrusted = true;
+              trustPreflight = checkProfileTrustPreflightSync({ profile, cwd, ...(callerWorkspace ? { callerWorkspace } : {}) });
+            } else {
+              throw error;
+            }
+          }
           if (trustPreflight) {
             cwd = trustPreflight.realCwd;
             if (sessionClass === "background") {
@@ -7611,6 +7847,9 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
                 process.stderr.write(`[h2a] ${line}\n`);
               }
             }
+          }
+          if (autoTrustRun && !autoTrusted) {
+            ensureRunWorkspaceTrustSync(profile, cwd, process.env);
           }
         } catch (error) {
           if (!reportTrustRefusal(error, opts, cwd)) throw error;
@@ -8173,6 +8412,10 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
             ...(opts.effort && profile === "muse" ? { effort: opts.effort } : {}),
             ...(enrollmentBare !== undefined ? { bare: enrollmentBare } : {}),
           });
+          if (opts.resume === undefined && isNonClaudePaneTool(profile) && (workerPid ?? pid) !== undefined) {
+            const paneRoot = workerPid ?? pid!;
+            refreshPaneConvId({ id: slug, tool: profile, cwd, pid: paneRoot }, [paneRoot]);
+          }
           const nativeOwnerSocket = launchOwnership?.host === "native"
             ? launchOwnership.sessions.find(owned => owned.name === name)?.socketPath : undefined;
           started.push({
@@ -8182,6 +8425,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
             ...(agentPane !== undefined ? { pane: agentPane } : {}),
             h2aSidecar: h2aSidecarStarted,
             ...(pid !== undefined ? { pid } : {}),
+            ...(workerPid !== undefined ? { workerPid } : {}),
             ...(outputLog !== undefined ? { outputLog } : {}),
             ...(resultJson !== undefined ? { resultJson } : {}),
             ...(promptDelivery !== undefined ? { promptDelivery } : {}),
@@ -8263,6 +8507,42 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
         process.stderr.write(
           `[h2a] local session ${only.slug} started (${profile}${opts.resume ? ` --resume ${opts.resume}` : ""} in ${cwd})\n`,
         );
+        if (opts.conductor) {
+          try {
+            const seated = await seatConductor!({
+              phase: "seat", root: conductorRoot, profile, cwd,
+              ...(opts.workspace ? { workspace: opts.workspace } : {}),
+              launched: {
+                slug: only.slug,
+                ...(only.pid !== undefined ? { pid: only.pid } : {}),
+                ...(only.workerPid !== undefined ? { workerPid: only.workerPid } : {}),
+              },
+              launchStartedAtMs: conductorLaunchStartedAtMs,
+            }) as {
+              grant?: { grantId?: string; grantee?: { instance?: string } };
+              released?: Array<{ instance?: string }>;
+              revoked?: Array<{ grantId?: string; grantee?: string }>;
+              superseded?: Array<{ instance?: string }>;
+            } | undefined;
+            if (seated?.grant?.grantee?.instance) {
+              const retired = [
+                ...(seated.released ?? []).map(r => `released ${r.instance}`),
+                ...(seated.revoked ?? []).map(r => `revoked grant ${r.grantId} (${r.grantee})`),
+                ...(seated.superseded ?? []).map(r => `superseded ${r.instance}`),
+              ];
+              process.stderr.write(
+                `[h2a] conductor seat granted to ${seated.grant.grantee.instance} ` +
+                `(grant: ${seated.grant.grantId}` +
+                (retired.length > 0 ? `; retired: ${retired.join("; ")}` : "") +
+                `)\n`,
+              );
+            }
+          } catch (error) {
+            process.stderr.write(`[h2a] --conductor failed: ${(error as Error).message}\n`);
+            process.exitCode = 2;
+            return;
+          }
+        }
         // Single local runs hand off the terminal by default: there is no value
         // in making users type a second `h2a attach <slug>` command. Commander
         // sets opts.attach=false only for --no-attach.
@@ -11637,8 +11917,8 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
         "Hook mode (--hook claude-start|claude-end) is wired by --install-hooks into " +
         "~/.claude/settings.json (idempotent; backs up settings.json.bak.<epoch>) and " +
         "always exits 0 so it can never break the host claude session. " +
-        "codex and muse have no reliable session hook: their sessions are enrolled by `h2a run` " +
-        "and by the restore filesystem-scan fallback. Manual mode: --tool/--cwd/--conv/--pid/--label.",
+        "codex, muse, agy and vibe have no reliable session hook: their sessions are enrolled by `h2a run` " +
+        "and bound to the pane PID/fd/cwd (refreshed on switch/stop). Manual mode: --tool/--cwd/--conv/--pid/--label.",
     )
     .option(
       "--hook <name>",
@@ -11652,7 +11932,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
       "--settings <path>",
       "settings.json path for --install-hooks (default: ~/.claude/settings.json)",
     )
-    .option("--tool <tool>", "manual mode: claude | codex | agy | muse")
+    .option("--tool <tool>", "manual mode: claude | codex | agy | muse | vibe")
     .option(
       "--cwd <dir>",
       "manual mode: session working directory (default: cwd)",
@@ -12416,6 +12696,9 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
             });
             const matchedRow = stopMeta.matchedRow;
             const exactConvId = stopMeta.convId;
+            if (matchedRow && exactConvId && exactConvId !== matchedRow.convId) {
+              try { persistReconciledConvIds(new Map([[matchedRow.id, exactConvId]])); } catch { /* best-effort */ }
+            }
             const resolvedCwd = stopMeta.cwd;
             let stopIntentReceipt: ReturnType<typeof recordOwnerStopIntent>;
             try {
