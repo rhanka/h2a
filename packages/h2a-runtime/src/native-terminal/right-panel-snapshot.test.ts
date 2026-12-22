@@ -1585,6 +1585,17 @@ describe("S2 canal des restaurables (plan 09-S2)", () => {
     const snap = await buildLiveRightPanelSnapshot({
       currentSessionId: "",
       home,
+      // Hermetic seams: without them the snapshot reads the shared
+      // `env.H2A_ROOT` store and scans the REAL host process table, so any
+      // foreign agent CLI on the machine (a parallel functional test's fake
+      // CLI in CI) leaks in as an unmanaged live session under `other`.
+      env: {},
+      h2aRoot: join(home, ".h2a"),
+      unmanagedProbe: {
+        listProcesses: () => [],
+        readUid: () => undefined,
+        readCwd: () => undefined,
+      },
       config,
       registryPath,
       collectNative: async () => ({ complete: true, sessions: [], hosts: [] }),
