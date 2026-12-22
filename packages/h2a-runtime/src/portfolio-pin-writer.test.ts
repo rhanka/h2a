@@ -470,4 +470,140 @@ describe("L5 pin writer", () => {
     expect(managersAfter[0]).toMatchObject({ pinned: false });
     expect(managersAfter[0]).not.toHaveProperty("restoreTarget");
   });
+
+  it("retools a permanent v1 supervisor pin in place (convId, profile, managerConvId, managers[])", () => {
+    const oldId = "c0000000-0000-4000-8000-000000000001";
+    const newId = "c0000000-0000-4000-8000-000000000002";
+    const { root, configPath } = configWith([
+      {
+        schemaVersion: 1,
+        id: "01ARZ3NDEKTSV4RRFFQ69G5FA2",
+        name: "Kvm",
+        title: "Kvm",
+        owner: { iss: "example", sub: "owner" },
+        nodeId: "node-1",
+        revision: "r1",
+        order: 1,
+        open: true,
+        permanent: true,
+        supervisorAssignmentRef: "asg-sup",
+        managerConvId: oldId,
+        projects: ["kvm"],
+        members: [{ tenantId: "t", workspaceId: "kvm", home: true, status: "active" }],
+        managers: [
+          {
+            tenantId: "t",
+            agentRef: oldId,
+            roleRef: "conductor",
+            profileRef: "claude",
+            assignmentRef: "asg-sup",
+            targetWorkspaceId: null,
+            pinned: true,
+            restoreTarget: { workspaceId: "kvm", scopeRef: "scope-1" },
+          },
+        ],
+        pinned: [{ convId: oldId, label: "kvm", role: "conductor", profile: "claude" }],
+      },
+    ]);
+    const res = writePortfolioPin({
+      configPath,
+      action: "retool",
+      convId: oldId,
+      newConvId: newId,
+      profile: "muse",
+    });
+    expect(res).toMatchObject({ ok: true, status: "saved", changed: true });
+    const g = readGroups(configPath)[0]!;
+    expect(g["managerConvId"]).toBe(newId);
+    expect(g["pinned"]).toEqual([{ convId: newId, label: "kvm", role: "conductor", profile: "muse" }]);
+    expect((g["managers"] as Array<Record<string, unknown>>)[0]).toMatchObject({
+      agentRef: newId,
+      profileRef: "muse",
+      assignmentRef: "asg-sup",
+      pinned: true,
+      restoreTarget: { workspaceId: "kvm", scopeRef: "scope-1" },
+    });
+    expect(readJournal(root).at(-1)).toMatchObject({
+      detail: "portfolio.pin.changed",
+      action: "retool",
+      convId: oldId,
+      newConvId: newId,
+      profile: "muse",
+    });
+    const idem = writePortfolioPin({
+      configPath,
+      action: "retool",
+      convId: newId,
+      newConvId: newId,
+      profile: "muse",
+    });
+    expect(idem).toMatchObject({ ok: true, status: "saved", changed: false });
+  });
+
+  it("retools profile/profileRef without changing convId and refuses duplicate newConvId", () => {
+    const oldId = "c0000000-0000-4000-8000-000000000010";
+    const takenId = "c0000000-0000-4000-8000-000000000011";
+    const { configPath } = configWith([
+      {
+        title: "Ops",
+        managerConvId: oldId,
+        pinned: [
+          { convId: oldId, label: "ops", role: "conductor", profile: "claude" },
+          { convId: takenId, label: "other", profile: "codex" },
+        ],
+        managers: [{ agentRef: oldId, profileRef: "claude", roleRef: "conductor" }],
+      },
+    ]);
+    const dup = writePortfolioPin({
+      configPath,
+      action: "retool",
+      convId: oldId,
+      newConvId: takenId,
+      profile: "vibe",
+    });
+    expect(dup).toMatchObject({ ok: false, status: "ambiguous" });
+    const profileOnly = writePortfolioPin({
+      configPath,
+      action: "retool",
+      convId: oldId,
+      profile: "agy",
+    });
+    expect(profileOnly).toMatchObject({ ok: true, status: "saved", changed: true });
+    const g = readGroups(configPath)[0]!;
+    expect(g["managerConvId"]).toBe(oldId);
+    expect((g["pinned"] as Array<Record<string, unknown>>)[0]).toEqual({
+      convId: oldId, label: "ops", role: "conductor", profile: "agy",
+    });
+    expect((g["managers"] as Array<Record<string, unknown>>)[0]).toMatchObject({
+      agentRef: oldId, profileRef: "agy",
+    });
+  });
+
+  it("dryRun retool validates feasibility (including duplicate newConvId) without writing config or journal", () => {
+    const oldId = "c0000000-0000-4000-8000-000000000020";
+    const newId = "c0000000-0000-4000-8000-000000000021";
+    const takenId = "c0000000-0000-4000-8000-000000000022";
+    const { root, configPath } = configWith([
+      {
+        title: "Ops",
+        managerConvId: oldId,
+        pinned: [
+          { convId: oldId, label: "ops", role: "conductor", profile: "claude" },
+          { convId: takenId, label: "other", profile: "codex" },
+        ],
+        managers: [{ agentRef: oldId, profileRef: "claude", roleRef: "conductor" }],
+      },
+    ]);
+    const before = readFileSync(configPath, "utf8");
+    const feasible = writePortfolioPin({
+      configPath, action: "retool", convId: oldId, newConvId: newId, profile: "muse", dryRun: true,
+    });
+    expect(feasible).toMatchObject({ ok: true, status: "saved", changed: true });
+    const duplicate = writePortfolioPin({
+      configPath, action: "retool", convId: oldId, newConvId: takenId, profile: "muse", dryRun: true,
+    });
+    expect(duplicate).toMatchObject({ ok: false, status: "ambiguous" });
+    expect(readFileSync(configPath, "utf8")).toBe(before);
+    expect(existsSync(join(root, "cfg", "policy-journal.jsonl"))).toBe(false);
+  });
 });

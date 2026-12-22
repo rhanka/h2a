@@ -67,6 +67,8 @@ jobs:
       - run: npm ci --ignore-scripts
       - run: npm run audit:security
       - run: node scripts/audit-security-debt.mjs --tree packages/h2a/focus-kit
+      - name: Verify the parse5 security override in the root tree
+        run: node scripts/test-sandbox.mjs -- node --import ./packages/h2a/test/helpers/native-isolation.js --test scripts/parse5-security.test.mjs
       - name: Verify the deepmerge security override in every locked tree
         run: |
           npm --prefix apps/focus ci --ignore-scripts

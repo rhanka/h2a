@@ -38,5 +38,10 @@
     "yaml": "^2.9.0",
     "esbuild": "0.28.2",
     "fflate": "0.8.3"
+  },
+  "overrides": {
+    "@sentropic/engram": {
+      "parse5": "8.1.1"
+    }
   }
 }

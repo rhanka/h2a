@@ -118,7 +118,11 @@ async function shimRefusal(root, { lock, f, configured }) {
     }
   });
   const tools = (await composeDaemonRegistry({ view: "combined", root, lock, memory })).tools();
-  const attachment = captureCentralAttachment(root, root, { host: "codex", "registry-lock-digest": configured ? bridgeLockDigest(lock) : "f".repeat(64) }, {});
+  const attachment = captureCentralAttachment(root, root, { host: "codex", "registry-lock-digest": configured ? bridgeLockDigest(lock) : "f".repeat(64) }, {
+    H2A_NATIVE_PRESENCE_NAME: "codex-l2r3",
+    H2A_NATIVE_PRESENCE_BINDING: "codex:11111111-1111-4111-8111-111111111111",
+    H2A_NATIVE_PTY_SESSION: "h2a-codex-l2r3"
+  });
   const serving = bridgeCentralMcpStdio({ runtimeBase, stdin: input, stdout: output, signal: controller.signal, workspaceRoot: root, attachment, registryTools: tools });
   const request = (id, method, params) => new Promise(resolve => {
     const timer = setInterval(() => {

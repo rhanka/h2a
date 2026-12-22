@@ -54,7 +54,7 @@
     {
       "group": "Start — begin, return to, or end a work session:",
       "term": "resume [options] [slug]",
-      "description": "Resume a LOCAL session. Known sessions come from the registry; use --claude/--codex from a repo to open that CLI's resume flow."
+      "description": "Resume a LOCAL session. Known sessions come from the registry; use --claude/--codex/--muse/--agy/--vibe from a repo to open that CLI's resume flow."
     },
     {
       "group": "Start — begin, return to, or end a work session:",
@@ -199,7 +199,7 @@
     {
       "group": "Set up — connect this host, its credentials, and diagnostics:",
       "term": "trust",
-      "description": "CLI workspace trust approvals, conductor delegations, and audit log (owner TTY, or workspace conductor via --as/--reason)."
+      "description": "CLI workspace trust approvals, conductor delegations, and audit log (basename retype, or workspace conductor via --as/--reason)."
     },
     {
       "group": "Recover & supervise sessions (advanced):",
@@ -224,7 +224,7 @@
     {
       "group": "Recover & supervise sessions (advanced):",
       "term": "enroll [options]",
-      "description": "Plumbing for the live-session registry (feeds `h2a ls`/`h2a restore`). Hook mode (--hook claude-start|claude-end) is wired by --install-hooks into ~/.claude/settings.json (idempotent; backs up settings.json.bak.<epoch>) and always exits 0 so it can never break the host claude session. codex and muse have no reliable session hook: their sessions are enrolled by `h2a run` and by the restore filesystem-scan fallback. Manual mode: --tool/--cwd/--conv/--pid/--label."
+      "description": "Plumbing for the live-session registry (feeds `h2a ls`/`h2a restore`). Hook mode (--hook claude-start|claude-end) is wired by --install-hooks into ~/.claude/settings.json (idempotent; backs up settings.json.bak.<epoch>) and always exits 0 so it can never break the host claude session. codex, muse, agy and vibe have no reliable session hook: their sessions are enrolled by `h2a run` and bound to the pane PID/fd/cwd (refreshed on switch/stop). Manual mode: --tool/--cwd/--conv/--pid/--label."
     },
     {
       "group": "Recover & supervise sessions (advanced):",

@@ -22,7 +22,7 @@ installs the `[[mcp_servers]] h2a` stdio entry (same backend and args in meaning
 as the other hosts, server key `h2a`) into `<VIBE_HOME>/config.toml` through the
 Node TOML writer (backup, idempotent merge, refusal on unreadable/incompatible TOML
 even with `--force`, `mcp_servers = []` replaced without duplicate key, user entries
-preserved); JSON targets stay refused. `h2a host setup --host vibe --remove` clears
+preserved); JSON targets stay refused. `h2a host setup --host vibe --write` is the documented way to enable the h2a MCP (memory, skills, etc.) for both interactive and headless Vibe lanes. `h2a host setup --host vibe --remove` clears
 the direct entry for the later R5/R7 registry migration. `doctor --repair --host vibe`
 (and install/upgrade convergence) installs the entry when absent and reports it;
 inspection reports « voie directe — non migrée ». Existing explicit Muse/agy JSON

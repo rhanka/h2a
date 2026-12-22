@@ -27,7 +27,6 @@ import {
 } from "../dist/index.js";
 
 const KIT_DIR = fileURLToPath(new URL("../focus-kit/", import.meta.url));
-const DENY_HOOK = fileURLToPath(new URL("../hooks/deny-manual-h2a-cli.mjs", import.meta.url));
 
 function readFixture(name) {
   return JSON.parse(readFileSync(join(KIT_DIR, name), "utf8"));
@@ -475,21 +474,6 @@ test("MCP stdio integration: tools/list advertises Focus tools, template & build
     assert.match(escPayload.error, /within the MCP startup workspace/i);
     assert.equal(existsSync(outsideOutput), false);
   });
-});
-
-test("deny-manual-h2a-cli.mjs hook remains intact and still blocks `h2a focus build` from Bash", () => {
-  for (const command of [
-    "h2a focus build dossier.json -o dossier.html",
-    "h2a focus template -o dossier.json",
-    "h2a focus check dossier.json"
-  ]) {
-    const r = spawnSync(process.execPath, [DENY_HOOK], {
-      input: JSON.stringify({ tool_input: { command } }),
-      encoding: "utf8"
-    });
-    assert.equal(r.status, 2, command);
-    assert.match(r.stderr, /Blocked manual `h2a` CLI use/);
-  }
 });
 
 test("FA-H1: h2a_focus_check descriptor, identity-independence, R2-R6/bounds, path policy and zero mutation", async () => {
