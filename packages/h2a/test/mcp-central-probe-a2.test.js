@@ -64,7 +64,7 @@ test('A2: the authenticated probe answers while work admission is full and the m
   const identities = ['work-a', 'work-b'];
   for (const attachmentId of identities) {
     // These requests occupy the control nonce pool and queue for the writer.
-    const pending = request('/_h2a-central/admin/describe', { method: 'POST', body: '{}', attachmentId });
+    const pending = request('/_h2a-central/admin/describe', { method: 'POST', body: '{}', attachmentId: 'control' });
     void pending.catch(() => {});
     work.push(pending);
   }
@@ -75,7 +75,7 @@ test('A2: the authenticated probe answers while work admission is full and the m
   assert.equal(auth.controlNonces.size, auth.capacity);
   for (const attachmentId of identities) {
     auth.challenge({}, attachmentId, 'data');
-    auth.frame({}, { attachmentId, transportEpoch: 1, channel: 'responses' });
+    auth.frame({}, { attachmentId: attachmentId === 'work-a' ? 'control' : attachmentId, transportEpoch: 1, channel: 'responses' });
   }
   // Work sockets are already holding both control challenge slots.
   for (const pool of ['data', 'control']) assert.throws(() => auth.challenge({}, 'overflow', pool), /challenge_capacity/);

@@ -25,6 +25,12 @@ import type { NativeInventory } from "./fleet.js";
 import type { NativeTerminalClient } from "./client.js";
 import type { NativeTerminalSessionState } from "./host.js";
 import { buildRightPanelSnapshot, type RightPanelSession } from "./right-panel.js";
+import type {
+  DiscoveredSession,
+  HostViewSnapshot,
+  LayoutTab,
+  RestorePlanResult,
+} from "../restore-plan.js";
 import {
   PartitionedSnapshotCache,
   RightPanelSnapshotRefresher,
@@ -32,7 +38,9 @@ import {
   TranscriptScanCache,
   buildLiveRightPanelSnapshot,
   resolveJournalOfRecord,
+  resolvePanelLayout,
   resolvePinnedRowsForGroup,
+  stationRestorableFromPlanForTest,
   type SiblingBinaryTarget,
   type SiblingExecFn,
 } from "./right-panel-snapshot.js";
@@ -806,6 +814,15 @@ describe("right-panel-snapshot — Étape 1/3/4/5 live projection & Track cache 
     const snap1 = await buildLiveRightPanelSnapshot({
       currentSessionId: "h2a-core-01",
       home,
+      // Hermetic seams (same as the S2 closed-portfolio case below):
+      // without them the snapshot scans the REAL host process table and
+      // any foreign agent CLI on this machine leaks into `other`.
+      env: {},
+      unmanagedProbe: {
+        listProcesses: () => [],
+        readUid: () => undefined,
+        readCwd: () => undefined,
+      },
       config,
       registryPath,
       h2aRoot,
@@ -855,6 +872,12 @@ describe("right-panel-snapshot — Étape 1/3/4/5 live projection & Track cache 
     const snap2 = await buildLiveRightPanelSnapshot({
       currentSessionId: "h2a-core-01",
       home,
+      env: {},
+      unmanagedProbe: {
+        listProcesses: () => [],
+        readUid: () => undefined,
+        readCwd: () => undefined,
+      },
       config,
       registryPath,
       h2aRoot,
@@ -1333,11 +1356,15 @@ describe("S2 canal des restaurables (plan 09-S2)", () => {
         tmuxSession: "h2a-unknown",
         lastSeenAt: "2026-11-20T10:04:00.000Z",
       }),
-      // Selected agy session whose argv is not verified: motif, never a gesture.
+      // Selected dead session in the shared pool: takes the second
+      // shared slot, so dead-shared-b falls beyond the cap below. (It
+      // used to model an unverified-argv motif via tool "gemini", but a
+      // tool outside the closed RegistryTool set is unreadable at the
+      // registry reader and never reaches the plan; that motif is
+      // pinned at the row-builder level further down.)
       deadEntry(home, {
-        id: "dead-agy",
+        id: "dead-shared-a",
         project: "shared-a",
-        tool: "agy",
         lastSeenAt: "2026-11-20T10:03:00.000Z",
       }),
       // Beyond the shared pool: same motif, gesture offered.
@@ -1377,6 +1404,14 @@ describe("S2 canal des restaurables (plan 09-S2)", () => {
     const baseOpts = {
       currentSessionId: "h2a-live-one",
       home,
+      // Hermetic seams: never the shared env.H2A_ROOT store or the real
+      // host process table (see the closed-portfolio case below).
+      env: {},
+      unmanagedProbe: {
+        listProcesses: () => [],
+        readUid: () => undefined,
+        readCwd: () => undefined,
+      },
       config,
       registryPath,
       h2aRoot,
@@ -1465,18 +1500,18 @@ describe("S2 canal des restaurables (plan 09-S2)", () => {
       expect(otherRow(key).relaunch).toBeUndefined();
     }
 
-    // The tmux session under an unknown view and the selected agy session
-    // are listed under the config group of their project, never relaunched.
+    // The tmux session under an unknown view is listed, never relaunched;
+    // the selected shared-pool session carries its launch gesture.
     expect(otherRow("registry:unknown-one")).toMatchObject({
       reason: "unknown-view",
       state: "ended",
     });
     expect(otherRow("registry:unknown-one").relaunch).toBeUndefined();
-    expect(otherRow("registry:dead-agy")).toMatchObject({
-      reason: "resume-argv-unverified",
-      state: "ended",
+    expect(otherRow("registry:dead-shared-a")).toMatchObject({
+      reason: "launch",
+      state: "queued",
     });
-    expect(otherRow("registry:dead-agy").relaunch).toBeUndefined();
+    expect(otherRow("registry:dead-shared-a").relaunch).toBeDefined();
 
     const allKeys = snap.workspaces.flatMap((w) => [
       ...w.sessions.map((s) => s.id),
@@ -1490,6 +1525,77 @@ describe("S2 canal des restaurables (plan 09-S2)", () => {
     // Neither the delegated row nor the remote row is ever listed.
     expect(allKeys).not.toContain("registry:delegated-one");
     expect(allKeys).not.toContain("registry:remote-one");
+  });
+
+  it("lists a selected session whose tool has no verified resume argv with its motif and no gesture", () => {
+    // No current registry or scan input can produce this classification:
+    // every enrollable RegistryTool has a verified argv, tools outside
+    // the closed set are unreadable at the registry reader, and scan
+    // sessions are refused as unclassified. The row table must still
+    // fail closed for a future tool, so pin it directly at the builder.
+    const home = makeTempDir("h2a-panel-unverified-");
+    const cwd = join(home, "src", "h2a");
+    mkdirSync(cwd, { recursive: true });
+    const sid = "44444444-4444-4444-8444-444444444444";
+    const session: DiscoveredSession = {
+      project: "h2a",
+      mtimeMs: 1_700_000_000_000,
+      tool: "claude",
+      sid,
+      cwd,
+      origin: "registry",
+      label: "future-tool",
+      hostKind: "local-native",
+      registryId: "future-tool",
+      managedName: "h2a-future-tool",
+      restoreClass: "human",
+    };
+    (session as { tool: string }).tool = "gemini";
+    const tab: LayoutTab = {
+      cwd,
+      label: "future-tool",
+      tool: "gemini",
+      sid,
+      origin: "registry",
+      hostKind: "local-native",
+      managedName: "h2a-future-tool",
+    };
+    const plan: RestorePlanResult = {
+      ok: true,
+      windows: [{ title: "core", tabs: [tab] }],
+      total: 1,
+      dropped: 0,
+      classifications: [{
+        outcome: "selected",
+        key: "registry:future-tool",
+        label: "future-tool",
+        project: "h2a",
+        windowTitle: "core",
+        tab,
+        session,
+      }],
+      reconciledConvIdUpdates: new Map(),
+      unresolvedSkipEntries: [],
+      ambiguousDualHostNames: [],
+      remoteBackedLabels: [],
+      remoteBackedCount: 0,
+      registryConflicts: [],
+    };
+    const hostView: HostViewSnapshot = {
+      tmux: { known: true, sessions: [] },
+      native: { known: true, complete: true, sessions: [] },
+    };
+    const layoutCfg = resolvePanelLayout({
+      layout: { maxPerWindow: 12, sharedWindows: 1, groups: [{ title: "core", projects: ["h2a"] }] },
+    });
+    const rows = [...stationRestorableFromPlanForTest({ layoutCfg, plan, hostView }).values()].flat();
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      key: "registry:future-tool",
+      reason: "resume-argv-unverified",
+      state: "ended",
+    });
+    expect(rows[0]!.relaunch).toBeUndefined();
   });
 
   it("should throttle the transcript scan to one read per 60 s of injected clock", async () => {
@@ -1585,6 +1691,17 @@ describe("S2 canal des restaurables (plan 09-S2)", () => {
     const snap = await buildLiveRightPanelSnapshot({
       currentSessionId: "",
       home,
+      // Hermetic seams: without them the snapshot reads the shared
+      // `env.H2A_ROOT` store and scans the REAL host process table, so any
+      // foreign agent CLI on the machine (a parallel functional test's fake
+      // CLI in CI) leaks in as an unmanaged live session under `other`.
+      env: {},
+      h2aRoot: join(home, ".h2a"),
+      unmanagedProbe: {
+        listProcesses: () => [],
+        readUid: () => undefined,
+        readCwd: () => undefined,
+      },
       config,
       registryPath,
       collectNative: async () => ({ complete: true, sessions: [], hosts: [] }),

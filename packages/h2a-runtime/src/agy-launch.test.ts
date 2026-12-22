@@ -483,6 +483,20 @@ describe.each(["native","tmux"])("AGY launch on a fake %s host", host => {
     expect(fake.start).toHaveBeenCalledTimes(1);
     expect(fake.start.mock.calls[0]?.[3]).toEqual(["--model", "muse-ember-1.0", "--reasoning-effort", effort]);
   });
+  it("h2a run claude passes effort max to the native Claude --effort flag", async () => {
+    vi.stubEnv("H2A_SESSION_HOST", host);
+    fake.delivery.mockReturnValue({state:"working",waitedMs:1,cpuDeltaMs:50});
+    await main([
+      process.execPath, "h2a", "run", "claude", dir,
+      "--name", "opus-design", "--model", "claude-opus-5-5", "--effort", "max",
+      "--prompt-stdin", "--background", "--no-attach", "--no-h2a", "--no-gw", "--json",
+    ]);
+    const out = JSON.parse(stdout.mock.calls.map(call => String(call[0])).join(""));
+    expect(out.ok).toBe(true);
+    expect(fake.start).toHaveBeenCalledTimes(1);
+    const argv = fake.start.mock.calls[0]?.[3] as string[];
+    expect(argv.slice(argv.indexOf("--effort"), argv.indexOf("--effort") + 2)).toEqual(["--effort", "max"]);
+  });
   it("normalizes session.model in the CLI JSON receipt for claude fable aliases", async () => {
     vi.stubEnv("H2A_SESSION_HOST", host);
     fake.delivery.mockReturnValue({state:"working",waitedMs:1,cpuDeltaMs:50});
