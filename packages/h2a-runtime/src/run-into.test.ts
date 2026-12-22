@@ -19,7 +19,7 @@ function makeEnv() {
 
 const runningNativeProbe = () => ({
   state: "found" as const,
-  session: { id: "h2a-kvm", generation: "gen-1", incarnation: "inc-1", pid: 1111, status: "running" as const, exit: null },
+  session: { id: "h2a-demo", generation: "gen-1", incarnation: "inc-1", pid: 1111, status: "running" as const, exit: null },
 });
 
 function writeRegistry(path: string, entries: RegistryEntry[]) {
@@ -41,12 +41,12 @@ const NEW_CONV = "b0000000-0000-4000-8000-000000000002";
 
 function claudeNativeRow(overrides: Partial<RegistryEntry> = {}): RegistryEntry {
   return {
-    id: "kvm",
+    id: "demo",
     tool: "claude",
     kind: "local-native",
-    tmuxSession: "h2a-kvm",
-    cwd: "/workspace/kvm",
-    label: "kvm",
+    tmuxSession: "h2a-demo",
+    cwd: "/workspace/demo",
+    label: "demo",
     source: "run",
     sessionClass: "human",
     convId: OLD_CONV,
@@ -55,7 +55,7 @@ function claudeNativeRow(overrides: Partial<RegistryEntry> = {}): RegistryEntry 
     pidBootId: "11111111-1111-4111-8111-111111111111",
     pgid: 2222,
     pgidLeaderStartTime: 2000,
-    pgidGroupToken: "tok-kvm",
+    pgidGroupToken: "tok-demo",
     pgidPidNamespace: "4026531836",
     pgidBootId: "11111111-1111-4111-8111-111111111111",
     pgidMachineId: "machine-1",
@@ -73,7 +73,7 @@ function claudeNativeRow(overrides: Partial<RegistryEntry> = {}): RegistryEntry 
     effort: "high",
     gatewayMode: "gateway",
     gatewayProvenance: "explicit",
-    remoteControlName: "kvm-rc",
+    remoteControlName: "demo-rc",
     launchConfigCapturedAt: "2026-01-01T00:00:01.000Z",
     ...overrides,
   };
@@ -91,8 +91,8 @@ describe("swapPaneTool (h2a run <cli> --into <pane>)", () => {
       {
         schemaVersion: 1,
         id: "01ARZ3NDEKTSV4RRFFQ69G5FA2",
-        name: "Kvm",
-        title: "Kvm",
+        name: "Demo",
+        title: "Demo",
         owner: { iss: "example", sub: "owner" },
         nodeId: "node-1",
         revision: "r1",
@@ -101,8 +101,8 @@ describe("swapPaneTool (h2a run <cli> --into <pane>)", () => {
         permanent: true,
         supervisorAssignmentRef: "asg-sup",
         managerConvId: OLD_CONV,
-        projects: ["kvm"],
-        members: [{ tenantId: "t", workspaceId: "kvm", home: true, status: "active" }],
+        projects: ["demo"],
+        members: [{ tenantId: "t", workspaceId: "demo", home: true, status: "active" }],
         managers: [
           {
             tenantId: "t",
@@ -112,16 +112,16 @@ describe("swapPaneTool (h2a run <cli> --into <pane>)", () => {
             assignmentRef: "asg-sup",
             targetWorkspaceId: null,
             pinned: true,
-            restoreTarget: { workspaceId: "kvm", scopeRef: "scope-1" },
+            restoreTarget: { workspaceId: "demo", scopeRef: "scope-1" },
           },
         ],
-        pinned: [{ convId: OLD_CONV, label: "kvm", role: "conductor", profile: "claude" }],
+        pinned: [{ convId: OLD_CONV, label: "demo", role: "conductor", profile: "claude" }],
       },
     ]);
 
     const respawnNative = vi.fn(() => ({
-      name: "h2a-kvm",
-      slug: "kvm",
+      name: "h2a-demo",
+      slug: "demo",
       pid: 4444,
       agentPid: 5555,
       generation: "gen-1",
@@ -131,7 +131,7 @@ describe("swapPaneTool (h2a run <cli> --into <pane>)", () => {
     }));
 
     const result = await swapPaneTool({
-      pane: "h2a-kvm",
+      pane: "h2a-demo",
       profile: "muse",
       command: "muse",
       convId: NEW_CONV,
@@ -143,7 +143,7 @@ describe("swapPaneTool (h2a run <cli> --into <pane>)", () => {
         probeNative: () => ({
           state: "found",
           session: {
-            id: "h2a-kvm",
+            id: "h2a-demo",
             generation: "gen-1",
             incarnation: "inc-1",
             pid: 1111,
@@ -166,10 +166,10 @@ describe("swapPaneTool (h2a run <cli> --into <pane>)", () => {
     expect(respawnNative).toHaveBeenCalledWith(
       "muse",
       "muse",
-      "/workspace/kvm",
+      "/workspace/demo",
       ["resume", NEW_CONV],
-      "kvm",
-      { name: "h2a-kvm", generation: "gen-1", incarnation: "inc-1", socketPath: "/run/test/host.sock" },
+      "demo",
+      { name: "h2a-demo", generation: "gen-1", incarnation: "inc-1", socketPath: "/run/test/host.sock" },
       { resumeId: NEW_CONV, sessionClass: "human" },
     );
     expect(result.pinResult).toMatchObject({ ok: true, status: "saved", changed: true });
@@ -178,12 +178,12 @@ describe("swapPaneTool (h2a run <cli> --into <pane>)", () => {
     expect(entries).toHaveLength(1);
     const row = entries[0]!;
     expect(row).toMatchObject({
-      id: "kvm",
+      id: "demo",
       tool: "muse",
       kind: "local-native",
-      tmuxSession: "h2a-kvm",
-      cwd: "/workspace/kvm",
-      label: "kvm",
+      tmuxSession: "h2a-demo",
+      cwd: "/workspace/demo",
+      label: "demo",
       convId: NEW_CONV,
       pid: 5555,
       pidStartTime: 98765,
@@ -191,7 +191,7 @@ describe("swapPaneTool (h2a run <cli> --into <pane>)", () => {
       lastSeenAt: "2026-12-21T21:00:00.000Z",
       pgid: 2222,
       pgidLeaderStartTime: 2000,
-      pgidGroupToken: "tok-kvm",
+      pgidGroupToken: "tok-demo",
       pgidPidNamespace: "4026531836",
       pgidBootId: "11111111-1111-4111-8111-111111111111",
       pgidMachineId: "machine-1",
@@ -219,7 +219,7 @@ describe("swapPaneTool (h2a run <cli> --into <pane>)", () => {
     };
     const g = cfg.layout.groups[0]!;
     expect(g["managerConvId"]).toBe(NEW_CONV);
-    expect(g["pinned"]).toEqual([{ convId: NEW_CONV, label: "kvm", role: "conductor", profile: "muse" }]);
+    expect(g["pinned"]).toEqual([{ convId: NEW_CONV, label: "demo", role: "conductor", profile: "muse" }]);
     expect((g["managers"] as Array<Record<string, unknown>>)[0]).toMatchObject({
       agentRef: NEW_CONV,
       profileRef: "muse",
@@ -252,15 +252,15 @@ describe("swapPaneTool (h2a run <cli> --into <pane>)", () => {
     writeRegistry(registryPath, [claudeNativeRow()]);
     writeConfig(configPath, [
       {
-        title: "Kvm",
+        title: "Demo",
         managerConvId: OLD_CONV,
-        pinned: [{ convId: OLD_CONV, label: "kvm", role: "conductor", profile: "claude" }],
+        pinned: [{ convId: OLD_CONV, label: "demo", role: "conductor", profile: "claude" }],
         managers: [{ agentRef: OLD_CONV, roleRef: "conductor", profileRef: "claude" }],
       },
     ]);
 
     const result = await swapPaneTool({
-      pane: "kvm",
+      pane: "demo",
       profile: "vibe",
       command: "vibe",
       buildArgs: () => [],
@@ -269,9 +269,9 @@ describe("swapPaneTool (h2a run <cli> --into <pane>)", () => {
         configPath,
         probeNative: () => ({
           state: "found",
-          session: { id: "h2a-kvm", generation: "gen-1", incarnation: "inc-1", pid: 1111, status: "running", exit: null },
+          session: { id: "h2a-demo", generation: "gen-1", incarnation: "inc-1", pid: 1111, status: "running", exit: null },
         }),
-        respawnNative: () => ({ name: "h2a-kvm", slug: "kvm", pid: 6666, generation: "gen-1", incarnation: "inc-1", latestSeq: 1 }),
+        respawnNative: () => ({ name: "h2a-demo", slug: "demo", pid: 6666, generation: "gen-1", incarnation: "inc-1", latestSeq: 1 }),
         now: () => "2026-12-21T21:05:00.000Z",
         readStartTime: () => 54321,
         readBoot: () => "33333333-3333-4333-8333-333333333333",
@@ -291,7 +291,7 @@ describe("swapPaneTool (h2a run <cli> --into <pane>)", () => {
       layout: { groups: Array<Record<string, unknown>> };
     };
     expect((cfg.layout.groups[0]!["pinned"] as Array<Record<string, unknown>>)[0]).toEqual({
-      convId: OLD_CONV, label: "kvm", role: "conductor", profile: "vibe",
+      convId: OLD_CONV, label: "demo", role: "conductor", profile: "vibe",
     });
     expect((cfg.layout.groups[0]!["managers"] as Array<Record<string, unknown>>)[0]).toMatchObject({
       agentRef: OLD_CONV, profileRef: "vibe",
@@ -337,7 +337,7 @@ describe("swapPaneTool (h2a run <cli> --into <pane>)", () => {
       }),
     ]);
     const respawnNative = vi.fn(() => ({
-      name: "h2a-kvm", slug: "kvm", pid: 4444, agentPid: 5555, generation: "gen-1", incarnation: "inc-1", latestSeq: 1,
+      name: "h2a-demo", slug: "demo", pid: 4444, agentPid: 5555, generation: "gen-1", incarnation: "inc-1", latestSeq: 1,
     }));
     const deps = {
       registryPath, configPath, resumeClaimRoot: claimRoot,
@@ -346,7 +346,7 @@ describe("swapPaneTool (h2a run <cli> --into <pane>)", () => {
       readStartTime: () => 98765, readBoot: () => "22222222-2222-4222-8222-222222222222",
     };
     const refused = await swapPaneTool({
-      pane: "kvm", profile: "muse", command: "muse", convId: NEW_CONV, buildArgs: () => [], deps,
+      pane: "demo", profile: "muse", command: "muse", convId: NEW_CONV, buildArgs: () => [], deps,
     });
     expect(refused.ok).toBe(false);
     if (!refused.ok) expect(refused.reason).toContain("already has a live writer");
@@ -354,7 +354,7 @@ describe("swapPaneTool (h2a run <cli> --into <pane>)", () => {
     expect(readEntries(registryPath)[0]!.tool).toBe("claude");
 
     const forced = await swapPaneTool({
-      pane: "kvm", profile: "muse", command: "muse", convId: NEW_CONV, force: true, buildArgs: () => [], deps,
+      pane: "demo", profile: "muse", command: "muse", convId: NEW_CONV, force: true, buildArgs: () => [], deps,
     });
     expect(forced.ok).toBe(true);
     expect(respawnNative).toHaveBeenCalledTimes(1);
@@ -367,7 +367,7 @@ describe("swapPaneTool (h2a run <cli> --into <pane>)", () => {
     const guardWriters = vi.fn(async () => true);
     const respawnNative = vi.fn();
     const result = await swapPaneTool({
-      pane: "kvm", profile: "muse", command: "muse", convId: NEW_CONV, buildArgs: () => [],
+      pane: "demo", profile: "muse", command: "muse", convId: NEW_CONV, buildArgs: () => [],
       deps: {
         registryPath, configPath, respawnNative, guardWriters,
         acquireResumeClaim: vi.fn(() => undefined),
@@ -395,7 +395,7 @@ describe("swapPaneTool (h2a run <cli> --into <pane>)", () => {
     ]);
     const respawnNative = vi.fn();
     const result = await swapPaneTool({
-      pane: "kvm", profile: "muse", command: "muse", convId: NEW_CONV, buildArgs: () => [],
+      pane: "demo", profile: "muse", command: "muse", convId: NEW_CONV, buildArgs: () => [],
       deps: {
         registryPath, configPath, resumeClaimRoot: claimRoot, respawnNative,
         liveness: { tmuxHasSession: () => false },
@@ -410,9 +410,9 @@ describe("swapPaneTool (h2a run <cli> --into <pane>)", () => {
     const { registryPath, configPath, claimRoot } = makeEnv();
     writeRegistry(registryPath, [claudeNativeRow()]);
     writeConfig(configPath, [{
-      title: "Kvm", managerConvId: OLD_CONV,
+      title: "Demo", managerConvId: OLD_CONV,
       pinned: [
-        { convId: OLD_CONV, label: "kvm", role: "conductor", profile: "claude" },
+        { convId: OLD_CONV, label: "demo", role: "conductor", profile: "claude" },
         { convId: NEW_CONV, label: "taken", profile: "codex" },
       ],
       managers: [{ agentRef: OLD_CONV, roleRef: "conductor", profileRef: "claude" }],
@@ -420,7 +420,7 @@ describe("swapPaneTool (h2a run <cli> --into <pane>)", () => {
     const buildArgs = vi.fn(() => []);
     const respawnNative = vi.fn();
     const result = await swapPaneTool({
-      pane: "kvm", profile: "muse", command: "muse", convId: NEW_CONV, buildArgs,
+      pane: "demo", profile: "muse", command: "muse", convId: NEW_CONV, buildArgs,
       deps: { registryPath, configPath, resumeClaimRoot: claimRoot, respawnNative },
     });
     expect(result.ok).toBe(false);
@@ -437,7 +437,7 @@ describe("swapPaneTool (h2a run <cli> --into <pane>)", () => {
     const { registryPath, configPath } = makeEnv();
     writeRegistry(registryPath, [claudeNativeRow()]);
     const noArgs = await swapPaneTool({
-      pane: "kvm", profile: "muse", command: "muse",
+      pane: "demo", profile: "muse", command: "muse",
       buildArgs: () => { throw new Error("gateway inject refused"); },
       deps: { registryPath, configPath, probeNative: runningNativeProbe, respawnNative: vi.fn() },
     });
@@ -448,7 +448,7 @@ describe("swapPaneTool (h2a run <cli> --into <pane>)", () => {
     }
 
     const respawnBoom = await swapPaneTool({
-      pane: "kvm", profile: "muse", command: "muse", buildArgs: () => [],
+      pane: "demo", profile: "muse", command: "muse", buildArgs: () => [],
       deps: {
         registryPath, configPath, probeNative: runningNativeProbe,
         respawnNative: vi.fn(() => { throw new Error("host-soft-restart-unsupported: old host"); }),
@@ -462,12 +462,12 @@ describe("swapPaneTool (h2a run <cli> --into <pane>)", () => {
     expect(readEntries(registryPath)[0]!.tool).toBe("claude");
 
     const stale = await swapPaneTool({
-      pane: "kvm", profile: "muse", command: "muse", buildArgs: () => [],
+      pane: "demo", profile: "muse", command: "muse", buildArgs: () => [],
       deps: {
         registryPath, configPath, probeNative: runningNativeProbe,
         respawnNative: vi.fn(() => {
           writeRegistry(registryPath, []);
-          return { name: "h2a-kvm", slug: "kvm", pid: 4444, generation: "gen-1", incarnation: "inc-1", latestSeq: 1 };
+          return { name: "h2a-demo", slug: "demo", pid: 4444, generation: "gen-1", incarnation: "inc-1", latestSeq: 1 };
         }),
       },
     });
@@ -483,10 +483,10 @@ describe("swapPaneTool (h2a run <cli> --into <pane>)", () => {
     const { registryPath, configPath } = makeEnv();
     writeRegistry(registryPath, [claudeNativeRow()]);
     const respawnNative = vi.fn(() => ({
-      name: "h2a-kvm", slug: "kvm", pid: 4444, agentPid: 5555, generation: "gen-1", incarnation: "inc-1", latestSeq: 1,
+      name: "h2a-demo", slug: "demo", pid: 4444, agentPid: 5555, generation: "gen-1", incarnation: "inc-1", latestSeq: 1,
     }));
     const result = await swapPaneTool({
-      pane: "kvm", profile: "muse-code", command: "muse", cwd: "/workspace/other",
+      pane: "demo", profile: "muse-code", command: "muse", cwd: "/workspace/other",
       launchPins: { model: "muse-wonder-full-1.0", effort: "xhigh" },
       buildArgs: () => [],
       deps: {
@@ -497,8 +497,8 @@ describe("swapPaneTool (h2a run <cli> --into <pane>)", () => {
     });
     expect(result.ok).toBe(true);
     expect(respawnNative).toHaveBeenCalledWith(
-      "muse", "muse", "/workspace/other", [], "kvm",
-      expect.objectContaining({ name: "h2a-kvm" }), expect.anything(),
+      "muse", "muse", "/workspace/other", [], "demo",
+      expect.objectContaining({ name: "h2a-demo" }), expect.anything(),
     );
     expect(readEntries(registryPath)[0]).toMatchObject({
       tool: "muse", cwd: "/workspace/other", model: "muse-wonder-full-1.0", effort: "xhigh",
@@ -524,7 +524,7 @@ describe("swapPaneTool (h2a run <cli> --into <pane>)", () => {
     const { registryPath } = makeEnv();
     writeRegistry(registryPath, [claudeNativeRow()]);
     const res = retoolRegistryEntryInPlace({
-      registryPath, pane: "kvm", tool: "muse", cwd: "/workspace/other", pid: 8888,
+      registryPath, pane: "demo", tool: "muse", cwd: "/workspace/other", pid: 8888,
       pidStartTime: 4242, pidBootId: "55555555-5555-4555-8555-555555555555",
       launchPins: { model: "muse-wonder-full-1.0", effort: "high" },
       now: "2026-12-21T22:00:00.000Z",
@@ -542,7 +542,7 @@ describe("swapPaneTool (h2a run <cli> --into <pane>)", () => {
   it("deletes the dead pid triple when the respawn cannot report the new pid", () => {
     const { registryPath } = makeEnv();
     writeRegistry(registryPath, [claudeNativeRow()]);
-    const res = retoolRegistryEntryInPlace({ registryPath, pane: "kvm", tool: "agy", now: "2026-12-21T22:05:00.000Z" });
+    const res = retoolRegistryEntryInPlace({ registryPath, pane: "demo", tool: "agy", now: "2026-12-21T22:05:00.000Z" });
     expect(res.ok).toBe(true);
     const row = readEntries(registryPath)[0]!;
     for (const gone of ["pid", "pidStartTime", "pidBootId"]) expect(row).not.toHaveProperty(gone);
@@ -558,7 +558,7 @@ describe("swapPaneTool (h2a run <cli> --into <pane>)", () => {
       },
     })]);
     const res = retoolRegistryEntryInPlace({
-      registryPath, pane: "kvm", tool: "muse", pid: 9999, pidStartTime: 111, pidBootId: "66666666-6666-4666-8666-666666666666",
+      registryPath, pane: "demo", tool: "muse", pid: 9999, pidStartTime: 111, pidBootId: "66666666-6666-4666-8666-666666666666",
       now: "2026-12-21T22:10:00.000Z",
     });
     expect(res.ok).toBe(true);
