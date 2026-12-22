@@ -80,7 +80,7 @@
     "@hono/mcp": "^0.3.0",
     "@hono/node-server": "^2.1.6",
     "@modelcontextprotocol/sdk": "^1.30.0",
-    "@sentropic/cluster-mesh": "file:../../tmp/cm0481/sentropic-cluster-mesh-0.48.1.tgz",
+    "@sentropic/cluster-mesh": "0.48.1",
     "@sentropic/contracts": "^0.3.0",
     "@sentropic/engram": "0.36.0",
     "@sentropic/events": "^0.2.0",
