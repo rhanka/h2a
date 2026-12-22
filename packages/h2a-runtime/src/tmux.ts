@@ -1364,6 +1364,90 @@ function assertAgyTmuxSliceAndWrapArgs(
   ];
 }
 
+function buildLocalAgentCommand(
+  profile: string,
+  command: string,
+  effectiveCwd: string,
+  args: ReadonlyArray<string>,
+  label: string | undefined,
+  slug: string,
+  sessionClass: SessionClass | undefined,
+  terminateOnAgentExit: boolean,
+  resumeId: string | undefined,
+): string[] {
+  const isAgy = profile === "agy" || classifyCliCommand([command, ...args]) === "agy";
+  const scopedCliArgs = isAgy
+    ? assertAgyTmuxSliceAndWrapArgs([command, ...args], sessionClass)
+    : [command, ...args];
+  const [execCmd, ...execRest] = scopedCliArgs;
+  return [
+    ...anthopicEnvUnsetCommandPrefix(),
+    ...buildLocalWrapperCommand({
+      profile,
+      command: execCmd!,
+      args: execRest,
+      name: label ?? slug,
+      ...(resumeId ? { resumeId } : {}),
+      ...(terminateOnAgentExit
+        ? { terminateOnAgentExit: true }
+        : {
+            relaunch: localRelaunchCommand(
+              profile,
+              effectiveCwd,
+              label,
+              resumeId ? ["--resume", resumeId] : [],
+            ),
+          }),
+    }),
+  ];
+}
+
+/**
+ * Replace the CLI running inside an existing local tmux session's agent pane
+ * via `tmux respawn-pane -k`, preserving the session and pane identity.
+ */
+export function respawnLocalSessionPane(
+  session: string,
+  profile: string,
+  command: string,
+  cwd: string,
+  args: ReadonlyArray<string> = [],
+  label?: string,
+  metadata: ManagedLaunchMetadata = {},
+): StartLocalResult & { workerPid?: number } {
+  const isAgy = profile === "agy" || classifyCliCommand([command, ...args]) === "agy";
+  assertWorkPath(cwd);
+  const effectiveCwd = isAgy ? (safeRealpath(cwd) ?? cwd) : cwd;
+  const slug = slugify(label ?? effectiveCwd);
+  const { sessionClass, terminateOnAgentExit = false, ...launchMetadata } = metadata;
+  const agentPane = resolveAgentPane(session);
+  if (!agentPane) throw new Error(`tmux session ${session} has no live agent pane`);
+  const agentCommand = buildLocalAgentCommand(
+    profile, command, effectiveCwd, args, label, slug, sessionClass, terminateOnAgentExit, launchMetadata.resumeId,
+  );
+  const observeProvider = providerLaunch(profile, command, args, effectiveCwd, session, sessionClass ?? "background");
+  const respawned = tmuxSync(
+    [
+      "respawn-pane", "-k", "-t", agentPane, "-c", effectiveCwd,
+      ...(isAgy ? ["-e", `PWD=${effectiveCwd}`] : []),
+      ...(NATIVE_PRESENCE_PROFILES.has(profile) ? ["-e", `H2A_NATIVE_PTY_SESSION=${session}`] : []),
+      ...tmuxEnvironmentArgs(sessionClass),
+      ...tmuxTempEnvironmentArgs(effectiveCwd, session),
+      ...agentCommand,
+    ],
+    { stdio: ["ignore", "ignore", "ignore"] },
+  );
+  if (respawned.status !== 0) {
+    throw new Error(`tmux respawn-pane failed for ${session} (exit ${respawned.status ?? "?"})`);
+  }
+  persistAgentPaneMetadata(session, profile, effectiveCwd, agentPane);
+  tmuxSync(["set-option", "-t", session, "@profile", profile], { stdio: "ignore" });
+  persistLaunchContext(session, buildLaunchContext({ profile, cwd: effectiveCwd, label, ...launchMetadata }));
+  const workerPid = localSessionPanePid(agentPane);
+  if (workerPid !== undefined) observeProvider(workerPid, agentPane);
+  return { name: session, slug, agentPane, ...(workerPid !== undefined ? { workerPid } : {}) };
+}
+
 export function startLocalSession(
   profile: string,
   command: string,
@@ -1419,31 +1503,10 @@ export function startLocalSession(
   }
 
   const observeProvider = providerLaunch(profile, command, args, effectiveCwd, name, sessionClass ?? "background");
-  const scopedCliArgs = isAgy
-    ? assertAgyTmuxSliceAndWrapArgs([command, ...args], sessionClass)
-    : [command, ...args];
-  const [execCmd, ...execRest] = scopedCliArgs;
   const advertisePresence = NATIVE_PRESENCE_PROFILES.has(profile);
-  const agentCommand = [
-    ...anthopicEnvUnsetCommandPrefix(),
-    ...buildLocalWrapperCommand({
-      profile,
-      command: execCmd!,
-      args: execRest,
-      name: label ?? slug,
-      ...(metadata.resumeId ? { resumeId: metadata.resumeId } : {}),
-      ...(terminateOnAgentExit
-        ? { terminateOnAgentExit: true }
-        : {
-            relaunch: localRelaunchCommand(
-              profile,
-              effectiveCwd,
-              label,
-              metadata.resumeId ? ["--resume", metadata.resumeId] : [],
-            ),
-          }),
-    }),
-  ];
+  const agentCommand = buildLocalAgentCommand(
+    profile, command, effectiveCwd, args, label, slug, sessionClass, terminateOnAgentExit, launchMetadata.resumeId,
+  );
   // Interactive end-record (muse-v0-wave2-fix, extended to vibe): structured
   // interactive launches (terminateOnAgentExit) get a durable run-state dir; the
   // wrapper writes exit.json + exit.tail there when H2A_EXIT_RECORD_DIR is set.
