@@ -6,6 +6,15 @@ import { spawnSync } from 'node:child_process';
 // G3: Git blob of the reviewed scripts/prod-lines-exemptions.json; --ci refuses any other bytes.
 export const EXEMPTIONS_BLOB = '698c4ab00c32976eecb89c9feacab676ea8153e6';
 
+// Reviewed hand merges of PR #1255 (thin h2a on cluster-mesh), accepted by exact full commit SHA only:
+// the SHA binds the tree and both parents, so an amended, rebased or redone merge is refused again.
+// Evidence: PROD-LINES-PROOF.md (h2a-1255 review, verdict NOTHING LOST against cluster-mesh 0.48.1;
+// 0.48.2 only spot-checked) and prod-lines-files.md. Never add a pattern, a range or a short SHA.
+export const ACCEPTED_MERGES = Object.freeze([
+  '1b93d8503f9ac9c0719c225dfc0e68870eed5182',
+  '0366983993c23de7c7fe83e12918b04114c949bb',
+]);
+
 const WORDS = '{trust,security,protocol,identity,signing,signature,policy}';
 export const SENSITIVE = [
   `**/*${WORDS}*`, `**/*${WORDS}*/**`,

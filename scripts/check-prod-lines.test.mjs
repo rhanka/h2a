@@ -1634,4 +1634,82 @@ describe('G0 per-commit production-line gate and merge-commit check', () => {
       assert.match(r.stderr, /3 parents/);
     } finally { rmSync(lab, { recursive: true, force: true }); }
   });
+
+  // The two reviewed merges of PR #1255 are accepted by exact SHA in the trusted policy, nothing else.
+  const ACCEPTED = ['1b93d8503f9ac9c0719c225dfc0e68870eed5182', '0366983993c23de7c7fe83e12918b04114c949bb'];
+  function evilMergeLab() {
+    const lab = newLab();
+    write(lab, 'src/a.js', 'base\n');
+    const ancestor = commit(lab, 'ancestor');
+    write(lab, 'src/main.js', 'm\n');
+    const base = commit(lab, 'main advances');
+    git(lab, ['checkout', '-q', '-b', 'br', ancestor]);
+    write(lab, 'src/br.js', 'b\n');
+    commit(lab, 'branch commit');
+    git(lab, [...ID, 'merge', '-q', '--no-commit', '--no-ff', base]);
+    write(lab, 'src/evil.js', 'e\n');
+    return { lab, base, head: commit(lab, 'hand merge') };
+  }
+  // Copies the gate with the first accepted SHA replaced, since the real merges are not in a lab.
+  function gateAccepting(lab, value) {
+    const policy = readFileSync(join(HERE, 'prod-lines-policy.mjs'), 'utf8');
+    assert.equal(policy.split(ACCEPTED[0]).length, 2, 'the accepted SHA appears once in the policy');
+    write(lab, 'gate/prod-lines-policy.mjs', policy.replace(ACCEPTED[0], value));
+    for (const name of ['check-prod-lines.mjs', 'prod-lines-diff.mjs', 'prod-lines-exemptions.json']) {
+      write(lab, `gate/${name}`, readFileSync(join(HERE, name), 'utf8'));
+    }
+    return (base, head) => spawnSync(process.execPath, [join(lab, 'gate/check-prod-lines.mjs'), '--base', base, '--head', head],
+      { cwd: lab, encoding: 'utf8' });
+  }
+
+  it('accepts exactly the two reviewed merge SHAs, in full, in a frozen list', async () => {
+    const { ACCEPTED_MERGES } = await import('./prod-lines-policy.mjs');
+    assert.deepEqual(ACCEPTED_MERGES, ACCEPTED);
+    assert.ok(Object.isFrozen(ACCEPTED_MERGES));
+    for (const sha of ACCEPTED_MERGES) assert.match(sha, /^[0-9a-f]{40}$/);
+  });
+
+  it('accepts a listed merge, still names its paths, and refuses the same merge under any other SHA', () => {
+    const { lab, base, head } = evilMergeLab();
+    try {
+      const gate = gateAccepting(lab, head);
+      const listed = gate(base, head);
+      assert.equal(listed.status, 0, listed.stdout + listed.stderr);
+      assert.match(listed.stdout, /merge accepted by reviewed SHA, diff: src\/evil\.js/);
+
+      const redone = git(lab, [...ID, 'commit-tree', `${head}^{tree}`, '-p', `${head}^1`, '-p', `${head}^2`, '-m', 'redone']);
+      assert.notEqual(redone, head);
+      const r = gate(base, redone);
+      assert.equal(r.status, 1, 'same tree and parents, other SHA: ' + r.stdout + r.stderr);
+      assert.match(r.stderr, /src\/evil\.js/);
+    } finally { rmSync(lab, { recursive: true, force: true }); }
+  });
+
+  it('refuses another hand merge stacked on a listed one', () => {
+    const { lab, base, head } = evilMergeLab();
+    try {
+      git(lab, ['checkout', '-q', '-b', 'side', base]);
+      write(lab, 'src/side.js', 's\n');
+      const side = commit(lab, 'side');
+      git(lab, ['checkout', '-q', 'br']);
+      git(lab, [...ID, 'merge', '-q', '--no-commit', '--no-ff', side]);
+      write(lab, 'src/evil2.js', 'e\n');
+      const top = commit(lab, 'second hand merge');
+      const r = gateAccepting(lab, head)(base, top);
+      assert.equal(r.status, 1, r.stdout + r.stderr);
+      assert.match(r.stderr, new RegExp(`Merge commit ${top.slice(0, 12)} .*src/evil2\\.js`));
+      assert.doesNotMatch(r.stderr, new RegExp(head.slice(0, 12)));
+    } finally { rmSync(lab, { recursive: true, force: true }); }
+  });
+
+  it('refuses a merge when the list holds only a prefix, a pattern or a range for it', () => {
+    const { lab, base, head } = evilMergeLab();
+    try {
+      for (const value of [head.slice(0, 12), head.slice(0, 39), head.toUpperCase(), '.*', '*', `${base}..${head}`]) {
+        const r = gateAccepting(lab, value)(base, head);
+        assert.equal(r.status, 1, value + r.stdout + r.stderr);
+      }
+      assert.equal(run(lab, ['--base', base, '--head', head]).status, 1, 'the shipped list refuses it');
+    } finally { rmSync(lab, { recursive: true, force: true }); }
+  });
 });
