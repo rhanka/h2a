@@ -19,7 +19,7 @@
  * eagerly. Registration is fully synchronous.
  */
 import "./cm-injections-early.js";
-import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
 import { requireEsm } from "./require-esm.js";
 import type { FocusDossierValidatorPort, H2aLaneScopeAdapterModulePort, H2aRuntimePort } from "@sentropic/cluster-mesh/workstation/local/h2a";
 import {
@@ -84,8 +84,8 @@ registerH2aRuntimeLoader(async () => (await import("@sentropic/h2a-runtime")) as
 registerHumanOutputLoader(() => import("@sentropic/h2a-runtime/human-output"));
 // Peers resolve in h2a scope, never in cluster-mesh scope: isolated installs only
 // link them next to h2a.
-const hostRequire = createRequire(import.meta.url);
-registerPeerPackageResolver((specifier) => hostRequire.resolve(specifier));
+// import.meta.resolve, not require.resolve: h2a-runtime exports only the "import" condition.
+registerPeerPackageResolver((specifier) => fileURLToPath(import.meta.resolve(specifier)));
 registerLaneScopeAdapterLoader(
   async () => (await import("@sentropic/h2a-runtime/lane-scope-adapter")) as unknown as H2aLaneScopeAdapterModulePort);
 registerConductorTrustLoader(() => import("@sentropic/h2a-runtime/conductor-trust"));
