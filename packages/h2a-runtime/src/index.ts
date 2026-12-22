@@ -336,6 +336,7 @@ import {
   type RegistryTool,
   type ThrottleInfo,
 } from "./registry.js";
+import { resolveNamedResume, type NamedResume } from "./resume-named.js";
 import {
   captureLaunchConfig,
   isRemoteControlName,
@@ -7003,6 +7004,10 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
       "resume a specific conversation in the CLI",
     )
     .option(
+      "--resume-named",
+      "resume the conversation recorded for --name in this workspace; an unknown, unrecorded or ambiguous name is refused",
+    )
+    .option(
       "--force",
       "start even if the conversation already has a live writer (risk: conversation .jsonl corruption)",
     )
@@ -7074,6 +7079,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
           attachedTerminal?: boolean;
           tmux?: boolean;
           resume?: string;
+          resumeNamed?: boolean;
           force?: boolean;
           name?: string;
           count?: string;
@@ -7235,7 +7241,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
             process.exitCode = 2;
             return;
           }
-          if (!opts.promptStdin || opts.resume || (opts.count !== undefined && opts.count !== "1")) {
+          if (!opts.promptStdin || opts.resume || opts.resumeNamed || (opts.count !== undefined && opts.count !== "1")) {
             process.stderr.write("[h2a] Vibe headless requires one new session with --prompt-stdin\n");
             process.exitCode = 2;
             return;
@@ -7364,6 +7370,20 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
           process.stderr.write(`[h2a] ${(error as Error).message}\n`);
           process.exitCode = 2;
           return;
+        }
+        if (opts.resumeNamed) {
+          const registry = loadRegistry();
+          const named: NamedResume = opts.resume !== undefined || opts.name === undefined || count > 1
+            ? { ok: false, code: "resume-name-unknown", detail: "--resume-named needs --name, without -r/--resume or --count" }
+            : registry.state !== "ok"
+              ? { ok: false, code: "resume-name-unknown", detail: `local registry is unreadable (${registry.reason})` }
+              : resolveNamedResume(registry.entries, { name: opts.name, profile, cwd });
+          if (!named.ok) {
+            process.stderr.write(`[h2a] ${named.code}: ${named.detail}; no ${profile} was started.\n`);
+            process.exitCode = 1;
+            return;
+          }
+          opts.resume = named.convId;
         }
         // count==1 keeps the exact prior behaviour (label = opts.name, which may
         // be undefined -> slug derives from cwd). count>1 fans out distinct
