@@ -938,7 +938,7 @@ const H2A_COORDINATION_TOOL_DESCRIPTORS: McpToolDescriptor[] = [
   {
     name: "h2a_run",
     description:
-      "Launch one background Claude, Codex, AGY, Muse or Vibe agent in an existing workspace through the canonical h2a run runtime. AGY, Muse and Vibe are direct (no llm-mesh gateway); AGY supports run-once mode through stream-json stdin/output; Muse supports run-once mode through exec --prompt-file (0600 run-state file, never argv) + --json + --approval-mode never with supervisor-owned isolation. Claude models use a reserved review/challenge pool; build requires allowClaudeBuild:true. Quota failures never retry or fall back; repeat the same name to read a headless completion. Vibe delegated builds run headless by default (and headless Vibe also accepts role review) in a dedicated linked Git worktree with an authorized conductor or swarm, MCP disabled and a worktree-local temp directory. Pass headless:false for an interactive Vibe session. Responds within 50 seconds: returns verified session metadata when finished, otherwise {state:\"launching\",launchId,retrySafe:false} while the server continues launching. Repeat h2a_run with the same name to read its current state; that name is idempotent for this MCP server lifetime, including after completion or caller cancellation, and never launches or delivers the brief again. Never creates a branch or worktree.\n\n" + NATIVE_QUESTION_GUIDANCE,
+      "Launch one background Claude, Codex, AGY, Muse or Vibe agent in an existing workspace through the canonical h2a run runtime. AGY, Muse and Vibe are direct (no llm-mesh gateway); AGY supports run-once mode through stream-json stdin/output; Muse supports run-once mode through exec --prompt-file (0600 run-state file, never argv) + --json + --approval-mode never with supervisor-owned isolation. Claude models use a reserved review/challenge pool; build requires allowClaudeBuild:true. Quota failures never retry or fall back; repeat the same name to read a headless completion. Vibe delegated builds run headless by default (and headless Vibe also accepts role review) in a dedicated linked Git worktree with an authorized conductor or swarm, keeping the user's h2a MCP (enabled via h2a host setup --host vibe --write) and a worktree-local temp directory. Pass headless:false for an interactive Vibe session. Responds within 50 seconds: returns verified session metadata when finished, otherwise {state:\"launching\",launchId,retrySafe:false} while the server continues launching. Repeat h2a_run with the same name to read its current state; that name is idempotent for this MCP server lifetime, including after completion or caller cancellation, and never launches or delivers the brief again. Never creates a branch or worktree.\n\n" + NATIVE_QUESTION_GUIDANCE,
     inputSchema: {
       type: "object",
       properties: {
@@ -959,7 +959,7 @@ const H2A_COORDINATION_TOOL_DESCRIPTORS: McpToolDescriptor[] = [
           description:
             "Initial prompt. Never serialized into agent argv (stdin for Claude/Codex/AGY, 0600 run-state prompt file for Muse or Vibe headless)."
         },
-        background: { type: "boolean", const: true },
+        background: { type: "boolean", const: true, description: "Always true on MCP; may be omitted." },
         gateway: {
           type: "string",
           enum: ["auto", "required", "off"],
@@ -986,7 +986,7 @@ const H2A_COORDINATION_TOOL_DESCRIPTORS: McpToolDescriptor[] = [
         effort: {
           type: "string",
           enum: ["low", "medium", "high", "xhigh", "max"],
-          description: "AGY accepts low, medium or high, maps max to high (except gemini-4-carbon, which refuses max), and rejects xhigh with a typed error. Other profiles accept low|medium|high|xhigh. Codex also accepts max for models that support it. Muse accepts max and maps effort to its native --reasoning-effort."
+          description: "AGY accepts low, medium or high, maps max to high (except gemini-4-carbon, which refuses max), and rejects xhigh with a typed error. Other profiles accept low|medium|high|xhigh. Claude and Codex also accept max for models that support it. Muse accepts max and maps effort to its native --reasoning-effort."
         },
         role: { type: "string", enum: ["review", "challenge", "build"], description: "AGY Claude credits: reviews and adversarial challenges first; build requires allowClaudeBuild:true. Headless Vibe accepts build (default headless) and review (with headless:true)." },
         allowClaudeBuild: { type: "boolean", description: "Explicit opt-in to spend the reserved AGY Claude pool on a build role." },
@@ -997,7 +997,7 @@ const H2A_COORDINATION_TOOL_DESCRIPTORS: McpToolDescriptor[] = [
         }
       },
       required: ["name"],
-      anyOf: [{ maxProperties: 1 }, { required: ["profile", "workspace", "prompt", "background"] }],
+      anyOf: [{ maxProperties: 1 }, { required: ["profile", "workspace", "prompt"] }],
       additionalProperties: false
     }
   },

@@ -57,6 +57,19 @@ import {
 import { STATION_STATE_FILE_NAME, readStationState } from "./station-state.js";
 import type { UnmanagedSessionProbe } from "./unmanaged-sessions.js";
 
+/**
+ * Hermetic default for every Harness snapshot: without an explicit probe
+ * the snapshot scans the REAL host process table, so any agent CLI on
+ * the machine running the suite (including the agent running it) leaks
+ * in as an unmanaged live session and shifts rows, caps and prompts.
+ * Tests of unmanaged rows inject their own probe.
+ */
+const NO_UNMANAGED_PROBE: UnmanagedSessionProbe = {
+  listProcesses: () => [],
+  readUid: () => undefined,
+  readCwd: () => undefined,
+};
+
 const XtermTerminal = (
   (xtermMod as unknown as { default?: typeof xtermMod }).default ?? xtermMod
 ).Terminal;
@@ -963,7 +976,7 @@ class Harness {
           ...(this.#options.scanReader !== undefined
             ? { scanReader: this.#options.scanReader }
             : {}),
-          ...(this.#options.unmanagedProbe ? { unmanagedProbe: this.#options.unmanagedProbe } : {}),
+          unmanagedProbe: this.#options.unmanagedProbe ?? NO_UNMANAGED_PROBE,
         },
         ...this.#options.panel,
       },
@@ -3815,8 +3828,13 @@ describe("S2 launch file: detached, one at a time, in plan order, never ahead of
       deadSessions: [
         { id: "h2a-k1", project: "h2a", label: "k1", host: "", mtime: 1_700_000_050_000, convId: S2C1 },
         { id: "h2a-k2", project: "h2a", label: "k2", host: "", mtime: 1_700_000_040_000, convId: S2C2 },
-        // Argv not verified: listed, never launched.
-        { id: "h2a-k3", project: "h2a", label: "k3", host: "", mtime: 1_700_000_030_000, convId: S2C3, tool: "agy" },
+        // No resolved conversation: listed with its motif, never launched.
+        // (An unverified-argv row can no longer be modelled here: every
+        // enrollable registry tool now has a verified resume argv, and a
+        // tool outside the closed RegistryTool set is dropped by the
+        // registry reader. That motif is pinned at the row-builder level
+        // in right-panel-snapshot.test.ts.)
+        { id: "h2a-k3", project: "h2a", label: "k3", host: "", mtime: 1_700_000_030_000 },
       ],
     });
     // The first relaunch stays in flight until the owner typed: the loop
@@ -3866,7 +3884,7 @@ describe("S2 launch file: detached, one at a time, in plan order, never ahead of
       ["run", "claude", `${h.home}/src/h2a`, "--resume", S2C2, "--name", "k2", "--no-attach"],
     ]);
     expect(maxInFlight).toBe(1);
-    // queued, started and done in plan order; the agy row never enters the file.
+    // queued, started and done in plan order; the unresolved row never enters the file.
     expect(h.of("relaunch").map((e) => [e.key, e.phase])).toEqual([
       ["registry:h2a-k1", "queued"],
       ["registry:h2a-k2", "queued"],
@@ -3875,12 +3893,38 @@ describe("S2 launch file: detached, one at a time, in plan order, never ahead of
       ["registry:h2a-k2", "started"],
       ["registry:h2a-k2", "done"],
     ]);
-    // The agy row stays listed with the argv motif, never launched.
+    // The unresolved row stays listed with its motif, never launched.
     const rows = h.lastSnapshot().workspaces.flatMap((w) => w.restorable ?? []);
     expect(rows.find((r) => r.key === "registry:h2a-k3")).toMatchObject({
-      reason: "resume-argv-unverified",
+      reason: "unresolved-conversation",
     });
     expect(rows.find((r) => r.key === "registry:h2a-k3")?.relaunch).toBeUndefined();
+  });
+
+  it("should relaunch dead muse, agy and vibe sessions by conversation id", async () => {
+    const h = new Harness({
+      sessions: [
+        { id: "h2a-live", project: "h2a", label: "live", host: "/fake/host-1.sock", mtime: 1_700_000_100_000 },
+      ],
+      deadSessions: [
+        { id: "h2a-m1", project: "h2a", label: "m1", host: "", mtime: 1_700_000_060_000, convId: S2C1, tool: "muse" },
+        { id: "h2a-a1", project: "h2a", label: "a1", host: "", mtime: 1_700_000_050_000, convId: S2C2, tool: "agy" },
+        { id: "h2a-v1", project: "h2a", label: "v1", host: "", mtime: 1_700_000_040_000, convId: S2C3, tool: "vibe" },
+      ],
+    });
+    // Hold the station open until the launch file drained all three:
+    // with no step queued the harness detaches at the first idle tick,
+    // and a station that ends abandons still-queued relaunches (the
+    // two-launch cases only win that race by timing).
+    h.step(h.waitUntil((x) => x.execCalls.length >= 3, "the three relaunches"));
+    h.afterStation = waitForExecCalls(h, 3);
+    const code = await h.run();
+    expect(code).toBe(0);
+    expect(h.execCalls.map((call) => call.args)).toEqual([
+      ["run", "muse", `${h.home}/src/h2a`, "--resume", S2C1, "--name", "m1", "--no-attach"],
+      ["run", "agy", `${h.home}/src/h2a`, "--resume", S2C2, "--name", "a1", "--no-attach"],
+      ["run", "vibe", `${h.home}/src/h2a`, "--resume", S2C3, "--name", "v1", "--no-attach"],
+    ]);
   });
 
   it("should relaunch nothing at launch with --lazy and list the selected sessions as deferred", async () => {
@@ -5408,7 +5452,7 @@ describe("S2 D1: in-place relaunch of the process in place", () => {
     expect(h.row("h2a-both").compatGuard).toBe(true);
   });
 
-  it("should offer no in-place relaunch while the host reports a live CLI, and a motif for unverified rows", async () => {
+  it("should offer no in-place relaunch while the host reports a live CLI, and a motif for unresolved rows", async () => {
     const liveCli = opsHarness("cli", { convId: S2C1, softRespawn: true });
     liveCli.h.step((x) => x.selectRow("h2a-ops"), tick);
     await liveCli.h.run();
@@ -5428,14 +5472,12 @@ describe("S2 D1: in-place relaunch of the process in place", () => {
       whenSelected: true,
     });
 
-    const agy = opsHarness("shell", { convId: S2C1, tool: "agy", softRespawn: true });
-    agy.h.step((x) => x.selectRow("h2a-ops"), tick);
-    await agy.h.run();
-    expect(agy.h.row("h2a-ops").extraRows).toContainEqual({
-      id: "respawn-unavailable",
-      text: "resume argument not verified",
-      whenSelected: true,
-    });
+    // No third case for the unverified-argv motif: a live row's tool
+    // comes from its registry entry, every enrollable registry tool
+    // now has a verified resume argv, and a tool outside the closed
+    // RegistryTool set makes the row unreadable instead of listed.
+    // The motif itself stays pinned at the row-builder level in
+    // right-panel-snapshot.test.ts.
   });
 
   function restartFailureJson(code: string, id: string): string {
@@ -6392,7 +6434,7 @@ describe("S2 D guards, D2 rows and mixed fleet (plan 09-S2 steps 5-6)", () => {
         { id: "h2a-k1", project: "h2a", label: "k1", host: "", mtime: 1_700_000_050_000, convId: S2C1 },
         { id: "h2a-k2", project: "h2a", label: "k2", host: "", mtime: 1_700_000_040_000 },
         { id: "h2a-k3", project: "h2a", label: "k3", host: "", mtime: 1_700_000_030_000, convId: S2C3, kind: "local-tmux" },
-        { id: "h2a-k4", project: "h2a", label: "k4", host: "", mtime: 1_700_000_020_000, convId: S2C2, tool: "agy" },
+        { id: "h2a-k4", project: "h2a", label: "k4", host: "", mtime: 1_700_000_020_000 },
       ],
     });
     h.step((x) => {
@@ -6418,7 +6460,7 @@ describe("S2 D guards, D2 rows and mixed fleet (plan 09-S2 steps 5-6)", () => {
       reasonText: "view unknown",
     });
     expect(rows.find((r) => r.key === "registry:h2a-k4")).toMatchObject({
-      reasonText: "resume argument not verified",
+      reasonText: "conversation not resolved",
     });
     for (const row of rows) {
       expect(row.reasonText ?? "").not.toContain("station.restorable.reason.");

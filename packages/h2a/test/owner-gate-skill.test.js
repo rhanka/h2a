@@ -163,8 +163,8 @@ test('sibling skills, vocabulary, decisions and shared blocks align verbatim on 
   const runRaw = fs.readFileSync(new URL('../skills/h2a-run/SKILL.md', import.meta.url), 'utf8');
   const runSkill = runRaw.replace(/\s+/g, ' ');
   assert.match(runSkill, /Preserve an explicit model or version pin verbatim/);
-  assert.ok(runSkill.includes('Translate Claude\'s "max" intent to `xhigh` (except for owner-request analysis).'),
-    'h2a-run/SKILL.md must exempt owner-request analysis from translating Claude max to xhigh');
+  assert.ok(runSkill.includes('Pass an explicit `max` verbatim; never translate it to `xhigh`.'),
+    'h2a-run/SKILL.md must keep an explicit max effort literal');
   assert.ok(runSkill.includes(SHIPPED_ROLE_RULE_MD), 'h2a-run/SKILL.md must carry the verbatim shipped rule');
   assert.ok(runSkill.includes(OWNER_DECISIONS_MD), 'h2a-run/SKILL.md must carry the identical labelled Q1/Q2 paragraph');
   assert.ok(runSkill.indexOf(SHIPPED_ROLE_RULE_MD) < runSkill.indexOf(OWNER_DECISIONS_MD));
