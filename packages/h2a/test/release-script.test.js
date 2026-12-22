@@ -575,7 +575,9 @@ test("gitStatusIsClean ignores untracked .h2a-lane.json while still rejecting ot
 test("planReleaseGitSteps stages mcp-central-descriptor.js and the shipped-entry digest tables (D3)", () => {
   const plan = planReleaseGitSteps({ version: "0.98.12-rc.1", currentBranch: "main" });
   const addArgs = plan.steps[1].args;
-  assert.ok(addArgs.includes("packages/h2a/src/runtime/mcp-central-descriptor.js"));
+  // The descriptor moved to cluster-mesh: staged only in a tree that holds it.
+  const descriptor = "packages/h2a/src/runtime/mcp-central-descriptor.js";
+  assert.equal(addArgs.includes(descriptor), existsSync(join(ROOT, descriptor)));
   assert.ok(addArgs.includes("packages/h2a/src/registry/shipped-entry-digests.ts"));
   assert.ok(addArgs.includes("packages/h2a/src/registry/prior-shipped-entry-digests.ts"));
 });
