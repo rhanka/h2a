@@ -7,7 +7,7 @@ setupNativeTestEnvironment(afterAll);
  * The registry is REAL, pointed at a scratch file via the config mock; live
  * local writers are simulated with kind "local" + pid = process.pid (alive).
  */
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -308,6 +308,24 @@ function writeRegistry(entries: unknown[]): void {
 
 function stderrText(): string {
   return stderrWrite.mock.calls.map((c) => String(c[0])).join("");
+}
+
+/**
+ * A background agy resume runs the native trust precheck (fail-closed): the
+ * current directory must be a trusted agy workspace or the resume is
+ * refused before any launch. Seed the same settings fixture as
+ * agy-launch.test.ts / host-selection-invariants.test.ts under the test
+ * HOME so the explicit-profile agy cases below reach the launch wiring
+ * they assert.
+ */
+function seedAgyTrustForCwd(cwd: string): void {
+  const settingsDir = join(process.env.HOME!, ".gemini", "antigravity-cli");
+  mkdirSync(settingsDir, { recursive: true, mode: 0o700 });
+  writeFileSync(
+    join(settingsDir, "settings.json"),
+    JSON.stringify({ trustedWorkspaces: [realpathSync(cwd)] }),
+    { mode: 0o600 },
+  );
 }
 
 beforeEach(() => {
@@ -1244,6 +1262,7 @@ describe("h2a resume <slug>", () => {
     { flag: "--vibe", profile: "vibe", command: "vibe", convId: "vibe-conv-1", expectedArgs: ["--resume", "vibe-conv-1"] },
   ])("resumes $profile by conversation id with $flag", async ({ flag, profile, command, convId, expectedArgs }) => {
     const cwd = process.cwd();
+    if (profile === "agy") seedAgyTrustForCwd(cwd);
     const expectedSlug = (cwd.split("/").filter(Boolean).pop() ?? "session")
       .replace(/^h2a-/, "");
 
@@ -1267,6 +1286,7 @@ describe("h2a resume <slug>", () => {
     { flag: "--vibe", profile: "vibe", command: "vibe", expectedArgs: ["-c"] },
   ])("resumes $profile's most recent session with $flag --last", async ({ flag, profile, command, expectedArgs }) => {
     const cwd = process.cwd();
+    if (profile === "agy") seedAgyTrustForCwd(cwd);
     const expectedSlug = (cwd.split("/").filter(Boolean).pop() ?? "session")
       .replace(/^h2a-/, "");
 
@@ -1319,17 +1339,16 @@ describe("h2a resume <slug>", () => {
   });
 
   it("rejects passing more than one explicit profile flag to resume", async () => {
-    const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
-    try {
-      const exitCode = await main(["node", "remote", "resume", "--muse", "m-1", "--agy", "a-1"]);
-      expect(exitCode).toBe(1);
-      expect(startLocalSession).not.toHaveBeenCalled();
-      expect(stderr.mock.calls.map((c) => String(c[0])).join("")).toContain(
-        "pass only one of --claude, --codex, --muse, --agy, or --vibe",
-      );
-    } finally {
-      stderr.mockRestore();
-    }
+    // Assert through the module-level stderr spy like every sibling test:
+    // a local spyOn + mockRestore here would restore the REAL
+    // process.stderr.write and silently empty stderrText() for every
+    // later test in this file.
+    const exitCode = await main(["node", "remote", "resume", "--muse", "m-1", "--agy", "a-1"]);
+    expect(exitCode).toBe(1);
+    expect(startLocalSession).not.toHaveBeenCalled();
+    expect(stderrText()).toContain(
+      "pass only one of --claude, --codex, --muse, --agy, or --vibe",
+    );
   });
 
   it("fails clearly when --claude --last has no local conversation", async () => {
