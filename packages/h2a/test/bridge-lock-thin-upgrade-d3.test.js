@@ -277,6 +277,10 @@ test("D3/C5/E4: rc.17 lock, then rc.18 lock, upgrade only when older, through th
       XDG_RUNTIME_DIR: iso.xdgRuntime,
       H2A_ROOT: iso.root,
       H2A_MCP_CENTRAL: "0",
+      // The default lock runs in shared-central mode: without this, serve
+      // refuses with central_unavailable after the lock step. The lock is
+      // still read, refused or rotated first.
+      H2A_BRIDGE_DIRECT_STDIO: "1",
       CLAUDE_CONFIG_DIR: undefined,
       CLAUDE_PLUGIN_ROOT: undefined,
       CODEX_HOME: undefined
