@@ -1,7 +1,9 @@
+import { randomUUID } from "node:crypto";
 import { basename, dirname, join, resolve } from "node:path";
 import {
-  agySettingsPath, canonicalizeWorkspacePath, codexConfigLockPath, codexConfigPath, h2aTrustApprovalsPath,
-  isPathUnderPrefix, isUnsupportedTrustRoot, museTrustConfigPath, museTrustLockPath, OnboardingLaunchError, safeRealpath,
+  agySettingsPath, appendJsonlPrivate, canonicalizeWorkspacePath, codexConfigLockPath, codexConfigPath,
+  h2aTrustApprovalsPath, h2aTrustAuditPath, isPathUnderPrefix, isUnsupportedTrustRoot, museTrustConfigPath,
+  museTrustLockPath, OnboardingLaunchError, safeRealpath, writeFileAtomicPrivate, type TrustAuditEvent,
 } from "./onboarding-core.js";
 import { coerceCliProfileName } from "./profiles.js";
 import {
@@ -110,6 +112,23 @@ export function ensureRunWorkspaceTrustSync(
     const next = nextTrustContent(target, file, raw, realDir, env);
     if (next === undefined) return { profile: target, path: realDir, file, changed: false };
     writeTrustConfigVerifiedSync(file, raw, next, nowMs);
+    if (target === "agy") {
+      // Record the settings write h2a just made in its own trust trail (the
+      // exact-approve shape `h2a trust agy` writes), still under the mutation
+      // locks, so the audit does not flag h2a's own write as out-of-band.
+      // Pre-existing settings entries are left alone: changed=false above
+      // records nothing, and those stay auditable as out-of-band.
+      const approvalsFile = h2aTrustApprovalsPath(env);
+      const approvals = readApprovalsMutable(approvalsFile);
+      approvals.agy.subtrees = approvals.agy.subtrees.filter((entry) => !samePath(entry, realDir));
+      if (!approvals.agy.exact.some((entry) => samePath(entry, realDir))) approvals.agy.exact.push(realDir);
+      writeFileAtomicPrivate(approvalsFile, `${JSON.stringify(approvals, null, 2)}\n`);
+      const ev: TrustAuditEvent = {
+        id: randomUUID(), timestamp: new Date(nowMs).toISOString(), cli: "agy", action: "approve",
+        path: realDir, scope: "exact", actor: "h2a-run", settingsWritten: true,
+      };
+      appendJsonlPrivate(h2aTrustAuditPath(env), ev);
+    }
     return { profile: target, path: realDir, file, changed: true };
   };
   if (target === "agy") return withTrustMutationLocksSync(deps, mutate);
