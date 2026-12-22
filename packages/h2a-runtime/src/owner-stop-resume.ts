@@ -11,7 +11,8 @@ import { localSessionName, parseManagedSessionName } from "./tmux.js";
 
 export type StrictOwnerStopResumeOptions = Readonly<{
   fromOwnerStop?: string; stopRevision?: string; claude?: string | boolean;
-  codex?: string | boolean; remoteControl?: string | boolean;
+  codex?: string | boolean; muse?: string | boolean; agy?: string | boolean;
+  vibe?: string | boolean; remoteControl?: string | boolean;
 } & Partial<Record<"json" | "attach" | "replace" | "tmux" | "last" | "fork" | "forkSession" |
   "llmGateway" | "gw" | "noLlmGateway" | "noGw" | "bare" | "noBare" | "noRemoteControl", boolean>>>;
 type StrictFail = Readonly<{ ok: false; code: string; message: string }>;
@@ -26,7 +27,8 @@ export type StrictResumeMode = Readonly<{ active: false; reject?: StrictFail }> 
 const fail = (code: string, message: string): StrictFail => ({ ok: false, code, message });
 const af = (code: string, message: string): StrictResumeMode => ({ active: true, ok: false, code, message });
 const hasOverride = (o: StrictOwnerStopResumeOptions): boolean => Boolean(
-  o.replace === true || o.claude !== undefined || o.codex !== undefined || o.last === true ||
+  o.replace === true || o.claude !== undefined || o.codex !== undefined ||
+  o.muse !== undefined || o.agy !== undefined || o.vibe !== undefined || o.last === true ||
   o.fork === true || o.forkSession === true || o.tmux === true || o.remoteControl !== undefined ||
   o.noRemoteControl === true || o.llmGateway !== undefined || o.gw !== undefined || o.noLlmGateway === true ||
   o.noGw === true || o.bare !== undefined || o.noBare === true || (o.attach === true && o.json === true),

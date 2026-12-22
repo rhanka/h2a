@@ -54,7 +54,7 @@
     {
       "group": "Start — begin, return to, or end a work session:",
       "term": "resume [options] [slug]",
-      "description": "Resume a LOCAL session. Known sessions come from the registry; use --claude/--codex from a repo to open that CLI's resume flow."
+      "description": "Resume a LOCAL session. Known sessions come from the registry; use --claude/--codex/--muse/--agy/--vibe from a repo to open that CLI's resume flow."
     },
     {
       "group": "Start — begin, return to, or end a work session:",
