@@ -71,6 +71,10 @@ const PRIVATE_CLI_LOCK_KEY = "packages/cli";
 const PRIVATE_CLI_MANIFEST = `${PRIVATE_CLI_LOCK_KEY}/package.json`;
 const MCP_CENTRAL_DESCRIPTOR_FILE = "packages/h2a/src/runtime/mcp-central-descriptor.js";
 const BRIDGE_LOCK_FILE = "packages/h2a/src/registry/bridge-lock.ts";
+// D3: on the thin host the prior-digest table lives in its own h2a-owned
+// file (bridge-lock.ts moved to cluster-mesh and no longer carries data).
+// Prefer it when present; pre-thin trees keep appending to bridge-lock.ts.
+const PRIOR_SHIPPED_ENTRY_DIGESTS_FILE = "packages/h2a/src/registry/prior-shipped-entry-digests.ts";
 const SHIPPED_ENTRY_DIGESTS_FILE = "packages/h2a/src/registry/shipped-entry-digests.ts";
 const REGISTRY_ENTRY_FILES = [
   "packages/h2a/registry/entries.v1.json",
@@ -299,11 +303,13 @@ export function bumpMcpCentralDescriptorContent(jsContent, newVersion) {
 
 /**
  * Insert prior shipped entry digest records into `PRIOR_SHIPPED_ENTRY_DIGESTS`
- * inside `packages/h2a/src/registry/bridge-lock.ts` when absent.
+ * when absent. Content-based: the caller picks the file that carries the
+ * table (`prior-shipped-entry-digests.ts` on the thin host, D3;
+ * `bridge-lock.ts` on pre-thin trees).
  *
- * @param {string} tsContent - Raw `bridge-lock.ts` content.
+ * @param {string} tsContent - Raw source carrying `PRIOR_SHIPPED_ENTRY_DIGESTS`.
  * @param {Array<{ id: string, packageName: string, packageVersion: string, digest: string }>} records
- * @returns {string} Updated `bridge-lock.ts` source.
+ * @returns {string} Updated source.
  */
 export function appendPriorShippedDigestsContent(tsContent, records) {
   if (!Array.isArray(records) || records.length === 0) return tsContent;
@@ -396,6 +402,7 @@ export function planReleaseGitSteps({ version, currentBranch }) {
     ...releasePackageFiles(REPO_ROOT),
     ...REGISTRY_ENTRY_FILES.filter((rel) => existsSync(join(REPO_ROOT, rel))),
     ...(existsSync(join(REPO_ROOT, SHIPPED_ENTRY_DIGESTS_FILE)) ? [SHIPPED_ENTRY_DIGESTS_FILE] : []),
+    ...(existsSync(join(REPO_ROOT, PRIOR_SHIPPED_ENTRY_DIGESTS_FILE)) ? [PRIOR_SHIPPED_ENTRY_DIGESTS_FILE] : []),
     ...(existsSync(join(REPO_ROOT, BRIDGE_LOCK_FILE)) ? [BRIDGE_LOCK_FILE] : [])
   ];
   steps.push({ label: "Stage version bumps", command: "git", args: ["add", ...stageFiles] });
@@ -624,14 +631,30 @@ function planRegistryAndDigestUpdates(newVersion, options = {}) {
     });
   }
   let bridgeLockWrite = null;
-  const bridgeLockAbs = join(repoRoot, BRIDGE_LOCK_FILE);
-  if (priorRecords.length > 0 && existsSync(bridgeLockAbs)) {
+  const priorDigestsRel = existsSync(join(repoRoot, PRIOR_SHIPPED_ENTRY_DIGESTS_FILE))
+    ? PRIOR_SHIPPED_ENTRY_DIGESTS_FILE
+    : BRIDGE_LOCK_FILE;
+  const bridgeLockAbs = join(repoRoot, priorDigestsRel);
+  if (priorRecords.length > 0) {
+    // D3: fail closed instead of silently skipping the table that bridge
+    // locks auto-upgrade against (the thin branch shipped without it).
+    if (!existsSync(bridgeLockAbs)) {
+      throw new Error(
+        `bumpRegistryAndDigestFiles: ${PRIOR_SHIPPED_ENTRY_DIGESTS_FILE} (or legacy ${BRIDGE_LOCK_FILE}) is missing; cannot record ${priorRecords.length} prior digest(s). Refusing to skip silently.`
+      );
+    }
     const raw = readFileSync(bridgeLockAbs, "utf8");
     const next = appendPriorShippedDigestsContent(raw, priorRecords);
-    bridgeLockWrite = { rel: BRIDGE_LOCK_FILE, abs: bridgeLockAbs, raw, next, priorCount: priorRecords.length };
+    bridgeLockWrite = { rel: priorDigestsRel, abs: bridgeLockAbs, raw, next, priorCount: priorRecords.length };
   }
   let digestsWrite = null;
   const digestsAbs = join(repoRoot, SHIPPED_ENTRY_DIGESTS_FILE);
+  if (records.length === 2 && !existsSync(digestsAbs)) {
+    // D3: the publish path must never skip the generated digest table.
+    throw new Error(
+      `bumpRegistryAndDigestFiles: ${SHIPPED_ENTRY_DIGESTS_FILE} is missing; run node scripts/generate-registry-entries.mjs so the shipped-entry digest table exists before publishing. Refusing to skip silently.`
+    );
+  }
   if (records.length === 2 && existsSync(digestsAbs)) {
     const raw = readFileSync(digestsAbs, "utf8");
     const next =

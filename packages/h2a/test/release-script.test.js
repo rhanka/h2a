@@ -572,11 +572,12 @@ test("gitStatusIsClean ignores untracked .h2a-lane.json while still rejecting ot
   assert.equal(gitStatusIsClean(" M .h2a-lane.json\n"), false);
 });
 
-test("planReleaseGitSteps stages mcp-central-descriptor.js and bridge-lock.ts", () => {
+test("planReleaseGitSteps stages mcp-central-descriptor.js and the shipped-entry digest tables (D3)", () => {
   const plan = planReleaseGitSteps({ version: "0.98.12-rc.1", currentBranch: "main" });
   const addArgs = plan.steps[1].args;
   assert.ok(addArgs.includes("packages/h2a/src/runtime/mcp-central-descriptor.js"));
-  assert.ok(addArgs.includes("packages/h2a/src/registry/bridge-lock.ts"));
+  assert.ok(addArgs.includes("packages/h2a/src/registry/shipped-entry-digests.ts"));
+  assert.ok(addArgs.includes("packages/h2a/src/registry/prior-shipped-entry-digests.ts"));
 });
 
 function createIsolatedGitEnv(root) {
@@ -781,8 +782,19 @@ test("bumpRegistryAndDigestFiles deduplicates already-recorded prior digests and
   assert.equal(readFileSync(join(repo, "packages/h2a/src/registry/shipped-entry-digests.ts"), "utf8"), digestsBefore);
 });
 
+test("bumpRegistryAndDigestFiles fails closed when shipped-entry-digests.ts is missing (D3)", (t) => {
+  const { repo } = createRegistryLab(t, "0.98.11");
+  rmSync(join(repo, "packages/h2a/src/registry/shipped-entry-digests.ts"));
+  const entriesBefore = readFileSync(join(repo, "packages/h2a/registry/entries.v1.json"), "utf8");
+  assert.throws(
+    () => bumpRegistryAndDigestFiles("0.98.12-rc.1", { repoRoot: repo }),
+    /shipped-entry-digests\.ts is missing/
+  );
+  assert.equal(readFileSync(join(repo, "packages/h2a/registry/entries.v1.json"), "utf8"), entriesBefore);
+});
+
 test("release.mjs and release-candidate.mjs produce byte-identical PRIOR_SHIPPED_ENTRY_DIGESTS and promotion files", (t) => {
-  const realBridgeLock = readFileSync(resolve(ROOT, "packages/h2a/src/registry/bridge-lock.ts"), "utf8");
+  const realBridgeLock = readFileSync(resolve(ROOT, "packages/h2a/src/registry/prior-shipped-entry-digests.ts"), "utf8");
   const cycle1 = [
     { id: "sentropic.h2a", packageName: "@sentropic/h2a", packageVersion: "0.98.11", digest: "c".repeat(64) },
     { id: "sentropic.track", packageName: "@sentropic/track", packageVersion: "0.98.11", digest: "d".repeat(64) }
@@ -793,11 +805,11 @@ test("release.mjs and release-candidate.mjs produce byte-identical PRIOR_SHIPPED
   ];
   const outRel1 = appendPriorShippedDigestsContent(realBridgeLock, cycle1);
   const outRc1 = rcAppendPriorShippedDigestsContent(realBridgeLock, cycle1);
-  assert.equal(outRel1, outRc1, "first append on real bridge-lock.ts must be byte-identical");
+  assert.equal(outRel1, outRc1, "first append on real prior-shipped-entry-digests.ts must be byte-identical");
 
   const outRel2 = appendPriorShippedDigestsContent(outRel1, cycle2);
   const outRc2 = rcAppendPriorShippedDigestsContent(outRc1, cycle2);
-  assert.equal(outRel2, outRc2, "consecutive append on real bridge-lock.ts must be byte-identical");
+  assert.equal(outRel2, outRc2, "consecutive append on real prior-shipped-entry-digests.ts must be byte-identical");
   assert.equal(appendPriorShippedDigestsContent(outRel2, cycle2), rcAppendPriorShippedDigestsContent(outRc2, cycle2), "deduped re-run must be byte-identical");
 
   // Also test edge-case map structures (empty map, missing comments, trailing comma vs last entry).
