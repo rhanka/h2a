@@ -478,8 +478,8 @@ describe("L5 pin writer", () => {
       {
         schemaVersion: 1,
         id: "01ARZ3NDEKTSV4RRFFQ69G5FA2",
-        name: "Kvm",
-        title: "Kvm",
+        name: "Demo",
+        title: "Demo",
         owner: { iss: "example", sub: "owner" },
         nodeId: "node-1",
         revision: "r1",
@@ -488,8 +488,8 @@ describe("L5 pin writer", () => {
         permanent: true,
         supervisorAssignmentRef: "asg-sup",
         managerConvId: oldId,
-        projects: ["kvm"],
-        members: [{ tenantId: "t", workspaceId: "kvm", home: true, status: "active" }],
+        projects: ["demo"],
+        members: [{ tenantId: "t", workspaceId: "demo", home: true, status: "active" }],
         managers: [
           {
             tenantId: "t",
@@ -499,10 +499,10 @@ describe("L5 pin writer", () => {
             assignmentRef: "asg-sup",
             targetWorkspaceId: null,
             pinned: true,
-            restoreTarget: { workspaceId: "kvm", scopeRef: "scope-1" },
+            restoreTarget: { workspaceId: "demo", scopeRef: "scope-1" },
           },
         ],
-        pinned: [{ convId: oldId, label: "kvm", role: "conductor", profile: "claude" }],
+        pinned: [{ convId: oldId, label: "demo", role: "conductor", profile: "claude" }],
       },
     ]);
     const res = writePortfolioPin({
@@ -515,13 +515,13 @@ describe("L5 pin writer", () => {
     expect(res).toMatchObject({ ok: true, status: "saved", changed: true });
     const g = readGroups(configPath)[0]!;
     expect(g["managerConvId"]).toBe(newId);
-    expect(g["pinned"]).toEqual([{ convId: newId, label: "kvm", role: "conductor", profile: "muse" }]);
+    expect(g["pinned"]).toEqual([{ convId: newId, label: "demo", role: "conductor", profile: "muse" }]);
     expect((g["managers"] as Array<Record<string, unknown>>)[0]).toMatchObject({
       agentRef: newId,
       profileRef: "muse",
       assignmentRef: "asg-sup",
       pinned: true,
-      restoreTarget: { workspaceId: "kvm", scopeRef: "scope-1" },
+      restoreTarget: { workspaceId: "demo", scopeRef: "scope-1" },
     });
     expect(readJournal(root).at(-1)).toMatchObject({
       detail: "portfolio.pin.changed",
