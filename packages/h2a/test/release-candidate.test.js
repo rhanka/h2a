@@ -570,7 +570,7 @@ test('prepare refuses an rc.M tag lower than lockstep rc.N (numeric) before writ
   }
 })
 
-test('require-rc version-manifest-only promotion accepts mcp-central-descriptor.js and bridge-lock.ts additions while rejecting code tampers', t => {
+test('require-rc version-manifest-only promotion accepts mcp-central-descriptor.js, bridge-lock.ts and prior-shipped-entry-digests.ts additions while rejecting code tampers', t => {
   const f = fixture(t)
   const rcVer = '0.98.6-rc.1'
   const stableVer = '0.98.6'
@@ -592,19 +592,35 @@ test('require-rc version-manifest-only promotion accepts mcp-central-descriptor.
   const h2aDigest = createHash('sha256').update(canonical(h2aEntry), 'utf8').digest('hex')
   const trackDigest = createHash('sha256').update(canonical(trackEntry), 'utf8').digest('hex')
 
+  // C4: the same prior-table bytes ride under both paths — bridge-lock.ts
+  // (pre-thin) and prior-shipped-entry-digests.ts (thin) take one delta.
+  const rcPriorTable = [
+    'export const PRIOR_SHIPPED_ENTRY_DIGESTS: ReadonlyMap<string, PriorShippedEntryDescriptor> = new Map([',
+    '  // sentropic.h2a (@sentropic/h2a) historical published digests',
+    `  ["${'a'.repeat(64)}", { id: "sentropic.h2a", packageName: "@sentropic/h2a", packageVersion: "0.98.5" }],`,
+    '  // sentropic.track (@sentropic/track) historical published digests',
+    `  ["${'b'.repeat(64)}", { id: "sentropic.track", packageName: "@sentropic/track", packageVersion: "0.98.5" }]`,
+    ']);',
+    ''
+  ].join('\n')
+  const stablePriorTable = [
+    'export const PRIOR_SHIPPED_ENTRY_DIGESTS: ReadonlyMap<string, PriorShippedEntryDescriptor> = new Map([',
+    '  // sentropic.h2a (@sentropic/h2a) historical published digests',
+    `  ["${h2aDigest}", { id: "sentropic.h2a", packageName: "@sentropic/h2a", packageVersion: "${rcVer}" }],`,
+    `  ["${'a'.repeat(64)}", { id: "sentropic.h2a", packageName: "@sentropic/h2a", packageVersion: "0.98.5" }],`,
+    '  // sentropic.track (@sentropic/track) historical published digests',
+    `  ["${trackDigest}", { id: "sentropic.track", packageName: "@sentropic/track", packageVersion: "${rcVer}" }],`,
+    `  ["${'b'.repeat(64)}", { id: "sentropic.track", packageName: "@sentropic/track", packageVersion: "0.98.5" }]`,
+    ']);',
+    ''
+  ].join('\n')
+
   const rcFiles = {
     'packages/h2a/registry/entries.v1.json': JSON.stringify({ entries: [h2aEntry] }, null, 2) + '\n',
     'packages/track/registry/entries.v1.json': JSON.stringify({ entries: [trackEntry] }, null, 2) + '\n',
     'packages/h2a/src/runtime/mcp-central-descriptor.js': `export const embeddedTools = [];\nexport const embeddedPackageVersion = "${rcVer}";\n`,
-    'packages/h2a/src/registry/bridge-lock.ts': [
-      'export const PRIOR_SHIPPED_ENTRY_DIGESTS: ReadonlyMap<string, PriorShippedEntryDescriptor> = new Map([',
-      '  // sentropic.h2a (@sentropic/h2a) historical published digests',
-      `  ["${'a'.repeat(64)}", { id: "sentropic.h2a", packageName: "@sentropic/h2a", packageVersion: "0.98.5" }],`,
-      '  // sentropic.track (@sentropic/track) historical published digests',
-      `  ["${'b'.repeat(64)}", { id: "sentropic.track", packageName: "@sentropic/track", packageVersion: "0.98.5" }]`,
-      ']);',
-      ''
-    ].join('\n'),
+    'packages/h2a/src/registry/bridge-lock.ts': rcPriorTable,
+    'packages/h2a/src/registry/prior-shipped-entry-digests.ts': rcPriorTable,
     'scripts/smoke-artifact.mjs': `const PINNED_RUNTIME_VERSION = '${rcVer}'\nconst PINNED_FOCUS_VERSION = '0.5.0-rc.1'\nconst PINNED_CLI_VERSION = '0.6.0-rc.1'\n`
   }
 
@@ -616,17 +632,8 @@ test('require-rc version-manifest-only promotion accepts mcp-central-descriptor.
     'packages/h2a/registry/entries.v1.json': JSON.stringify({ entries: [stableH2aEntry] }, null, 2) + '\n',
     'packages/track/registry/entries.v1.json': JSON.stringify({ entries: [stableTrackEntry] }, null, 2) + '\n',
     'packages/h2a/src/runtime/mcp-central-descriptor.js': `export const embeddedTools = [];\nexport const embeddedPackageVersion = "${stableVer}";\n`,
-    'packages/h2a/src/registry/bridge-lock.ts': [
-      'export const PRIOR_SHIPPED_ENTRY_DIGESTS: ReadonlyMap<string, PriorShippedEntryDescriptor> = new Map([',
-      '  // sentropic.h2a (@sentropic/h2a) historical published digests',
-      `  ["${h2aDigest}", { id: "sentropic.h2a", packageName: "@sentropic/h2a", packageVersion: "${rcVer}" }],`,
-      `  ["${'a'.repeat(64)}", { id: "sentropic.h2a", packageName: "@sentropic/h2a", packageVersion: "0.98.5" }],`,
-      '  // sentropic.track (@sentropic/track) historical published digests',
-      `  ["${trackDigest}", { id: "sentropic.track", packageName: "@sentropic/track", packageVersion: "${rcVer}" }],`,
-      `  ["${'b'.repeat(64)}", { id: "sentropic.track", packageName: "@sentropic/track", packageVersion: "0.98.5" }]`,
-      ']);',
-      ''
-    ].join('\n'),
+    'packages/h2a/src/registry/bridge-lock.ts': stablePriorTable,
+    'packages/h2a/src/registry/prior-shipped-entry-digests.ts': stablePriorTable,
     'scripts/smoke-artifact.mjs': `const PINNED_RUNTIME_VERSION = '${stableVer}'\nconst PINNED_FOCUS_VERSION = '0.5.0'\nconst PINNED_CLI_VERSION = '0.6.0'\n`
   }
 
@@ -661,6 +668,12 @@ test('require-rc version-manifest-only promotion accepts mcp-central-descriptor.
   writeFileSync(join(f.root, 'packages/h2a/src/registry/bridge-lock.ts'), originalBridgeLock + '\nexport const evil = true;\n')
   assert.notEqual(f.invoke('require-rc', { GITHUB_REF: 'refs/tags/v0.98.6' }).status, 0)
   writeFileSync(join(f.root, 'packages/h2a/src/registry/bridge-lock.ts'), originalBridgeLock)
+
+  // Tampering non-version code in prior-shipped-entry-digests.ts must fail closed (C4)
+  const originalPrior = readFileSync(join(f.root, 'packages/h2a/src/registry/prior-shipped-entry-digests.ts'), 'utf8')
+  writeFileSync(join(f.root, 'packages/h2a/src/registry/prior-shipped-entry-digests.ts'), originalPrior + '\nexport const evil = true;\n')
+  assert.notEqual(f.invoke('require-rc', { GITHUB_REF: 'refs/tags/v0.98.6' }).status, 0)
+  writeFileSync(join(f.root, 'packages/h2a/src/registry/prior-shipped-entry-digests.ts'), originalPrior)
 
   // Tampering embeddedTools in mcp-central-descriptor.js must fail closed
   writeFileSync(join(f.root, 'packages/h2a/src/runtime/mcp-central-descriptor.js'), `export const embeddedTools = [{ name: "evil" }];\nexport const embeddedPackageVersion = "${stableVer}";\n`)

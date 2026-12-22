@@ -99,7 +99,7 @@ function expectedDigest(id, packageName, version) {
   return createHash("sha256").update(canonical(entry), "utf8").digest("hex");
 }
 
-/** The candidate's compiled bridge-lock.js carrying the allow-list for `versions`. */
+/** The candidate's compiled prior-table module carrying the allow-list for `versions`. */
 function bridgeLockJs(versions) {
   const lines = [];
   for (const [packageName, pkg] of Object.entries(GRAPH.packages)) {
@@ -240,10 +240,10 @@ test("MR-07 CLI: reads candidate tarballs, fetches the graph over the registry p
   try {
     const dir = join(lab, "dist-tarballs");
     mkdirSync(dir);
-    const write = (allowList) => {
+    const write = (allowList, tablePath = "package/dist/registry/prior-shipped-entry-digests.js") => {
       writeFileSync(join(dir, "sentropic-h2a-0.98.12.tgz"), makeTgz({
         "package/package.json": JSON.stringify({ name: "@sentropic/h2a", version: "0.98.12" }),
-        "package/dist/registry/bridge-lock.js": bridgeLockJs(allowList),
+        [tablePath]: bridgeLockJs(allowList),
       }));
       writeFileSync(join(dir, "sentropic-h2a-runtime-0.98.12.tgz"), makeTgz({
         "package/package.json": JSON.stringify({ name: "@sentropic/h2a-runtime", version: "0.98.12" }),
@@ -265,6 +265,11 @@ test("MR-07 CLI: reads candidate tarballs, fetches the graph over the registry p
     write([...GRAPH.candidateAllowList, "0.98.12-rc.40", "0.98.12-rc.41"]);
     const green = await run();
     assert.equal(green.code, 0, green.out);
+    // C2 fallback: a pre-thin candidate keeping the table inside
+    // bridge-lock.js (no prior-shipped-entry-digests.js) still gates green.
+    write([...GRAPH.candidateAllowList, "0.98.12-rc.40", "0.98.12-rc.41"], "package/dist/registry/bridge-lock.js");
+    const legacy = await run();
+    assert.equal(legacy.code, 0, legacy.out);
   } finally {
     server.close();
     rmSync(lab, { recursive: true, force: true });
