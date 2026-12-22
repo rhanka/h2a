@@ -34,6 +34,7 @@ import {
   LEGACY_LOCAL_PREFIX,
   LOCAL_PREFIX,
   LOCAL_WRAPPER,
+  NATIVE_STRUCTURED_LOCAL_WRAPPER,
   REMOTE_TMUX_PROFILE,
   REMOTE_TMUX_PROFILE_NAME,
   STRUCTURED_LOCAL_WRAPPER,
@@ -657,6 +658,7 @@ describe("startLocalSession agent pane metadata", () => {
     const newSession = tmuxCalls("new-session")[0]![1] as string[];
     expect(newSession).toContain("exec sleep 86400");
     expect(newSession).not.toContain(STRUCTURED_LOCAL_WRAPPER);
+    expect(newSession).not.toContain(NATIVE_STRUCTURED_LOCAL_WRAPPER);
     const respawn = tmuxCalls("respawn-pane")[0]![1] as string[];
     expect(respawn.slice(0, 6)).toEqual([
       "respawn-pane",
@@ -666,13 +668,14 @@ describe("startLocalSession agent pane metadata", () => {
       "-c",
       "/home/u/src/remote",
     ]);
-    expect(respawn).toContain(STRUCTURED_LOCAL_WRAPPER);
-    expect(respawn.slice(-4)).toEqual([
-      STRUCTURED_LOCAL_WRAPPER,
-      "codex",
-      "--model",
-      "gpt-5.6",
-    ]);
+    expect(respawn.some((a) => a.startsWith("H2A_NATIVE_PTY_SESSION=h2a-"))).toBe(true);
+    expect(respawn).toContain(NATIVE_STRUCTURED_LOCAL_WRAPPER);
+    const wrapIdx = respawn.indexOf(NATIVE_STRUCTURED_LOCAL_WRAPPER);
+    expect(respawn[wrapIdx + 1]).toBe("codex");
+    expect(respawn[wrapIdx + 2]).toBe("codex");
+    expect(respawn[wrapIdx + 3]).toBe("worker");
+    expect(respawn[wrapIdx + 4]).toMatch(/^codex:[0-9a-f-]{36}$/);
+    expect(respawn.slice(wrapIdx + 5)).toEqual(["--model", "gpt-5.6"]);
   });
 
   it("refuses a structured duplicate inside startLocalSession without effects", () => {

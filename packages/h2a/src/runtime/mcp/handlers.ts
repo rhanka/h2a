@@ -1410,7 +1410,7 @@ export function checkConductorClaim(
         if (revision !== before.revision) throw new Error("claim-revision-changed");
         const last = events.filter((e, i) => rowMatchesGitCommonDir(e, i, gitCommonDir, cutoff?.lineCount) && [workspaceId, legacyWorkspaceId].includes(canonicalAddress(e.workspaceId))).at(-1);
         if (transfer && (transfer.participants.length !== 2 || !transfer.participants.some(p => p.sessionId === presence.sessionId) ||
-            JSON.stringify(transfer.actorKeys) !== JSON.stringify(createLocalStore({ root: canonical, initialize: false }).listInstanceKeys(claimInstance))))
+            JSON.stringify(transfer.actorKeys) !== JSON.stringify(createLocalStore({ root: canonical, initialize: false, disableConsentHistoryMaintenance: true }).listInstanceKeys(claimInstance))))
           throw new Error("claim-signer-changed");
         // A release row with a receiver reserves the vacancy for the attended
         // handover transfer that names it (switchId = transfer id, a strict
@@ -1752,7 +1752,7 @@ export function handleConductorLaunch(
   }
 
   // 7. Compose envelope and deliver using the shared store when supplied.
-  const store = typeof storeOrRoot === "string" ? createLocalStore({ root }) : storeOrRoot;
+  const store = typeof storeOrRoot === "string" ? createLocalStore({ root, disableConsentHistoryMaintenance: true }) : storeOrRoot;
   const envelope = createEnvelope({
     id: `env-conductor-launch-${Date.now().toString(36)}`,
     type: "event" as const,
