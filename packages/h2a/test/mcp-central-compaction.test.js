@@ -842,7 +842,7 @@ test('T1.3: central compact --dry-run / --restore, CLI contract, managed/unmanag
   fs.mkdirSync(join(mgImages, MOVED_ROOT), { recursive: true });
   fs.copyFileSync(fileURLToPath(new URL(`../../../${meshPackage}`, import.meta.url)), join(mgImages, meshPackage));
   fs.cpSync(fileURLToPath(new URL(`../../../${MOVED_ROOT}`, import.meta.url)), join(mgImages, MOVED_ROOT),
-    { recursive: true, filter: source => fs.statSync(source).isDirectory() || source.endsWith('.js') });
+    { recursive: true, filter: source => fs.statSync(source).isDirectory() || /\.m?js$/.test(source) });
   const { hostPathsFromPackageRoot, registerHostPaths } = await import(pathToFileURL(movedPath('inject-ports.js', mgImages)));
   registerHostPaths(hostPathsFromPackageRoot(mgImages));
   const { centralCompact: managedCompact } = await import(pathToFileURL(movedPath('runtime/mcp-central-operator.js', mgImages)));

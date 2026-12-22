@@ -3917,7 +3917,10 @@ test("operator notices count unresolved copies by host and refresh after acknowl
   const capture = () => {
     const before = snapshotTreeBytes(home);
     const moduleUrl = new URL("../dist/hosts/operator-notices.js", import.meta.url).href;
-    const script = `import { captureHostOperatorNotices } from ${JSON.stringify(moduleUrl)};
+    // Seams first, as cli.ts does: without the host paths, the CLI version reads 0.0.0.
+    const seamsUrl = new URL("../dist/cm-injections.js", import.meta.url).href;
+    const script = `import ${JSON.stringify(seamsUrl)};
+      import { captureHostOperatorNotices } from ${JSON.stringify(moduleUrl)};
       process.stdout.write(JSON.stringify(captureHostOperatorNotices()));`;
     const result = spawnSync(process.execPath, ["--input-type=module", "--eval", script], {
       cwd: home,
