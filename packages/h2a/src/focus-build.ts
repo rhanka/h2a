@@ -2,6 +2,8 @@
 import { readFileSync, writeFileSync, realpathSync, statSync, mkdtempSync, openSync, closeSync, fsyncSync, renameSync, rmSync } from 'node:fs';
 import { resolve, dirname, join } from 'node:path';
 import { createHash } from 'node:crypto';
+import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
 import {
   FOCUS_THEME_MAX_CSS_BYTES,
   composeDecisionDossier, isReportDocument,
@@ -26,9 +28,12 @@ import {
   type FocusManifestValidator,
 } from '@sentropic/focus/artifact';
 
+// Synchronous: cm-injections loads this module with require(), which refuses
+// a module graph that uses top-level await.
+const requireKit = createRequire(import.meta.url);
 // Generated directly from the Focus validation and artifact gate sources.
 const { assertFocusForPresentation, assertFocusArtifact, checkFocusArtifact } =
-  await import(new URL('../focus-kit/validator.mjs', import.meta.url).href) as
+  requireKit(fileURLToPath(new URL('../focus-kit/validator.mjs', import.meta.url))) as
     typeof import('@sentropic/focus/validate') & Pick<typeof import('@sentropic/focus/artifact'), 'assertFocusArtifact' | 'checkFocusArtifact'>;
 
 /** One diagram drawn by the DS `renderDossierDiagramSvg` (narrow phone layout and wide layout). */
@@ -46,7 +51,7 @@ export interface FocusDiagramDrawing {
 // Every diagram is drawn at build time by the DS renderDossierDiagramSvg pinned in the kit; the
 // gates refuse a generic-card fallback, a missing narrow view and DS refusals (label overflow,
 // workflow family guard), naming the section. No other diagram engine is used.
-const { resolveDiagramScene, drawDiagram, DIAGRAM_RENDERER } = await import(new URL('../focus-kit/diagram-views.mjs', import.meta.url).href) as {
+const { resolveDiagramScene, drawDiagram, DIAGRAM_RENDERER } = requireKit(fileURLToPath(new URL('../focus-kit/diagram-views.mjs', import.meta.url))) as {
   resolveDiagramScene: (section: DiagramNode) => Readonly<Record<string, unknown>>;
   drawDiagram: (section: DiagramNode) => { readonly drawing: FocusDiagramDrawing; readonly entry: FocusDiagramDerivedEntry };
   DIAGRAM_RENDERER: { readonly name: string; readonly entry: string; readonly version: string };

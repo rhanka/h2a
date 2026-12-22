@@ -19,7 +19,8 @@
  * eagerly. Registration is fully synchronous.
  */
 import "./cm-injections-early.js";
-import type { H2aLaneScopeAdapterModulePort, H2aRuntimePort } from "@sentropic/cluster-mesh/workstation/local/h2a";
+import { requireEsm } from "./require-esm.js";
+import type { H2aLaneScopeAdapterModulePort, H2aRuntimePort, ProviderEvidenceLoader } from "@sentropic/cluster-mesh/workstation/local/h2a";
 import {
   assertInjected,
   registerConductorTrustLoader,
@@ -36,30 +37,45 @@ import {
   registerTrackEngine,
   registerTrackRegistryManifest,
 } from "@sentropic/cluster-mesh/workstation/local/h2a";
-import { validateThemeCss, validateThemeId } from "@sentropic/focus";
-import { validateDecisionDossierDocument } from "@sentropic/focus/validate";
 import { EventStore, Track } from "@sentropic/track";
 import { trackRegistryPackageManifest } from "@sentropic/track/registry/manifest";
 import type { FocusReleaseBundleOptions } from "./focus-build.js";
-import { buildFocusReleaseBundle, writeFocusArtifactFile } from "./focus-build.js";
-import { captureHostOperatorNotices } from "./hosts/operator-notices.js";
-import { readMcpDelegationAttestations } from "./status-surface.js";
 
+// Every entry point evaluates this module, including the registry-bridge and
+// shim fast paths and installs without the Focus kit. Load the heavy host
+// modules on first use, never at registration.
+const focusBuild = () => requireEsm<typeof import("./focus-build.js")>("./focus-build.js");
+const focus = () => requireEsm<typeof import("@sentropic/focus")>("@sentropic/focus");
+const focusValidate = () => requireEsm<typeof import("@sentropic/focus/validate")>("@sentropic/focus/validate");
+const operatorNotices = () => requireEsm<typeof import("./hosts/operator-notices.js")>("./hosts/operator-notices.js");
+const statusSurface = () => requireEsm<typeof import("./status-surface.js")>("./status-surface.js");
+
+// Fallback only: this wrapper is asynchronous, and central attachments need a
+// synchronous activation. `cli.ts` replaces it when it evaluates.
 registerMcpServe(async (flags, io) => (await import("./cli.js")).runMcpServe(flags, io));
-registerHostOperatorNoticesReader(captureHostOperatorNotices);
-registerMcpDelegationAttestationsReader(readMcpDelegationAttestations);
+registerHostOperatorNoticesReader((...args) => operatorNotices().captureHostOperatorNotices(...args));
+registerMcpDelegationAttestationsReader((...args) => statusSurface().readMcpDelegationAttestations(...args));
 // Port types widen host payloads (`unknown`, `Record<string, unknown>`)
 // where the real implementations are narrower; these pass-through adapters
 // keep runtime identity and only re-type the boundary.
 registerFocusReleaseBundleBuilder((input, options) =>
-  buildFocusReleaseBundle(input, options as FocusReleaseBundleOptions | undefined));
-registerFocusArtifactWriter(writeFocusArtifactFile);
+  focusBuild().buildFocusReleaseBundle(input, options as FocusReleaseBundleOptions | undefined));
+registerFocusArtifactWriter((output, content) => focusBuild().writeFocusArtifactFile(output, content));
 registerTrackRegistryManifest(trackRegistryPackageManifest);
 registerTrackEngine({ EventStore, Track });
-registerFocusThemeValidator({ validateThemeCss, validateThemeId });
-registerFocusDossierValidator({ validateDecisionDossierDocument });
+registerFocusThemeValidator({
+  validateThemeCss: (...args) => focus().validateThemeCss(...args),
+  validateThemeId: (...args) => focus().validateThemeId(...args),
+});
+registerFocusDossierValidator({
+  validateDecisionDossierDocument: (...args) => focusValidate().validateDecisionDossierDocument(
+    ...args as Parameters<ReturnType<typeof focusValidate>["validateDecisionDossierDocument"]>),
+});
 registerH2aRuntimeLoader(async () => (await import("@sentropic/h2a-runtime")) as unknown as H2aRuntimePort);
-registerProviderEvidenceLoader(() => import("@sentropic/h2a-runtime/provider-evidence"));
+// Synchronous on purpose: `createMcpServer` observes the direct parent when a
+// session opens, possibly in the same tick. The port type only admits a promise;
+// the cast goes away once cluster-mesh accepts a synchronous module.
+registerProviderEvidenceLoader((() => requireEsm("@sentropic/h2a-runtime/provider-evidence")) as unknown as ProviderEvidenceLoader);
 registerLaneScopeAdapterLoader(
   async () => (await import("@sentropic/h2a-runtime/lane-scope-adapter")) as unknown as H2aLaneScopeAdapterModulePort);
 registerConductorTrustLoader(() => import("@sentropic/h2a-runtime/conductor-trust"));

@@ -65,7 +65,8 @@ async function assertMcpDelegation(useCentral) {
     if (useCentral) {
       // Exercise the real shim after the native client qualification gate.
       const entry = new URL("../../../node_modules/@sentropic/cluster-mesh/dist/workstation/local/h2a/runtime/mcp-central-shim.js", import.meta.url);
-      writeFileSync(shim, `import { runCentralShim } from ${JSON.stringify(entry.href)};
+      writeFileSync(shim, `import ${JSON.stringify(new URL("../dist/cm-injections.js", import.meta.url).href)};
+import { runCentralShim } from ${JSON.stringify(entry.href)};
 process.exitCode = await runCentralShim({ host: "claude", "auto-open": "true" }, process.env.H2A_ROOT);
 `);
     }

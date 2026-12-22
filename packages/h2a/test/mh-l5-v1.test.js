@@ -106,7 +106,7 @@ for (const version of ['0.98.5', '0.98.6']) {
       const useful = await client.response(1); assert.ok(useful.result); assert.notEqual(useful.result.isError, true);
       assert.equal(fs.readFileSync(config, 'utf8'), configBytes);
       shim = spawnShim(fileURLToPath(new URL('./helpers/mh-l3-shim.mjs', import.meta.url)),
-        [fileURLToPath(new URL('../dist/runtime/mcp-central-shim.js', import.meta.url)), join(dir, 'store'), dir, 'identity-disabled'],
+        [fileURLToPath(new URL('../../../node_modules/@sentropic/cluster-mesh/dist/workstation/local/h2a/runtime/mcp-central-shim.js', import.meta.url)), join(dir, 'store'), dir, 'identity-disabled'],
         { ...process.env, H2A_ROOT: join(dir, 'store') }, dir);
       shim.send(initialize); assert.ok((await shim.response('init')).result);
       shim.send({ jsonrpc: '2.0', id: 'remote', method: 'tools/call', params: { name: 'h2a_discover_instances', arguments: {} } });

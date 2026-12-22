@@ -31,7 +31,7 @@ test("claude_never_builds_a_driver_with_stale_flags_or_targets", async t => {
   `);
   const hook = registerHooks({
     resolve(specifier, context, next) {
-      if (specifier === "./runtime/drive/index.js" && context.parentURL.endsWith("/cli.js"))
+      if (specifier === "@sentropic/cluster-mesh/workstation/local/h2a/runtime/drive/index" && context.parentURL.endsWith("/cli.js"))
         return { shortCircuit: true, url: spy };
       return next(specifier, context);
     }

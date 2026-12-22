@@ -1,4 +1,4 @@
-import { scopedMkdtemp, scopedLaunchEnv } from "@sentropic/h2a-runtime/scoped-temp";
+import { scopedMkdtemp, scopedLaunchEnv } from "../scoped-temp.mjs";
 /**
  * Host-installation convergence for `h2a doctor`.
  *

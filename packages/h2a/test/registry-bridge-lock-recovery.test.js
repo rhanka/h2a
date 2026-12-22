@@ -658,6 +658,7 @@ test("2a concurrency: 24 parallel child processes running serve --auto-upgrade a
       const runnerScript = join(dir, "race-worker.mjs");
       writeFileSync(
         runnerScript,
+        `import ${JSON.stringify(new URL("../dist/cm-injections.js", import.meta.url).href)};\n` +
         `import { cmdRegistryBridge } from ${JSON.stringify(fileURLToPath(new URL("../../../node_modules/@sentropic/cluster-mesh/dist/workstation/local/h2a/registry/cli-registry.js", import.meta.url)))};\n` +
         `let stdout = "", stderr = "";\n` +
         `const code = await cmdRegistryBridge([\n` +

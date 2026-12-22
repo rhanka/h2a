@@ -1,5 +1,6 @@
 import "./cm-injections.js";
-import { tmuxSocketEnv } from "@sentropic/h2a-runtime/scoped-temp";
+import { registerMcpServe, type McpServeFn } from "@sentropic/cluster-mesh/workstation/local/h2a";
+import { tmuxSocketEnv } from "./scoped-temp.mjs";
 import { inspectTempUsage } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/temp-usage";
 /**
  * `h2a` CLI dispatcher — stable JSON output contract + exit-code table (DEC-034).
@@ -2463,6 +2464,11 @@ export function cmdPresenceReap(
   );
   return 0;
 }
+
+// `openCentralAttachment` requires `onServer` to run synchronously inside this
+// call: replace the lazy wrapper of cm-injections with the function itself as
+// soon as this module evaluates. (Hoisted declaration; see cm-injections.ts.)
+registerMcpServe(runMcpServe as McpServeFn);
 
 export async function runMcpServe(
   flags: Record<string, string>,

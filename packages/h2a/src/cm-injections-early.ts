@@ -10,9 +10,8 @@
  * only dependencies are the seam registry and the provider leaves — never
  * from the main composition root, whose own dependency subtree evaluates
  * copied modules first. `cm-injections.ts` imports this module first;
- * registration here is fully synchronous (the webjobs leaves are small
- * static modules, exactly as the pre-move subcontractor code imported
- * them). Port types widen host payloads where the real implementations
+ * registration here is fully synchronous (the webjobs leaves load on first
+ * use, because the h2a-runtime peer may be absent). Port types widen host payloads where the real implementations
  * are narrower; the pass-through adapter only re-types the boundary.
  */
 import { dirname, join } from "node:path";
@@ -25,20 +24,28 @@ import {
   registerWebjobsAuth,
   registerWebjobsProc,
 } from "@sentropic/cluster-mesh/workstation/local/h2a";
-import * as webjobs from "@sentropic/h2a-runtime/subcontractors/webjobs";
-import * as webjobsAuth from "@sentropic/h2a-runtime/subcontractors/webjobs-auth";
-import * as webjobsProc from "@sentropic/h2a-runtime/subcontractors/webjobs-proc";
+import { requireEsm } from "./require-esm.js";
 import { TRACK_READ_TOOL_DESCRIPTORS, callTrackReadTool } from "@sentropic/track/mcp";
 
 // Seam 18 (P8b): real h2a package-root asset/entrypoint paths. This
 // module compiles to `dist/cm-injections-early.js`, so the installed
 // `@sentropic/h2a` root (holding `dist/`, `focus-kit/`, `registry/`,
 // `vendor/`, `focus-app/`) is one level up.
-registerHostPaths(hostPathsFromPackageRoot(join(dirname(fileURLToPath(import.meta.url)), "..")));
+const packageRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
+registerHostPaths({
+  ...hostPathsFromPackageRoot(packageRoot),
+  // Focus build workers are fresh Node processes: this preload registers the
+  // same seams there before the worker entry evaluates.
+  workerPreload: join(packageRoot, "dist", "cm-injections.js"),
+});
 registerTrackMcp({
   descriptors: TRACK_READ_TOOL_DESCRIPTORS,
   callTool: (source, name, args) => callTrackReadTool(source as Parameters<typeof callTrackReadTool>[0], name, args),
 });
-registerWebjobs(webjobs);
-registerWebjobsAuth(webjobsAuth);
-registerWebjobsProc(webjobsProc);
+// The core must start without the h2a-runtime peer: load these leaves on first
+// property access, never at registration.
+const lazyModule = <T extends object>(specifier: string): T =>
+  new Proxy({} as T, { get: (_target, name) => Reflect.get(requireEsm<T>(specifier), name) });
+registerWebjobs(lazyModule("@sentropic/h2a-runtime/subcontractors/webjobs"));
+registerWebjobsAuth(lazyModule("@sentropic/h2a-runtime/subcontractors/webjobs-auth"));
+registerWebjobsProc(lazyModule("@sentropic/h2a-runtime/subcontractors/webjobs-proc"));

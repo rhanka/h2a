@@ -23,7 +23,7 @@ test('32 real shims should retain their PIDs and activations across 20 transport
     const status = async () => (await authenticatedHttpRequest(source.markerPath, m, new URL('/_h2a-central/status', m.endpoint))).json();
     for (let i = 0; i < 32; i++) {
       const shim = spawnShim(fileURLToPath(new URL('./helpers/mh-l3-shim.mjs', import.meta.url)),
-        [fileURLToPath(new URL('../dist/runtime/mcp-central-shim.js', import.meta.url)), root, runtime, 'identity-disabled'],
+        [fileURLToPath(new URL('../../../node_modules/@sentropic/cluster-mesh/dist/workstation/local/h2a/runtime/mcp-central-shim.js', import.meta.url)), root, runtime, 'identity-disabled'],
         { ...process.env, H2A_ROOT: root, XDG_RUNTIME_DIR: runtime, CLAUDE_CODE_SESSION_ID: 'recovery-' + i }, dir);
       shims.push(shim);
       shim.send({ jsonrpc: '2.0', id: 'init', method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {} } });

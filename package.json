@@ -42,10 +42,6 @@
   "overrides": {
     "@sentropic/engram": {
       "parse5": "8.1.1"
-    },
-    "@sentropic/cluster-mesh": {
-      "@sentropic/engram": "0.33.0",
-      "jose": "^6.0.0"
     }
   }
 }
