@@ -51,7 +51,11 @@
       "count": 1,
       "reason": "session creation reads the provider-evidence module registered in memory (inject-ports); a field read, no I/O"
     },
-    "runtime/mcp/handlers.ts:1416 withLockSync": {
+    "runtime/mcp/handlers.ts:1327 existsSync": {
+      "count": 1,
+      "reason": "withGovernanceTurn: one metadata probe of the writer directory before the asynchronous governance turn; no lock wait"
+    },
+    "runtime/mcp/handlers.ts:1433 withLockSync": {
       "count": 1,
       "reason": "claim tool: registry/.lock advisory lock inside withWriterMutation; bounded by the 25 ms cap, targeted by MR-23..MR-27b"
     },
