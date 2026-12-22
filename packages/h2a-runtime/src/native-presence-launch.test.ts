@@ -96,10 +96,53 @@ describe("B1: startLocalSession (tmux) exports presence wrapper and H2A_NATIVE_P
     expect(newSession).toBeDefined();
     expect(newSession).toContain(tmux.NATIVE_LOCAL_WRAPPER);
     expect(newSession.some(a => a.startsWith("H2A_NATIVE_PTY_SESSION=h2a-"))).toBe(true);
+    // N2: the stamp must ride AFTER the pane command's `env -u` prefix
+    // (which drops the caller's own H2A_NATIVE_PTY_SESSION, and used to
+    // nullify the tmux `-e` stamp), as an `env` assignment.
+    const stampIdx = newSession.findIndex(a => a.startsWith("H2A_NATIVE_PTY_SESSION="));
+    const lastUnsetIdx = newSession.lastIndexOf("-u");
+    expect(stampIdx).toBeGreaterThan(lastUnsetIdx);
+    expect(newSession[stampIdx - 1]).not.toBe("-e");
     const wrapIdx = newSession.indexOf(tmux.NATIVE_LOCAL_WRAPPER);
     expect(newSession[wrapIdx + 2]).toBe(profile);
     expect(newSession[wrapIdx + 3]).toBe("my-lane");
     expect(newSession[wrapIdx + 4]).toMatch(new RegExp(`^${profile}:${UUID_V4.source.slice(1, -1)}$`));
+  });
+
+  it("delivers the pane's own H2A_NATIVE_PTY_SESSION to the CLI despite a foreign caller value (N2)", async () => {
+    const actual = await vi.importActual<typeof import("node:child_process")>("node:child_process");
+    const bin = join(base, "bin");
+    const rt = join(base, "runtime");
+    mkdirSync(bin, { recursive: true });
+    mkdirSync(join(rt, "h2a-mcp-central"), { recursive: true, mode: 0o700 });
+    const fakeCli = join(bin, "fake-cli");
+    writeFileSync(fakeCli, '#!/bin/bash\nprintf "%s" "$H2A_NATIVE_PTY_SESSION" > "$OUT"\nexit 7\n');
+    chmodSync(fakeCli, 0o755);
+    // Central marker present: the companion mcp-serve stays out of the way.
+    writeFileSync(join(rt, "h2a-mcp-central", "marker.json"), JSON.stringify({ protocol: 2 }), { mode: 0o600 });
+
+    tmux.startLocalSession("codex", fakeCli, base, [], "my-lane", "default", { sessionClass: "human" });
+    const newSession = spawnSyncMock.mock.calls.find(c => c[0] === "tmux" && c[1][0] === "new-session")?.[1] as string[];
+    expect(newSession).toBeDefined();
+    const paneArgv = newSession.slice(newSession.indexOf("env"));
+    expect(paneArgv[0]).toBe("env");
+
+    const out = join(base, "cli-out");
+    const r = actual.spawnSync(paneArgv[0]!, paneArgv.slice(1), {
+      encoding: "utf8",
+      cwd: base,
+      env: {
+        PATH: `${bin}:/usr/bin:/bin`,
+        HOME: base,
+        XDG_RUNTIME_DIR: rt,
+        OUT: out,
+        // The caller's own PTY identity: the `env -u` prefix must drop it
+        // and the pane assignment must replace it, never inherit it.
+        H2A_NATIVE_PTY_SESSION: "h2a-foreign-caller",
+      },
+    });
+    expect(r.status).toBe(7);
+    expect(readFileSync(out, "utf8")).toBe("h2a-my-lane");
   });
 });
 
