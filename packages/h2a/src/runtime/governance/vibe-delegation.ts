@@ -106,8 +106,7 @@ function checkDelegation(root: string, lane: string, main: string, ownsSession: 
 /**
  * Sessions already living in the lane. A headless run is dispatched to a whole
  * worktree, so an interactive session there is an occupant the reservation must
- * refuse: two Vibe processes would otherwise share one `.tmp`, one run tree and
- * one MCP-free premise.
+ * refuse: two Vibe processes would otherwise share one `.tmp` and one run tree.
  */
 export function liveWorkspaceSessions(root: string, lane: string): readonly string[] {
   let canonical: string;

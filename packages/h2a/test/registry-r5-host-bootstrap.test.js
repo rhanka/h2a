@@ -54,8 +54,7 @@ args = ["serve"]
 `;
 
 // Operator-disabled interim entry: `h2a host setup --remove` plus a manual
-// `disabled = true`, which Vibe headless delegation relies on
-// (packages/h2a-runtime/src/vibe-headless.ts). Migration must carry it over.
+// `disabled = true`. Migration must carry it over.
 const VIBE_DISABLED_CONFIG = VIBE_DIRECT_CONFIG.replace(
   'args = ["mcp-serve", "--auto-open", "--host", "vibe", "--wake", "auto"]\n',
   'args = ["mcp-serve", "--auto-open", "--host", "vibe", "--wake", "auto"]\ndisabled = true\n'
