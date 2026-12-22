@@ -3,7 +3,8 @@
 // owner decision decision:pr-and-commit-size-2026-12, D1 advisory-commit, 2026-12-19).
 // Prints a GitHub ::warning:: if any non-merge commit adds more than 150 production lines
 // (advisory target, non-blocking). Fails a PR if a merge commit differs from the automatic
-// merge on production-path files (G0 integrity check; stays blocking).
+// merge on production-path files (G0 integrity check; stays blocking), except the exact reviewed
+// merge SHAs listed in ACCEPTED_MERGES of prod-lines-policy.mjs.
 // Production lines = added lines in files outside the excluded classes:
 // tests (*.test.* / *.spec.*, test[s]/__tests__ dirs, test-* harness files),
 // fixtures (fixtures/__fixtures__ dirs), docs (docs dir, *.md/*.rst/...),
@@ -25,7 +26,7 @@ import { readFileSync, realpathSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readInventory, readNumstatZ } from './prod-lines-diff.mjs';
-import { EXEMPTIONS_BLOB } from './prod-lines-policy.mjs';
+import { ACCEPTED_MERGES, EXEMPTIONS_BLOB } from './prod-lines-policy.mjs';
 
 export const MAX_PRODUCTION_LINES = 150;
 export const DEFAULT_EXEMPTIONS_PATH = join(dirname(fileURLToPath(import.meta.url)), 'prod-lines-exemptions.json');
@@ -173,7 +174,8 @@ function checkMergeCommit(sha, parents, cwd) {
     for (const part of diffOut.split('\0')) if (part) changed.add(part);
   }
   const prodPaths = [...changed].filter((p) => isProductionPath(p)).sort();
-  return { sha, merge: true, total: 0, ok: prodPaths.length === 0, prodPaths, files: [] };
+  const accepted = prodPaths.length > 0 && ACCEPTED_MERGES.includes(sha);
+  return { sha, merge: true, total: 0, ok: prodPaths.length === 0 || accepted, accepted, prodPaths, files: [] };
 }
 
 /** Per-commit gate (G0, D1 advisory-commit 2026-12-19): non-merge commits over limit are
@@ -280,7 +282,8 @@ export function main(argv = process.argv.slice(2), env = process.env, blob = nul
     if (result.commits.length > 0) {
       console.log(`Commits checked: ${result.commits.length} (per-commit limit ${result.limit})`);
       for (const c of result.commits) {
-        const tag = c.merge ? (c.ok ? 'merge ok' : `merge diff: ${c.prodPaths.join(', ')}`) : `${c.total} lines`;
+        const mergeTag = c.accepted ? 'merge accepted by reviewed SHA, diff' : 'merge diff';
+        const tag = c.merge ? (c.prodPaths.length === 0 ? 'merge ok' : `${mergeTag}: ${c.prodPaths.join(', ')}`) : `${c.total} lines`;
         console.log(`  ${c.sha.slice(0, 12)}\t${tag}`);
       }
     }
