@@ -306,6 +306,7 @@ import {
   type ProcProcessInfo,
   type TmuxPaneProbeResult,
 } from "./native-terminal/active-writers.js";
+import { isNonClaudePaneTool, refreshPaneConvId, resolvePaneConvId, type PaneStoreFile } from "./pane-session.js";
 import {
   isManagedLocalKind,
   advanceJob,
@@ -320,6 +321,7 @@ import {
   listLocalForLs,
   loadRegistry,
   loadRegistryWithDiagnostics,
+  persistReconciledConvIds,
   probeNativeSession,
   probeTmuxSession,
   recordOwnerStopIntent,
@@ -3034,6 +3036,9 @@ export type ResolveStopTargetMetadataOptions = Readonly<{
     listProcProcesses?: () => readonly ProcProcessInfo[] | undefined;
     listClaudeSessions?: (home: string, env: NodeJS.ProcessEnv) => readonly ClaudeSessionRecord[];
     readProcCwd?: (pid: number) => string | undefined;
+    readFdLinks?: (pid: number) => readonly string[];
+    readStartTime?: (pid: number) => number | undefined;
+    listStoreFiles?: (roots: readonly string[]) => readonly PaneStoreFile[];
     bootTimeMs?: number | undefined;
   }>;
 }>;
@@ -3111,7 +3116,8 @@ export async function resolveStopTargetMetadata(
     }
   }
 
-  if (convId === undefined || cwd === undefined) {
+  const checkNonClaudeLive = isNonClaudePaneTool(matchedRow?.tool);
+  if (convId === undefined || cwd === undefined || checkNonClaudeLive) {
     const rootPids = new Set<number>();
     const paneStartCommands: string[] = [];
     if (matchedRow?.pid !== undefined && Number.isSafeInteger(matchedRow.pid) && matchedRow.pid > 1) {
@@ -3223,6 +3229,24 @@ export async function resolveStopTargetMetadata(
         if (cwd === undefined && best.cwd) {
           cwd = best.cwd;
         }
+      }
+
+      // Source 1b: non-Claude CLIs bound strictly to this pane's PID tree (overrides stale convId on /new).
+      if (checkNonClaudeLive && matchedRow) {
+        const paneConv = resolvePaneConvId({
+          tool: matchedRow.tool,
+          rootPids: sessionPids,
+          ...(cwd !== undefined ? { cwd } : {}),
+          home,
+          env,
+          ...(procList !== undefined ? { procs: procList } : {}),
+          readCwd,
+          ...(probes.readFdLinks !== undefined ? { readFdLinks: probes.readFdLinks } : {}),
+          ...(probes.readStartTime !== undefined ? { readStartTime: probes.readStartTime } : {}),
+          ...(probes.listStoreFiles !== undefined ? { listStoreFiles: probes.listStoreFiles } : {}),
+          ...(bootTimeMs !== undefined ? { bootTimeMs } : {}),
+        });
+        if (paneConv.state === "found") convId = paneConv.convId;
       }
 
       // Source 2: `/proc` argv of Claude processes inside this session tree.
@@ -6665,7 +6689,9 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
         }
         if (args.length === 0) {
           process.stderr.write(
-            `[h2a] cannot resume ${displaySlug}: profile "${profile}" has no verified local resume argv.\n`,
+            !entry.convId
+              ? `[h2a] cannot resume ${displaySlug}: unknown conversation id for ${profile} (refusing to fall back to --last/-c).\n`
+              : `[h2a] cannot resume ${displaySlug}: profile "${profile}" has no verified local resume argv.\n`,
           );
           process.exitCode = 1;
           return;
@@ -8222,6 +8248,10 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
             ...(opts.effort && profile === "muse" ? { effort: opts.effort } : {}),
             ...(enrollmentBare !== undefined ? { bare: enrollmentBare } : {}),
           });
+          if (opts.resume === undefined && isNonClaudePaneTool(profile) && (workerPid ?? pid) !== undefined) {
+            const paneRoot = workerPid ?? pid!;
+            refreshPaneConvId({ id: slug, tool: profile, cwd, pid: paneRoot }, [paneRoot]);
+          }
           const nativeOwnerSocket = launchOwnership?.host === "native"
             ? launchOwnership.sessions.find(owned => owned.name === name)?.socketPath : undefined;
           started.push({
@@ -11686,8 +11716,8 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
         "Hook mode (--hook claude-start|claude-end) is wired by --install-hooks into " +
         "~/.claude/settings.json (idempotent; backs up settings.json.bak.<epoch>) and " +
         "always exits 0 so it can never break the host claude session. " +
-        "codex and muse have no reliable session hook: their sessions are enrolled by `h2a run` " +
-        "and by the restore filesystem-scan fallback. Manual mode: --tool/--cwd/--conv/--pid/--label.",
+        "codex, muse, agy and vibe have no reliable session hook: their sessions are enrolled by `h2a run` " +
+        "and bound to the pane PID/fd/cwd (refreshed on switch/stop). Manual mode: --tool/--cwd/--conv/--pid/--label.",
     )
     .option(
       "--hook <name>",
@@ -11701,7 +11731,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
       "--settings <path>",
       "settings.json path for --install-hooks (default: ~/.claude/settings.json)",
     )
-    .option("--tool <tool>", "manual mode: claude | codex | agy | muse")
+    .option("--tool <tool>", "manual mode: claude | codex | agy | muse | vibe")
     .option(
       "--cwd <dir>",
       "manual mode: session working directory (default: cwd)",
@@ -12465,6 +12495,9 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
             });
             const matchedRow = stopMeta.matchedRow;
             const exactConvId = stopMeta.convId;
+            if (matchedRow && exactConvId && exactConvId !== matchedRow.convId) {
+              try { persistReconciledConvIds(new Map([[matchedRow.id, exactConvId]])); } catch { /* best-effort */ }
+            }
             const resolvedCwd = stopMeta.cwd;
             let stopIntentReceipt: ReturnType<typeof recordOwnerStopIntent>;
             try {
