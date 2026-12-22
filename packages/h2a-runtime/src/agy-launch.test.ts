@@ -156,6 +156,20 @@ describe.each(["native", "tmux"])("Muse bookkeeping on a fake %s host", host => 
     expect(fake.headless).not.toHaveBeenCalled();
   });
 
+  it("starts a non-headless muse launch in a never-trusted folder (Muse keeps its own consent flow)", async () => {
+    vi.stubEnv("H2A_SESSION_HOST", host);
+    const untrusted = join(dir, "never-trusted-interactive");
+    mkdirSync(untrusted, { recursive: true, mode: 0o755 });
+    await main([process.execPath, "h2a", "run", "muse", untrusted, "--name", "muse-interactive",
+      "--prompt-stdin", "--background", "--no-attach", "--no-gw", "--json", "--no-h2a"]);
+    const out = JSON.parse(stdout.mock.calls.map(call => String(call[0])).join(""));
+    expect(out.code, JSON.stringify(out)).not.toBe("cli-workspace-not-trusted");
+    expect(out.state, JSON.stringify(out)).toBe("started");
+    expect(process.exitCode).toBe(0);
+    expect(fake.start).toHaveBeenCalledTimes(1);
+    expect(fake.headless).not.toHaveBeenCalled();
+  });
+
   if (host === "tmux") {
     const sidecarCommand = "h2a mcp-serve --auto-open --host Muse";
     const sidecarEntry = fileURLToPath(new URL("../../h2a/dist/bin.js", import.meta.url));

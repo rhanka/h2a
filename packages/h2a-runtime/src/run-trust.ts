@@ -100,18 +100,22 @@ function failNotTrusted(profile: RunTrustProfile, realDir: string): never {
 }
 
 /**
- * Refuse a launch whose folder the launched CLI does not trust, with the one
- * typed refusal every run mode reports. Only Muse is enforced: its native
- * trust gate kills a headless run with no output and no report, while AGY is
- * already refused by its own preflight and the other profiles' headless CLIs
- * run in an untrusted folder. Never writes trust — registration stays with
- * `ensureRunWorkspaceTrustSync` — so an explicit `untrusted` decision, and a
- * folder that was never trusted in a mode registration does not cover, refuse
- * here instead of dying inside the launched CLI.
+ * Refuse a headless launch whose folder the launched CLI itself would refuse,
+ * with the one typed refusal the run handler reports. Only a headless Muse
+ * launch is enforced: with no terminal to answer its trust prompt, Muse
+ * refuses a folder that was never trusted or is recorded `untrusted`, and
+ * the run dies with no output and no report. Every other launch returns
+ * unread — an interactive or background-PTY Muse keeps its own consent
+ * flow, AGY is already refused by its own preflight, and the other profiles'
+ * headless CLIs run in an untrusted folder — so this assertion never adds a
+ * refusal the launched CLI would not make itself. Never writes trust;
+ * registration stays with `ensureRunWorkspaceTrustSync`.
  */
 export function assertRunWorkspaceTrustedSync(
   profile: string, dir: string, env: Readonly<Record<string, string | undefined>> = process.env,
+  opts: { readonly headless?: boolean } = {},
 ): void {
+  if (opts.headless !== true) return;
   if (coerceCliProfileName(profile) !== "muse") return;
   const realDir = canonicalizeWorkspacePath(dir);
   if (isUnsupportedTrustRoot(realDir, env)) return;
