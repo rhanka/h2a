@@ -67,15 +67,15 @@
       "count": 1,
       "reason": "readiness ACK: best-effort temp cleanup, once per serve start"
     },
-    "runtime/mcp/stdio.ts:1155 readFileSync": {
+    "runtime/mcp/stdio.ts:1152 readFileSync": {
       "count": 1,
       "reason": "cluster-mesh activation: reads the identity signing key once per activation"
     },
-    "runtime/mcp/stdio.ts:1175 readFileSync": {
+    "runtime/mcp/stdio.ts:1172 readFileSync": {
       "count": 1,
       "reason": "activation fallback: reads the identity signing key when not prepared"
     },
-    "runtime/mcp/stdio.ts:1258 readFileSync": {
+    "runtime/mcp/stdio.ts:1252 readFileSync": {
       "count": 1,
       "reason": "activation fallback, second site: reads the identity signing key when not prepared"
     },
