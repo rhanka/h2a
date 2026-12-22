@@ -354,7 +354,7 @@ register(${JSON.stringify(hookPath)}, import.meta.url);
       `the registry-bridge fast path must not load the heavy modules, loaded: ${heavy.join(', ')}`);
     // Sanity: the fast path DID load its own modules (the tracker works and
     // the bridge really ran) — cli-registry.js must be present.
-    assert.ok(loaded.some(url => /\/dist\/registry\/cli-registry\.js$/.test(url)),
+    assert.ok(loaded.some(url => /\/registry\/cli-registry\.js$/.test(url)),
       'the fast path must load cli-registry.js (tracker sanity)');
   });
 });

@@ -68,7 +68,7 @@ test('should keep preparatory readOnly opens pure and reject every mutating meth
 
 test('should resolve flock from the fixed allow-list and never from PATH', () => {
   assert.deepEqual([...MUTATION_FLOCK_TOOLS],['/usr/bin/flock','/bin/flock']);
-  const source=fs.readFileSync(new URL('../dist/runtime/handover/mutation.js',import.meta.url),'utf8');
+  const source=fs.readFileSync(new URL('../../../node_modules/@sentropic/cluster-mesh/dist/workstation/local/h2a/runtime/handover/mutation.js',import.meta.url),'utf8');
   assert.ok(!source.includes('process.env.PATH'));
   const system=resolveMutationFlock();
   assert.ok(MUTATION_FLOCK_TOOLS.includes(system));

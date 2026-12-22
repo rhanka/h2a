@@ -44,6 +44,9 @@ try {
   const { readCentralMcpMarker } = await import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central-discovery");
   const { inspectFirstInitialize } = await import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central-initialize");
   const { isSupportedCentralHost, qualifiedHostInitialize } = await import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central-qualification");
+  // A central started here activates attachments through runMcpServe, which
+  // must be registered synchronously by cli.ts (see cm-injections.ts).
+  if (argv[0] === "mcp-central-precheck") await import("./cli.js");
   if (argv[0] === "mcp-central-precheck" && flags.unmanaged === "true") {
     // Isolated trial of an unmanaged (npm -g) payload: disposable root and
     // runtime base, admissions closed, health + catalogue + protocol checked.

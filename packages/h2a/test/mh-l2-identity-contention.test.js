@@ -87,7 +87,7 @@ for (const exhausted of [false, true]) {
       // A real, owned child holds the same OFD lock used by the worker. No
       // production timeout or lock implementation is replaced for this repro.
       const holderPath = join(f.directory, 'holder.mjs');
-      const mutation = new URL('../dist/runtime/handover/mutation.js', import.meta.url).href;
+      const mutation = new URL('../../../node_modules/@sentropic/cluster-mesh/dist/workstation/local/h2a/runtime/handover/mutation.js', import.meta.url).href;
       fs.writeFileSync(holderPath, `import { mutationLock } from ${JSON.stringify(mutation)};
         mutationLock(process.argv[2], () => { process.send('locked');
           Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 7000); });
@@ -95,7 +95,7 @@ for (const exhausted of [false, true]) {
       holder = fork(holderPath, [writerDirectory(f.root)], { stdio: ['ignore', 'ignore', 'pipe', 'ipc'] });
       holderClosed = once(holder, 'close');
       assert.equal((await Promise.race([once(holder, 'message'), holderClosed.then(() => { throw new Error('lock holder exited before readiness'); })]))[0], 'locked');
-      worker = fork(fileURLToPath(new URL('../dist/runtime/identity/worker.js', import.meta.url)), [], {
+      worker = fork(fileURLToPath(new URL('../../../node_modules/@sentropic/cluster-mesh/dist/workstation/local/h2a/runtime/identity/worker.js', import.meta.url)), [], {
         env: { ...process.env, CLAUDE_CODE_SESSION_ID: 'mh-l2-contention' }, stdio: ['ignore', 'ignore', 'pipe', 'ipc']
       });
       workerClosed = once(worker, 'close');

@@ -1,4 +1,6 @@
 import "./cm-injections.js";
+// startCentralMcpServer needs the synchronous runMcpServe registration of cli.ts.
+import "./cli.js";
 
 export {
   createClusterMeshMessaging,

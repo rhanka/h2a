@@ -413,7 +413,9 @@ async function buildPayload(root, { buildId, managedRoot, releaseVersion, packag
     const filename = join(root, corePath, path), plugin = json(filename);
     plugin.version = releaseVersion; write(filename, plugin);
   }
-  cpSync(join(repo, 'packages/h2a/src/runtime/mcp/transport/UPSTREAM.md'),
+  // Only for a payload that still carries the vendored transport itself.
+  const transportNotice = join(repo, 'packages/h2a/src/runtime/mcp/transport/UPSTREAM.md');
+  if (existsSync(transportNotice)) cpSync(transportNotice,
     join(root, corePath, 'dist/runtime/mcp/transport/UPSTREAM.md'));
   const version = release ? releaseVersion : '0.98.7-mh-l1.0';
   const pkg = { ...(release ? records.get('') : { name: '@sentropic/h2a-mh-l1-prototype', private: true,
