@@ -49,12 +49,15 @@ describe("B1: buildLocalWrapperCommand exports native launch bindings for non-Cl
       terminateOnAgentExit: true,
     });
     expect(structured[2]).toBe(tmux.NATIVE_STRUCTURED_LOCAL_WRAPPER);
+    // Helper order (buildLocalWrapperCommand): command lands in $0, then the
+    // presence triple (profile, name, binding) in $1..$3 — exactly what
+    // NATIVE_PRESENCE_PRELUDE reads before `cli="$0"`, as the B2 tests below
+    // prove by executing the wrapper with this argv shape.
     expect(structured[3]).toBe(profile);
-    expect(structured[4]).toBe("lane-x");
-    expect(structured[5]).toBe(profile);
-    expect(structured[6]).toBe("lane-x");
-    expect(structured[7]).toBe(`${profile}:resume:conv-123`);
-    expect(structured.slice(8)).toEqual(["--flag"]);
+    expect(structured[4]).toBe(profile);
+    expect(structured[5]).toBe("lane-x");
+    expect(structured[6]).toBe(`${profile}:resume:conv-123`);
+    expect(structured.slice(7)).toEqual(["--flag"]);
   });
 
   it("leaves claude on plain wrappers without presence args", () => {
