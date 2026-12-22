@@ -278,13 +278,29 @@ describe("assertRunWorkspaceTrustedSync", () => {
 
   it("refuses a never-trusted muse folder with the typed message, then passes once rc.17 registration covers it", () => {
     const { ws, startLockPath, env } = makeSandbox();
-    const error = refusal(() => assertRunWorkspaceTrustedSync("muse", ws, env));
+    const error = refusal(() => assertRunWorkspaceTrustedSync("muse", ws, env, { headless: true }));
     expect(error.code).toBe("cli-workspace-not-trusted");
     expect(error.message).toBe(`muse does not trust workspace ${ws}`);
     expect(error.hint).toBe(`run \`h2a trust muse ${ws}\`, then retry`);
 
     expect(ensureRunWorkspaceTrustSync("muse", ws, env, { startLockPath })?.changed).toBe(true);
-    expect(() => assertRunWorkspaceTrustedSync("muse-code", ws, env)).not.toThrow();
+    expect(() => assertRunWorkspaceTrustedSync("muse-code", ws, env, { headless: true })).not.toThrow();
+  });
+
+  it("never refuses a non-headless muse launch, whatever the recorded decision, unread", () => {
+    const { xdgConfig, ws, env } = makeSandbox();
+    expect(() => assertRunWorkspaceTrustedSync("muse", ws, env)).not.toThrow();
+    expect(() => assertRunWorkspaceTrustedSync("muse", ws, env, { headless: false })).not.toThrow();
+
+    const file = join(xdgConfig, "muse", "trust.json");
+    mkdirSync(join(xdgConfig, "muse"), { recursive: true });
+    writeFileSync(file, JSON.stringify({ schema_version: 1, projects: { [ws]: { decision: "untrusted" } } }));
+    expect(() => assertRunWorkspaceTrustedSync("muse", ws, env)).not.toThrow();
+    expect(() => assertRunWorkspaceTrustedSync("muse", ws, env, { headless: false })).not.toThrow();
+
+    writeFileSync(file, "{ FICTITIOUS_SENTINEL_VALUE ");
+    expect(() => assertRunWorkspaceTrustedSync("muse", ws, env)).not.toThrow();
+    expect(() => assertRunWorkspaceTrustedSync("muse", ws, env, { headless: false })).not.toThrow();
   });
 
   it("keeps refusing a sticky muse untrusted decision that registration must not override", () => {
@@ -293,14 +309,14 @@ describe("assertRunWorkspaceTrustedSync", () => {
     mkdirSync(join(xdgConfig, "muse"), { recursive: true });
     writeFileSync(file, JSON.stringify({ schema_version: 1, projects: { [ws]: { decision: "untrusted" } } }));
     expect(ensureRunWorkspaceTrustSync("muse", ws, env, { startLockPath })?.changed).toBe(false);
-    expect(refusal(() => assertRunWorkspaceTrustedSync("muse", ws, env)).code).toBe("cli-workspace-not-trusted");
+    expect(refusal(() => assertRunWorkspaceTrustedSync("muse", ws, env, { headless: true })).code).toBe("cli-workspace-not-trusted");
   });
 
   it("passes protected roots and profiles with no silent-death trust gate, unread", () => {
     const { home, ws, env } = makeSandbox();
-    expect(() => assertRunWorkspaceTrustedSync("muse", home, env)).not.toThrow();
+    expect(() => assertRunWorkspaceTrustedSync("muse", home, env, { headless: true })).not.toThrow();
     for (const profile of ["agy", "codex", "claude", "vibe", "shell"]) {
-      expect(() => assertRunWorkspaceTrustedSync(profile, ws, env)).not.toThrow();
+      expect(() => assertRunWorkspaceTrustedSync(profile, ws, env, { headless: true })).not.toThrow();
     }
   });
 
@@ -308,7 +324,7 @@ describe("assertRunWorkspaceTrustedSync", () => {
     const { xdgConfig, ws, env } = makeSandbox();
     mkdirSync(join(xdgConfig, "muse"), { recursive: true });
     writeFileSync(join(xdgConfig, "muse", "trust.json"), "{ FICTITIOUS_SENTINEL_VALUE ");
-    const error = refusal(() => assertRunWorkspaceTrustedSync("muse", ws, env));
+    const error = refusal(() => assertRunWorkspaceTrustedSync("muse", ws, env, { headless: true }));
     expect(error.code).toBe("cli-trust-config-unreadable");
     expect(error.message).not.toContain("FICTITIOUS_SENTINEL_VALUE");
   });
