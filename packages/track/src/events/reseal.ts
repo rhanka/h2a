@@ -1,4 +1,4 @@
-import { contentHashOf, stripFrame } from './frame.js'
+import { contentHashOf, eventIdentity, stripFrame } from './frame.js'
 import type { Sha256, TrackEvent, Ulid } from './types.js'
 import { validate } from './validate.js'
 
@@ -20,7 +20,7 @@ export interface ResealResult {
   events: number
   /** Number of events whose integrity frame (`seq` and/or `prevHash`) was rewritten by the reseal. */
   resealed: number
-  /** Number of exact duplicate lines (same `id`, same `contentHash`) collapsed — first kept. */
+  /** Number of exact duplicate lines (same identity, same `contentHash`) collapsed — first kept. */
   deduplicated: number
 }
 
@@ -56,26 +56,32 @@ export function resealEvents(
     const expected = contentHashOf(stripFrame(e))
     if (e.contentHash !== expected) {
       throw new IntegrityError(
-        `reseal: content-hash mismatch at index ${i} (event ${e.id}): stored ${e.contentHash}, ` +
+        `reseal: content-hash mismatch at index ${i} (event ${eventIdentity(e)}): stored ${e.contentHash}, ` +
           `core hashes ${expected} — refusing to reseal a tampered event`,
       )
     }
   }
 
-  // Step 2 — idempotent duplicate-line collapse (same id + same contentHash ⇒ keep the first).
-  const firstHashById = new Map<Ulid, Sha256>()
+  // Step 2 — idempotent duplicate-line collapse (same identity + same contentHash ⇒ keep the
+  // first). Identity is `eventIdentity` (`id` when present, else `contentHash`): keying by the
+  // raw `id` collapsed every legacy id-less event under `undefined` and refused the second
+  // distinct core as a divergent duplicate. An exact duplicate id-less line shares its hash-derived
+  // identity AND its hash, so it still collapses; distinct id-less cores have distinct hashes and
+  // never collide. A real `id` reused with divergent content still refuses fail-closed.
+  const firstHashByIdentity = new Map<string, Sha256>()
   const unique: TrackEvent[] = []
   let deduplicated = 0
   for (const e of events) {
-    const known = firstHashById.get(e.id)
+    const identity = eventIdentity(e)
+    const known = firstHashByIdentity.get(identity)
     if (known === undefined) {
-      firstHashById.set(e.id, e.contentHash)
+      firstHashByIdentity.set(identity, e.contentHash)
       unique.push(e)
     } else if (known === e.contentHash) {
       deduplicated += 1
     } else {
       throw new IntegrityError(
-        `reseal: duplicate-event-id ${e.id} with divergent content (${known} vs ${e.contentHash}) ` +
+        `reseal: duplicate-event-id ${identity} with divergent content (${known} vs ${e.contentHash}) ` +
           `— refusing to reseal`,
       )
     }
