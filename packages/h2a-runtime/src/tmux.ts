@@ -1374,6 +1374,7 @@ function buildLocalAgentCommand(
   sessionClass: SessionClass | undefined,
   terminateOnAgentExit: boolean,
   resumeId: string | undefined,
+  ptySessionName: string,
 ): string[] {
   const isAgy = profile === "agy" || classifyCliCommand([command, ...args]) === "agy";
   const scopedCliArgs = isAgy
@@ -1382,6 +1383,13 @@ function buildLocalAgentCommand(
   const [execCmd, ...execRest] = scopedCliArgs;
   return [
     ...anthopicEnvUnsetCommandPrefix(),
+    // Stamp the pane's OWN PTY identity AFTER the `env -u` prefix: the
+    // prefix drops the caller's H2A_NATIVE_PTY_SESSION (and would drop a
+    // tmux `-e` stamp the same way), so the assignment must ride on the
+    // `env` invocation itself for the wrapper to receive it.
+    ...(NATIVE_PRESENCE_PROFILES.has(profile)
+      ? [`H2A_NATIVE_PTY_SESSION=${ptySessionName}`]
+      : []),
     ...buildLocalWrapperCommand({
       profile,
       command: execCmd!,
@@ -1423,14 +1431,13 @@ export function respawnLocalSessionPane(
   const agentPane = resolveAgentPane(session);
   if (!agentPane) throw new Error(`tmux session ${session} has no live agent pane`);
   const agentCommand = buildLocalAgentCommand(
-    profile, command, effectiveCwd, args, label, slug, sessionClass, terminateOnAgentExit, launchMetadata.resumeId,
+    profile, command, effectiveCwd, args, label, slug, sessionClass, terminateOnAgentExit, launchMetadata.resumeId, session,
   );
   const observeProvider = providerLaunch(profile, command, args, effectiveCwd, session, sessionClass ?? "background");
   const respawned = tmuxSync(
     [
       "respawn-pane", "-k", "-t", agentPane, "-c", effectiveCwd,
       ...(isAgy ? ["-e", `PWD=${effectiveCwd}`] : []),
-      ...(NATIVE_PRESENCE_PROFILES.has(profile) ? ["-e", `H2A_NATIVE_PTY_SESSION=${session}`] : []),
       ...tmuxEnvironmentArgs(sessionClass),
       ...tmuxTempEnvironmentArgs(effectiveCwd, session),
       ...agentCommand,
@@ -1503,9 +1510,8 @@ export function startLocalSession(
   }
 
   const observeProvider = providerLaunch(profile, command, args, effectiveCwd, name, sessionClass ?? "background");
-  const advertisePresence = NATIVE_PRESENCE_PROFILES.has(profile);
   const agentCommand = buildLocalAgentCommand(
-    profile, command, effectiveCwd, args, label, slug, sessionClass, terminateOnAgentExit, launchMetadata.resumeId,
+    profile, command, effectiveCwd, args, label, slug, sessionClass, terminateOnAgentExit, launchMetadata.resumeId, name,
   );
   // Interactive end-record (muse-v0-wave2-fix, extended to vibe): structured
   // interactive launches (terminateOnAgentExit) get a durable run-state dir; the
@@ -1526,7 +1532,6 @@ export function startLocalSession(
         "-F",
         "#{pane_id}",
         ...(isAgy ? ["-e", `PWD=${effectiveCwd}`] : []),
-        ...(advertisePresence ? ["-e", `H2A_NATIVE_PTY_SESSION=${name}`] : []),
         ...tmuxEnvironmentArgs(sessionClass),
         ...tmuxTempEnvironmentArgs(effectiveCwd, name),
         ...(exitRecordDir ? ["-e", `H2A_EXIT_RECORD_DIR=${exitRecordDir}`] : []),
@@ -1578,7 +1583,6 @@ export function startLocalSession(
           "-c",
           effectiveCwd,
           ...(isAgy ? ["-e", `PWD=${effectiveCwd}`] : []),
-          ...(advertisePresence ? ["-e", `H2A_NATIVE_PTY_SESSION=${name}`] : []),
           ...tmuxEnvironmentArgs(sessionClass),
           ...tmuxTempEnvironmentArgs(effectiveCwd, name),
           ...agentCommand,
