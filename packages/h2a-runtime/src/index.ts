@@ -46,7 +46,7 @@ import {
   type PaneGuardMode,
 } from "./onboarding-core.js";
 import { checkProfileTrustPreflightSync, trustPreflightArgs, type ProfileTrustPreflight } from "./trust-preflight.js";
-import { ensureRunWorkspaceTrustSync } from "./run-trust.js";
+import { assertRunWorkspaceTrustedSync, ensureRunWorkspaceTrustSync } from "./run-trust.js";
 
 /** A trust refusal is reported once, on the host's stderr, with the run-failure JSON when asked for it. */
 function reportTrustRefusal(error: unknown, opts: { json?: boolean | undefined; name?: string | undefined }, cwd: string): boolean {
@@ -7860,6 +7860,15 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
           }
           if (autoTrustRun && !autoTrusted) {
             ensureRunWorkspaceTrustSync(profile, cwd, process.env);
+          }
+          // A headless launch in a folder the CLI does not trust must refuse
+          // here, once, with the run-failure report below: it otherwise dies
+          // inside the launched CLI with no report at all. Other launches
+          // keep the CLI's own consent flow and gain no new refusal. A grant,
+          // ledger or settings-override coverage already authorizes the
+          // folder without a native entry.
+          if (!trustPreflight || (trustPreflight.coverage === "native" && !trustPreflight.needsSettingsOverride)) {
+            assertRunWorkspaceTrustedSync(profile, cwd, process.env, { headless: opts.headless === true });
           }
         } catch (error) {
           if (!reportTrustRefusal(error, opts, cwd)) throw error;
