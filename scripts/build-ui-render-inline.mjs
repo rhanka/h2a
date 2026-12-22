@@ -1,4 +1,6 @@
 /** DS §8.3 pilot derivatives. Original vendored bytes remain untouched. */
+// The assets are read through a host seam: register the seams first.
+import "../packages/h2a/dist/cm-injections.js";
 import { build } from "esbuild";
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
