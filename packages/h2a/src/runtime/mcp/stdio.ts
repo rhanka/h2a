@@ -551,6 +551,8 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
   // becomes available after asynchronous activation is picked up with no rebuild.
   let liveClusterMesh: H2aClusterMeshMessaging | undefined;
   let liveSendContext: H2ASendSigner | undefined = options.sendContext;
+  // Seals the row an activation is opening; `h2a_send` still waits for `liveSendContext`.
+  let openingSigner: H2ASendSigner | undefined;
   // Forward reference to the identity controller; assigned below when the
   // deferred identity path is used. The server guards signed/mutating tools by
   // reading its state on every call.
@@ -627,6 +629,7 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
     delegationContext: () => delegation ?? launchedDelegation(),
     sessions: {
       autoHeartbeat: true,
+      sealSigner: () => openingSigner ?? liveSendContext,
       // One line per backoff window, not per tick: `suppressed` is how many
       // consecutive attempts that window folded into this line. `heartbeat_recovered`
       // closes the window instead of opening another one.
@@ -1193,6 +1196,7 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
       const cfg = activation.buildAutoOpen(identity);
       if (cfg.instance !== identity.instance) return { ok: false, cause: "session_open_failed", message: "activation identity mismatch" };
       let sessionId: string;
+      openingSigner = privateKeyPem === undefined ? undefined : { instance: cfg.instance, privateKeyPem };
       try {
         sessionId = openAutoOpenSession(cfg);
       } catch (err) {
@@ -1201,6 +1205,8 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
           cause: "session_open_failed",
           message: err instanceof Error ? err.message : String(err)
         };
+      } finally {
+        openingSigner = undefined;
       }
       autoOpenedSessionId = sessionId;
       // F1: if any later activation step fails, roll ALL partial work back so a
@@ -1273,6 +1279,7 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
       const cfg = activation.buildAutoOpen(identity);
       if (cfg.instance !== identity.instance) return { ok: false, cause: "session_open_failed", message: "activation identity mismatch" };
       let sessionId: string;
+      openingSigner = privateKeyPem === undefined ? undefined : { instance: cfg.instance, privateKeyPem };
       try {
         sessionId = await openAutoOpenSessionAsync(cfg);
       } catch (err) {
@@ -1281,6 +1288,8 @@ export function runMcpStdio(options: RunMcpStdioOptions): Promise<void> {
           cause: "session_open_failed",
           message: err instanceof Error ? err.message : String(err)
         };
+      } finally {
+        openingSigner = undefined;
       }
       const rollbackAsync = async (): Promise<void> => {
         try {
