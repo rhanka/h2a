@@ -7,6 +7,7 @@ import { join, resolve } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
+import { MOVED_ROOT, readMoved } from "../../../scripts/moved-source.mjs";
 import { sharedPackCandidates } from "./helpers/shared-pack-candidates.mjs";
 
 const root = fileURLToPath(new URL("../../../", import.meta.url));
@@ -38,7 +39,9 @@ function isTest(file) {
 
 test("T-guard: no code outside tests depends on the separate lock seam", () => {
   const tracked = execFileSync("git", ["ls-files", "-z"], { cwd: root, encoding: "utf8" }).split("\0");
-  assert.ok(tracked.includes("packages/h2a/src/runtime/local-files/succession-lock.ts"), "the source inventory must include the real lock implementation, never pass on an empty index");
+  assert.ok(tracked.includes("packages/h2a/src/cm-injections.ts"), "the source inventory must include the real h2a sources, never pass on an empty index");
+  // The lock implementation itself ships in cluster-mesh; its tree is walked below.
+  assert.match(readMoved("runtime/local-files/succession-lock.ts"), /^export /m);
   const found = [];
   for (const file of tracked) {
     if (!/\.[cm]?[jt]sx?$/.test(file) || isTest(file)) continue;
@@ -90,6 +93,7 @@ test("T-guard: dist, the npm pack tarball and package exports cannot load the se
     }
   }
   walk(dist);
+  walk(join(root, MOVED_ROOT));
   const packed = mkdtempSync(join(tmpdir(), "h2a-seam-pack-"));
   const children = [], originalSpawn = cp.spawn;
   cp.spawn = function(...args) { const child = originalSpawn.apply(this, args); children.push({ child, closed: new Promise(resolve => child.once("close", resolve)) }); return child; };
@@ -127,14 +131,14 @@ test("T-guard: dist, the npm pack tarball and package exports cannot load the se
   }
   assert.deepEqual(Object.keys(manifest.exports), [".", "./agy-claude", "./registry/manifest", "./registry/definitions"]);
   assert.deepEqual(manifest.exports["./registry/manifest"], {
-    types: "./dist/registry/manifest.d.ts", import: "./dist/registry/manifest.js"
+    types: "./dist/registry-manifest.d.ts", import: "./dist/registry-manifest.js"
   });
   assert.deepEqual(manifest.exports["./registry/definitions"], {
-    types: "./dist/registry/definitions.d.ts", import: "./dist/registry/definitions.js"
+    types: "./dist/registry-definitions.d.ts", import: "./dist/registry-definitions.js"
   });
   assert.deepEqual(manifest.exports["./agy-claude"], {
-    types: "./dist/runtime/agy-claude.d.ts",
-    import: "./dist/runtime/agy-claude.js"
+    types: "./dist/agy-claude.d.ts",
+    import: "./dist/agy-claude.js"
   });
   const agyContract = await import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/agy-claude");
   assert.equal(typeof agyContract.normalizeAgyEffort, "function");

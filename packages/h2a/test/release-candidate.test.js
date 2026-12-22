@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFile, spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import http from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -162,6 +162,37 @@ test('stable prepare leaves both smoke pins on their trains', t => {
   assert.match(smoke, /^const PINNED_RUNTIME_VERSION = '0\.98\.6'$/m)
   assert.match(smoke, /^const PINNED_FOCUS_VERSION = '0\.5\.0'$/m)
   assert.match(smoke, /^const PINNED_CLI_VERSION = '0\.6\.0'$/m)
+})
+
+test('prepare refuses a missing shipped-entry digest table and restamps an existing one', t => {
+  const f = fixture(t)
+  const table = join(f.root, 'packages/h2a/src/registry/shipped-entry-digests.ts')
+  const entries = name => join(f.root, 'packages', name, 'registry/entries.v1.json')
+  for (const name of ['h2a', 'track']) {
+    mkdirSync(join(f.root, 'packages', name, 'registry'))
+    writeFileSync(entries(name), JSON.stringify({ entries: [{ id: 'sentropic.' + name,
+      publisher: { packageName: '@sentropic/' + name, packageVersion: '0.98.6' } }] }))
+  }
+  const refused = f.invoke('prepare')
+  assert.notEqual(refused.status, 0, refused.stdout)
+  assert.match(refused.stderr, /packages\/h2a\/src\/registry\/shipped-entry-digests\.ts is missing/)
+  assert.match(refused.stderr, /generate-registry-entries\.mjs/)
+  assert.equal(existsSync(table), false, 'a refusal must not create the table')
+
+  const g = fixture(t)
+  const present = join(g.root, 'packages/h2a/src/registry/shipped-entry-digests.ts')
+  mkdirSync(join(present, '..'), { recursive: true })
+  writeFileSync(present, 'stale table\n')
+  for (const name of ['h2a', 'track']) {
+    mkdirSync(join(g.root, 'packages', name, 'registry'))
+    writeFileSync(join(g.root, 'packages', name, 'registry/entries.v1.json'), readFileSync(entries(name)))
+  }
+  const stamped = g.invoke('prepare')
+  assert.equal(stamped.status, 0, stamped.stdout + stamped.stderr)
+  const text = readFileSync(present, 'utf8')
+  assert.doesNotMatch(text, /stale table/)
+  for (const name of ['h2a', 'track']) assert.match(text, new RegExp(
+    `"sentropic\\.${name}", \\{ id: "sentropic\\.${name}", packageName: "@sentropic/${name}", packageVersion: "0\\.98\\.6-rc\\.1", digest: "[0-9a-f]{64}"`))
 })
 
 test('RC prepare fails closed when the focus pin drifts, before writing any manifest', t => {

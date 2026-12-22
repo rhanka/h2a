@@ -45,6 +45,7 @@ import { defaultTrustLedgerPath, recordTrustGrantSync, revokeTrustGrantsSync } f
 // RED: the module does not exist yet.
 import { checkProfileTrustPreflightSync, hasActiveProfileGrantSync, trustPreflightArgs } from "../../h2a-runtime/dist/trust-preflight.js";
 import { main } from "../../h2a-runtime/dist/index.js";
+import { readMoved } from "../../../scripts/moved-source.mjs";
 
 const PROFILES = ["codex", "muse", "claude", "vibe", "agy"];
 const NATIVE_PROFILES = ["codex", "muse", "claude", "vibe"];
@@ -602,7 +603,7 @@ test("a CLI headless Vibe run is refused by the same preflight before it creates
 
 test("wiring: the runtime preflights every profile and never gates the exact-folder override on headless", () => {
   const runtimeIndex = readFileSync(join(REPO_ROOT, "packages", "h2a-runtime", "src", "index.ts"), "utf8");
-  const mcpServer = readFileSync(join(REPO_ROOT, "packages", "h2a", "src", "runtime", "mcp", "server.ts"), "utf8");
+  const mcpServer = readMoved("runtime/mcp/server.ts");
   assert.ok(
     (runtimeIndex.match(/checkProfileTrustPreflightSync\(/g) ?? []).length >= 4,
     "every runtime launch path asks the five-profile preflight",

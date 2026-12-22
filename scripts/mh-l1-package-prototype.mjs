@@ -434,14 +434,15 @@ async function buildPayload(root, { buildId, managedRoot, releaseVersion, packag
   // Single-mesh gate: fail the build here instead of shipping a divergent
   // image the 0.25.0 guard would refuse at runtime.
   assertSingleHoistedMesh(records);
+  const transport = `${top.get('@sentropic/cluster-mesh')}/dist/workstation/local/h2a/runtime/mcp/transport/streamable-http.js`;
   write(join(root, 'npm-shrinkwrap.json'), lock);
   if (release) write(join(root, 'payload-build.json'), { schemaVersion: 1, buildId, packageName, packageVersion: version,
-    coreVersion, runtimeVersion, transport: atCore('dist/runtime/mcp/transport/streamable-http.js'),
+    coreVersion, runtimeVersion, transport,
     nativeRecipeDigest: native.toolchainDigest, nativeArchiveDigest: native.archiveDigest });
   else write(join(root, 'prototype.json'), { schemaVersion: 1, buildId, releaseQualified: false,
     installationLayout: 'prototype-unmanaged', closureQualification: 'dependency-snapshot-only',
     installerProfile: { npmUmask: '022', processUmask: '022' },
-    coreVersion, runtimeVersion, transport: atCore('dist/runtime/mcp/transport/streamable-http.js'),
+    coreVersion, runtimeVersion, transport,
     remainingGates: ['closed-late-import-graph-U12', 'pinned-native-toolchain-U10', 'final-0.98.6-byte-freeze-U13', 'real-Claude-MH-L8'] });
   // npm's tar/install path normalizes modes. Describe those actual payload
   // modes before hashing; an installed payload must match, not just repeat.

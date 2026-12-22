@@ -20,13 +20,16 @@
  *
  * The fixture files hold the exact first entries of those releases'
  * registry/entries.v1.json, so provisionBridgeLock pins the exact
- * published digests. Every case requires the installed (this package's)
- * version to be strictly newer than 0.98.13-rc.18: run after the thin
- * release bump (which also re-adds the rc.18 prior rows from the
- * published tag, C3), against a cluster-mesh build that carries the D3
- * seam. C5: this file must never pass by skipping — before the bump it
- * fails loudly instead, so a release where it never ran cannot look
- * tested; the release pull request requires zero skips here.
+ * published digests.
+ *
+ * E4: this file runs at any installed version and never skips. For each
+ * lock, the installed (this package's) version selects the expectation:
+ *   - lock older than installed: the upgrade is expected (repin + journal);
+ *   - lock equal to installed: no upgrade, lock bytes unchanged;
+ *   - lock newer than installed: refusal, lock bytes unchanged.
+ * The rc.18 upgrade is therefore proved only once the thin release is
+ * newer than rc.18 (the bump also re-adds the rc.18 prior rows from the
+ * published tag, C3); each test prints the expectation it applied.
  */
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -120,15 +123,73 @@ function publishedEntries(fixture) {
   return { h2aEntry: byId.get("sentropic.h2a"), trackEntry: byId.get("sentropic.track") };
 }
 
-// C5: never skip. Before the thin release bump this assertion fails the
-// test (red, named) instead of reporting a green skip.
-function requireInstalledNewerThanRc18() {
-  const installed = currentCliVersion();
-  assert.ok(
-    isStrictlyNewerSemver(installed, "0.98.13-rc.18"),
-    `installed version ${installed} is not newer than 0.98.13-rc.18; run after the thin release bump (C5: this file must never pass by skipping)`
-  );
-  return installed;
+// E4: the installed version selects the expectation; nothing is skipped.
+function expectedOutcome(installed, lockVersion) {
+  if (isStrictlyNewerSemver(installed, lockVersion)) return "upgrade";
+  if (isStrictlyNewerSemver(lockVersion, installed)) return "refusal";
+  assert.equal(installed, lockVersion, `cannot order installed ${installed} against lock ${lockVersion}`);
+  return "no-upgrade";
+}
+
+/**
+ * Serve one provisioned published lock and check the outcome its version
+ * calls for. `serveArgs` is the only difference between the two lock
+ * resolutions (explicit --lock, Claude plugin default lock).
+ */
+async function checkPublishedLock(t, { published, installed, lockPath, serveArgs, cwd }) {
+  const expected = expectedOutcome(installed, published.version);
+  t.diagnostic(`lock ${published.version}, installed ${installed}: expected ${expected}`);
+
+  const bytesBefore = readFileSync(lockPath);
+  const before = JSON.parse(bytesBefore.toString("utf8"));
+  for (const [id, digest] of Object.entries(published.digests)) {
+    assert.equal(before.entries[id].digest, digest, `${id} lock must pin the published ${published.version} digest`);
+  }
+  // At the same version the digests are normally the published ones. They
+  // differ only while this checkout carries unreleased descriptor changes
+  // without a version bump: still no upgrade, and serve must refuse.
+  const current = Object.entries(published.digests)
+    .every(([id, digest]) => CURRENT_SHIPPED_ENTRY_DIGESTS.get(id)?.digest === digest);
+  if (expected !== "no-upgrade") assert.equal(current, false, "two versions must not share both descriptor digests");
+  if (!current) {
+    assert.throws(() => readBridgeLock(lockPath), /integrity_mismatch/, "a lock with other digests must refuse before any heal");
+  }
+
+  const io = makeStreams(cwd);
+  let delegated = 0;
+  const code = await cmdRegistryBridge(serveArgs, io, { delegateServe: async () => { delegated++; return 0; } });
+  const { stdout, stderr } = io.text();
+
+  if (expected !== "upgrade") {
+    assert.deepEqual(readFileSync(lockPath), bytesBefore, `${published.version} lock must stay intact at installed ${installed}`);
+    assert.equal(existsSync(bridgeLockJournalPath(lockPath)), false, "no rotation may be journaled without an upgrade");
+    if (current) {
+      assert.equal(code, 0, `serve must accept its own ${published.version} lock: ${stderr}\n${stdout}`);
+      assert.equal(delegated, 1);
+    } else {
+      assert.equal(code, 2, `serve must refuse the ${published.version} lock: ${stderr}\n${stdout}`);
+      assert.equal(delegated, 0, "a refused lock must never reach the delegated serve");
+      assert.match(stderr, /integrity_mismatch/);
+      assert.match(JSON.parse(stdout).error.message, /^integrity_mismatch: /);
+    }
+    return;
+  }
+
+  assert.equal(code, 0, `serve --auto-upgrade must repin the ${published.version} lock: ${stderr}\n${stdout}`);
+  assert.equal(delegated, 1, "healed lock must reach the delegated serve exactly once");
+  const after = readBridgeLock(lockPath);
+  for (const id of Object.keys(published.digests)) {
+    assert.equal(
+      after.entries[id].digest,
+      CURRENT_SHIPPED_ENTRY_DIGESTS.get(id)?.digest,
+      `${id} must repin to the injected current digest`
+    );
+  }
+  const journal = readFileSync(bridgeLockJournalPath(lockPath), "utf8").trim().split("\n").map((line) => JSON.parse(line));
+  assert.equal(journal.length, 1);
+  assert.equal(journal[0].entries.length, 2);
+  assert.ok(journal[0].entries.every((e) => e.priorVersion === published.version && e.newVersion === installed));
+  assert.ok(journal[0].entries.every((e) => e.priorDigest === published.digests[e.id]));
 }
 
 const SHIM_SCRIPT = fileURLToPath(new URL("../scripts/h2a-bridge-shim.mjs", import.meta.url));
@@ -151,8 +212,8 @@ function writeClaudeCache(home, version) {
   return pluginDir;
 }
 
-test("D3: rc.17 lock, then rc.18 lock, auto-upgrade through the installed thin host (explicit --lock)", async (t) => {
-  const installed = requireInstalledNewerThanRc18();
+test("D3/E4: rc.17 lock, then rc.18 lock, upgrade only when older than the installed thin host (explicit --lock)", async (t) => {
+  const installed = currentCliVersion();
 
   const iso = makeIsoLab();
   t.after(() => rmSync(iso.dir, { recursive: true, force: true }));
@@ -177,53 +238,23 @@ test("D3: rc.17 lock, then rc.18 lock, auto-upgrade through the installed thin h
           trackEntry: structuredClone(trackEntry)
         });
 
-        const before = JSON.parse(readFileSync(lockPath, "utf8"));
-        for (const [id, digest] of Object.entries(published.digests)) {
-          assert.equal(before.entries[id].digest, digest, `${id} lock must pin the published ${published.version} digest`);
-        }
-        assert.throws(
-          () => readBridgeLock(lockPath),
-          /integrity_mismatch/,
-          "stale lock must refuse before the upgrade heal"
-        );
-
-        const io = makeStreams(iso.root);
-        let delegated = 0;
-        const code = await cmdRegistryBridge(
-          [
+        await checkPublishedLock(t, {
+          published, installed, lockPath, cwd: iso.root,
+          serveArgs: [
             "serve", "--host", "claude", "--profile", "default",
             "--wake", "auto", "--auto-open",
             "--lock", lockPath, "--auto-upgrade",
             "--instance", `claude:d3-${published.version}`,
             "--root", iso.root, "--runtime-base", iso.xdgRuntime
-          ],
-          io,
-          { delegateServe: async () => { delegated++; return 0; } }
-        );
-        assert.equal(code, 0, `serve --auto-upgrade must repin the ${published.version} lock: ${io.text().stderr}\n${io.text().stdout}`);
-        assert.equal(delegated, 1, "healed lock must reach the delegated serve exactly once");
-
-        const after = readBridgeLock(lockPath);
-        for (const id of Object.keys(published.digests)) {
-          assert.equal(
-            after.entries[id].digest,
-            CURRENT_SHIPPED_ENTRY_DIGESTS.get(id)?.digest,
-            `${id} must repin to the injected current digest`
-          );
-        }
-
-        const journal = readFileSync(bridgeLockJournalPath(lockPath), "utf8").trim().split("\n").map((line) => JSON.parse(line));
-        assert.equal(journal.length, 1);
-        assert.equal(journal[0].entries.length, 2);
-        assert.ok(journal[0].entries.every((e) => e.priorVersion === published.version && e.newVersion === installed));
-        assert.ok(journal[0].entries.every((e) => e.priorDigest === published.digests[e.id]));
+          ]
+        });
       }
     }
   );
 });
 
-test("D3/C5: rc.17 lock, then rc.18 lock, auto-upgrade through the Claude plugin default lock (no --lock)", async (t) => {
-  const installed = requireInstalledNewerThanRc18();
+test("D3/C5/E4: rc.17 lock, then rc.18 lock, upgrade only when older, through the Claude plugin default lock (no --lock)", async (t) => {
+  const installed = currentCliVersion();
 
   const iso = makeIsoLab("h2a-d3-plugin-upgrade-");
   t.after(() => rmSync(iso.dir, { recursive: true, force: true }));
@@ -268,45 +299,15 @@ test("D3/C5: rc.17 lock, then rc.18 lock, auto-upgrade through the Claude plugin
           trackEntry: structuredClone(trackEntry)
         });
 
-        const before = JSON.parse(readFileSync(lockPath, "utf8"));
-        for (const [id, digest] of Object.entries(published.digests)) {
-          assert.equal(before.entries[id].digest, digest, `${id} default lock must pin the published ${published.version} digest`);
-        }
-        assert.throws(
-          () => readBridgeLock(lockPath),
-          /integrity_mismatch/,
-          "stale default lock must refuse before the upgrade heal"
-        );
-
-        const io = makeStreams(iso.root);
-        let delegated = 0;
         // Exact plugin serve shape: no --lock, --auto-upgrade set.
-        const code = await cmdRegistryBridge(
-          [
+        await checkPublishedLock(t, {
+          published, installed, lockPath, cwd: iso.root,
+          serveArgs: [
             "serve", "--host", "claude", "--profile", "default",
             "--wake", "auto", "--auto-open", "--auto-upgrade",
             "--root", iso.root, "--runtime-base", iso.xdgRuntime
-          ],
-          io,
-          { delegateServe: async () => { delegated++; return 0; } }
-        );
-        assert.equal(code, 0, `plugin serve --auto-upgrade must repin the ${published.version} default lock: ${io.text().stderr}\n${io.text().stdout}`);
-        assert.equal(delegated, 1, "healed default lock must reach the delegated serve exactly once");
-
-        const after = readBridgeLock(lockPath);
-        for (const id of Object.keys(published.digests)) {
-          assert.equal(
-            after.entries[id].digest,
-            CURRENT_SHIPPED_ENTRY_DIGESTS.get(id)?.digest,
-            `${id} must repin to the injected current digest`
-          );
-        }
-
-        const journal = readFileSync(bridgeLockJournalPath(lockPath), "utf8").trim().split("\n").map((line) => JSON.parse(line));
-        assert.equal(journal.length, 1);
-        assert.equal(journal[0].entries.length, 2);
-        assert.ok(journal[0].entries.every((e) => e.priorVersion === published.version && e.newVersion === installed));
-        assert.ok(journal[0].entries.every((e) => e.priorDigest === published.digests[e.id]));
+          ]
+        });
       }
     }
   );

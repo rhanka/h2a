@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { digest } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/wire';
 import { publishState, readState, replaceState } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/state';
 import { authenticatedHttpRequest } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/authenticated-http';
+import { importImageRuntime } from './helpers/image-runtime.js';
 import { currentIdentity } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/admission';
 
 test('should checkpoint a real source attachment and reject a cancellation string inside new tool arguments', async () => {
@@ -31,7 +32,7 @@ test('should checkpoint a real source attachment and reject a cancellation strin
       selectionEpoch: 1, packageVersion: payload.manifest.packageVersion, buildId: payload.manifest.buildId,
       manifestDigest: payload.manifestDigest, entrypoint: 'dist/bin.js', previousSelectionReference: null, upgradeId: 'u' };
     const selectionPath = join(state, 'selected-build.json'); publishState(selectionPath, selection, 'selection');
-    const { startCentralMcpServer } = await import(join(image, 'node_modules/@sentropic/h2a/dist/runtime/mcp-central.js'));
+    const { startCentralMcpServer } = await importImageRuntime(image, 'runtime/mcp-central.js');
     source = await startCentralMcpServer({ root, runtimeBase: runtime, writerProof: {
       evidenceDigest: payload.manifestDigest, verify: () => 'qualified'
     }, runExecutor: () => {

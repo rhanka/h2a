@@ -4,9 +4,15 @@ import { mkdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { resolve, join } from 'node:path';
 import { fixture, lab, memorySampler } from './launch-perf-safety.mjs';
+import { movedPath } from './moved-source.mjs';
 
 if (process.argv.includes('--worker')) {
-  const { executeH2aRunWithAsyncSpawn } = await import(join(process.env.H2A_PERF_BUILD, 'packages/h2a/dist/runtime/mcp/agent-launch.js'));
+  // A thin build registers its host seams and runs cluster-mesh; a baseline build
+  // from before the move holds the module itself.
+  const build = process.env.H2A_PERF_BUILD, seams = join(build, 'packages/h2a/dist/cm-injections.js'), thin = existsSync(seams);
+  if (thin) await import(seams);
+  const { executeH2aRunWithAsyncSpawn } = await import(thin ? movedPath('runtime/mcp/agent-launch.js', build)
+    : join(build, 'packages/h2a/dist/runtime/mcp/agent-launch.js'));
   const request = JSON.parse(readFileSync(0, 'utf8'));
   const started = performance.now();
   console.log(JSON.stringify({ elapsedMs: 0, event: 'worker-imported' }));

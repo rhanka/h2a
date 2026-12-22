@@ -3,12 +3,16 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 const test = (name, body) => { if (!process.env.MH_L6_CASE || process.env.MH_L6_CASE === name) nodeTest(name, body); };
 async function fixture(t) {
-  const root = fs.mkdtempSync(join(tmpdir(), 'mh-l6-native-copy-'));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  const files = ['scripts/build-release-native.mjs', 'scripts/prepare-workspace-native.mjs', 'scripts/release/native-toolchain.lock.json', 'scripts/release/artifacts/node-pty-linux-x64-gnu-napi8.tgz', 'packages/h2a/src/runtime/handover/wire.js',
+  const base = fs.mkdtempSync(join(tmpdir(), 'mh-l6-native-copy-')), root = join(base, 'repo');
+  t.after(() => fs.rmSync(base, { recursive: true, force: true }));
+  // The scripts import the handover wire from cluster-mesh. It resolves from the
+  // parent directory, so the private repo keeps no node_modules of its own.
+  fs.mkdirSync(root); fs.mkdirSync(join(base, 'node_modules/@sentropic'), { recursive: true });
+  fs.symlinkSync(fileURLToPath(new URL('../../../node_modules/@sentropic/cluster-mesh', import.meta.url)), join(base, 'node_modules/@sentropic/cluster-mesh'), 'dir');
+  const files = ['scripts/build-release-native.mjs', 'scripts/prepare-workspace-native.mjs', 'scripts/release/native-toolchain.lock.json', 'scripts/release/artifacts/node-pty-linux-x64-gnu-napi8.tgz',
     'packages/h2a-runtime/src/scoped-temp.mjs'];
   for (const path of files) { fs.mkdirSync(join(root, path, '..'), { recursive: true }); fs.copyFileSync(new URL('../../../' + path, import.meta.url), join(root, path)); }
   fs.writeFileSync(join(root, 'package.json'), '{"type":"module"}');

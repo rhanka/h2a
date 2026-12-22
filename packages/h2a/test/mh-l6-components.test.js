@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { managedImage } from './helpers/mh-l5-image.js';
+import { movedPath } from '../../../scripts/moved-source.mjs';
 import { createManifest } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/image';
 import { digest } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/wire';
 import { readState,replaceState } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/state';
@@ -93,6 +94,6 @@ test('U12 should leave opaque data arguments untouched after identifying the ima
 test('U12 should guard the real boot file on a direct Node entry outside its parent launcher',async()=>{
  const f=await fixture(),decoy=join(f.dir,'direct-worker-loader.mjs');fs.writeFileSync(decoy,'export {};\n');fs.writeFileSync(join(f.root,'upgrade-check.json'),JSON.stringify({checkedAt:Date.now(),latest:'0.98.6'}));
  const env={...process.env};delete env.NODE_OPTIONS;delete env.NODE_PATH;
- const r=spawnSync(process.execPath,['--import='+decoy,join(f.image,'node_modules/@sentropic/h2a/dist/runtime/upgrade/boot-worker.js'),f.root,'3600000','check'],{env,cwd:f.dir,encoding:'utf8',timeout:15000});
+ const r=spawnSync(process.execPath,['--import='+decoy,movedPath('runtime/upgrade/boot-worker.js',f.image),f.root,'3600000','check'],{env,cwd:f.dir,encoding:'utf8',timeout:15000});
  assert.equal(r.error,undefined);assert.equal(r.signal,null);assert.equal(r.status,1,r.stderr);assert.match(r.stderr,/external_loader_unqualified/);assert.equal(r.stdout,'');
 });

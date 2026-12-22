@@ -32,6 +32,7 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSyn
 import { join } from "node:path";
 import test, { after } from "node:test";
 import { fileURLToPath } from "node:url";
+import { movedPath } from "../../../scripts/moved-source.mjs";
 
 const root = fileURLToPath(new URL("../../../", import.meta.url));
 const SCRATCH = join(root, "tmp");
@@ -191,7 +192,7 @@ test("the four direct mcp-central-* helpers are scope files with audited entries
   // Each helper's real sites are exactly the audited allow-list entries.
   const allowlist = guard.loadAllowlist(root);
   for (const rel of helpers) {
-    const sites = guard.scanFile(join(root, "packages/h2a/src", rel));
+    const sites = guard.scanMoved(root, rel);
     assert.ok(sites.length > 0, `${rel} must have sync sites`);
     // Only this file's entries: findUnlisted flags allow-list keys with no
     // scanned site as stale, so the other files' entries must stay out.
@@ -201,7 +202,7 @@ test("the four direct mcp-central-* helpers are scope files with audited entries
     assert.deepEqual(findings, [], `${rel} sites must all be allow-listed with a reason`);
   }
   // The operator helper carries the spawnSync the ruling calls out.
-  const operator = guard.scanFile(join(root, "packages/h2a/src/runtime/mcp-central-operator.ts"));
+  const operator = guard.scanMoved(root, "runtime/mcp-central-operator.ts");
   assert.ok(operator.some((s) => s.name === "spawnSync"), "mcp-central-operator.ts must have its spawnSync audited");
 });
 
@@ -217,18 +218,15 @@ test("a new sync call on a real scope file fails the repo check", async () => {
   // A fake repo root: the real scope files, plus one seeded readFileSync in
   // the handlers file. The guard must report exactly the seeded site.
   const fake = scratchDir();
-  const srcDir = join(fake, "packages/h2a/src");
-  mkdirSync(join(srcDir, "runtime/mcp"), { recursive: true });
   for (const rel of guard.SCOPE_FILES) {
-    const target = join(srcDir, rel);
+    const target = movedPath(rel, fake);
+    const real = movedPath(rel, root);
     mkdirSync(join(target, ".."), { recursive: true });
-    const real = join(root, "packages/h2a/src", rel);
     let text = readFileSync(real, "utf8");
-    if (rel === "runtime/mcp/handlers.ts") {
-      text = 'import { readFileSync } from "node:fs";\n' + text.replace(
-        "export ", 'const seeded = readFileSync("x", "utf8");\nexport ');
-    }
+    // Seeded at the end: the lines before it keep their source map positions.
+    if (rel === "runtime/mcp/handlers.ts") text += '\nconst seeded = readFileSync("x", "utf8");\n';
     writeFileSync(target, text);
+    writeFileSync(`${target}.map`, readFileSync(`${real}.map`, "utf8"));
   }
   // The fake root needs the audited allow-list contract the loader reads.
   mkdirSync(join(fake, "docs/contracts"), { recursive: true });

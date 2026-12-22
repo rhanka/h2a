@@ -6,6 +6,7 @@ import test from "node:test";
 import { pathToFileURL } from "node:url";
 
 import { scopedMkdtemp } from "@sentropic/h2a-runtime/scoped-temp";
+import { readMoved } from "../../../scripts/moved-source.mjs";
 
 const REPO_ROOT = resolve(import.meta.dirname, "../../..");
 
@@ -192,7 +193,7 @@ test("journal bounds: separate processes write separate files with no lock depen
     );
     assert.deepEqual([...hosts].sort(), ["claude", "muse"]);
 
-    const src = readFileSync(resolve(import.meta.dirname, "../src/runtime/reliability-journal.ts"), "utf8");
+    const src = readMoved("runtime/reliability-journal.ts");
     assert.doesNotMatch(src, /withWriterMutation|mutationLock|flock|locks\.js/);
   } finally {
     rmSync(stateDir, { recursive: true, force: true });

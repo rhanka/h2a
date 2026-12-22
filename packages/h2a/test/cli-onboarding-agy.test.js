@@ -6,6 +6,7 @@ import { dirname, join, resolve } from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import ts from "typescript";
+import { MOVED_ROOT, readMoved } from "../../../scripts/moved-source.mjs";
 
 import {
   buildH2aRunInvocation,
@@ -324,17 +325,20 @@ test("fail-closed pane input and relaunch guards block zero keystrokes when capt
   }
 });
 
+// `source` is the compiled module: layout differs from the TypeScript source, so
+// statements compare with whitespace collapsed.
 function assertGuardedTmuxSubmits(source) {
-  const file = ts.createSourceFile("relaunchers.ts", source, ts.ScriptTarget.Latest, true);
+  const file = ts.createSourceFile("relaunchers.js", source, ts.ScriptTarget.Latest, true);
+  const code = node => node.getText().replace(/\s+/g, " ");
   const statements = name => {
     const fn = file.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === name);
     assert.ok(fn?.body, `missing ${name} in relaunchers.ts`);
     return fn.body.statements;
   };
   const helper = statements("paneAllowsSubmit");
-  assert.equal(helper[0].getText(), 'const guard = guardPaneBeforeAutomatedInput(capture, profile, options?.mode ?? "cli-input");');
+  assert.equal(code(helper[0]), 'const guard = guardPaneBeforeAutomatedInput(capture, profile, options?.mode ?? "cli-input");');
   for (const statement of helper.slice(1, -1)) assert.doesNotMatch(statement.getText(), /\breturn\b/);
-  assert.equal(helper.at(-1).getText(), "return guard.ok && !veto;");
+  assert.equal(code(helper.at(-1)), "return guard.ok && !veto;");
 
   // Account for every send, including the async run alias. A guard in a sibling
   // function or a later guard in the same function cannot cover an earlier send.
@@ -352,8 +356,8 @@ function assertGuardedTmuxSubmits(source) {
     const check = body.find(node => ts.isIfStatement(node) && node.expression.getText() === condition);
     assert.ok(check && ts.isBlock(check.thenStatement), `missing capture check in ${name}`);
     const capture = check.thenStatement.statements;
-    assert.equal(capture[0].getText(), `const capture = ${reader}("tmux", ["capture-pane", "-p", "-t", target]);`);
-    assert.equal(capture.at(-1).getText(), "if (!paneAllowsSubmit(target, capture, profile, options)) return false;");
+    assert.equal(code(capture[0]), `const capture = ${reader}("tmux", ["capture-pane", "-p", "-t", target]);`);
+    assert.equal(code(capture.at(-1)), "if (!paneAllowsSubmit(target, capture, profile, options)) return false;");
     const guarded = [...sends].filter(send => send.pos > check.end && send.end < body.end);
     assert.equal(guarded.length, 3, `expected guarded text and two Enter sends in ${name}`);
     for (const send of guarded) {
@@ -370,7 +374,7 @@ function assertGuardedTmuxSubmits(source) {
 }
 
 test("static CI guard verifies serialized lock, classifier, and modal guards across launch & wake sites", () => {
-  assertGuardedTmuxSubmits(readFileSync(resolve(REPO_ROOT, "packages/h2a/src/runtime/drumbeat/relaunchers.ts"), "utf8"));
+  assertGuardedTmuxSubmits(readMoved("runtime/drumbeat/relaunchers.ts"));
   const mustMatch = [
     ["packages/h2a-runtime/src/native-host.ts", /withAgyStartQueueAsync/],
     ["packages/h2a-runtime/src/native-host.ts", /withAgyStartQueueSync/],
@@ -385,10 +389,10 @@ test("static CI guard verifies serialized lock, classifier, and modal guards acr
     ["packages/h2a-runtime/src/index.ts", /guardTmuxPaneBeforeInput\([^)]+\)[\s\S]{0,400}spawnSync\("tmux",\s*\["send-keys"/],
     ["packages/h2a-runtime/src/native-terminal/op.ts", /guardPaneBeforeAutomatedInput/],
     ["packages/h2a-runtime/src/prompt-delivery.ts", /guardPaneBeforeAutomatedInput/],
-    ["packages/h2a/src/runtime/drumbeat/relaunchers.ts", /classifyCliCommand/],
-    ["packages/h2a/src/runtime/drive/index.ts", /classifyCliCommand/],
-    ["packages/h2a/src/runtime/drive/index.ts", /checkAgyTrustPrecheckSync/],
-    ["packages/h2a/src/runtime/drive/pty-actuator.ts", /classifyCliCommand/],
+    [`${MOVED_ROOT}/runtime/drumbeat/relaunchers.js`, /classifyCliCommand/],
+    [`${MOVED_ROOT}/runtime/drive/index.js`, /classifyCliCommand/],
+    [`${MOVED_ROOT}/runtime/drive/index.js`, /checkAgyTrustPrecheckSync/],
+    [`${MOVED_ROOT}/runtime/drive/pty-actuator.js`, /classifyCliCommand/],
     ["packages/h2a/scripts/qualification-capture.mjs", /withAgyStartQueueSync/],
     ["packages/h2a/scripts/qualification-poll-hosts.mjs", /withAgyStartQueueSync/],
   ];
@@ -398,11 +402,12 @@ test("static CI guard verifies serialized lock, classifier, and modal guards acr
   }
 
   // NB-10: Exhaustively scan all non-test sources (.ts, .mjs, .js) under packages/h2a*/src/
+  // and the h2a runtime installed from cluster-mesh
   // for tmux send-keys / paste-buffer spawns; every caller must stay in the guarded allowlist.
   const allowedTmuxSendFiles = new Set([
     "packages/h2a-runtime/src/tmux.ts",
     "packages/h2a-runtime/src/index.ts",
-    "packages/h2a/src/runtime/drumbeat/relaunchers.ts",
+    `${MOVED_ROOT}/runtime/drumbeat/relaunchers.js`,
   ]);
   const walkSrcFiles = (dir, out = []) => {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -423,6 +428,7 @@ test("static CI guard verifies serialized lock, classifier, and modal guards acr
   const allSrcFiles = [
     ...walkSrcFiles(resolve(REPO_ROOT, "packages", "h2a", "src")),
     ...walkSrcFiles(resolve(REPO_ROOT, "packages", "h2a-runtime", "src")),
+    ...walkSrcFiles(resolve(REPO_ROOT, MOVED_ROOT)),
   ];
   for (const file of allSrcFiles) {
     const rel = file.slice(REPO_ROOT.length + 1).replace(/\\/g, "/");

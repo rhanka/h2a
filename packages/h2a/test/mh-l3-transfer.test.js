@@ -18,7 +18,9 @@ import { currentIdentity } from '@sentropic/cluster-mesh/workstation/local/h2a/r
 import { liveTransactionReference } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/live-source';
 import { describeCatalogue } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/catalogue';
 import { H2A_CLI_MCP_TOOL_DESCRIPTORS } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/tools';
+import { importImageRuntime } from './helpers/image-runtime.js';
 import { spawnShim } from './helpers/mh-l1-shim.js';
+import { movedPath } from '../../../scripts/moved-source.mjs';
 import { localStorePaths, presenceFile } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/paths';
 
 test('M21 real compiled shim should attach-transfer to the conformance peer while its real old central preserves G0 work', async t => {
@@ -82,8 +84,8 @@ test('M21 real compiled shim should attach-transfer to the conformance peer whil
       packageVersion: payload.manifest.packageVersion, buildId: payload.manifest.buildId, manifestDigest: payload.manifestDigest,
       entrypoint: 'dist/bin.js', previousSelectionReference: null, upgradeId: 'u' };
     publishState(selectionPath, selection, 'selection');
-    const { startCentralMcpServer } = await import(join(image, 'node_modules/@sentropic/h2a/dist/runtime/mcp-central.js'));
-    const { ConnectionAuthentication } = await import(join(image, 'node_modules/@sentropic/h2a/dist/runtime/handover/authentication.js'));
+    const { startCentralMcpServer } = await importImageRuntime(image, 'runtime/mcp-central.js');
+    const { ConnectionAuthentication } = await importImageRuntime(image, 'runtime/handover/authentication.js');
     const frame = ConnectionAuthentication.prototype.frame;
     t.mock.method(ConnectionAuthentication.prototype, 'frame', function(...args) { sourceAuth = this; return frame.apply(this, args); });
     source = await startCentralMcpServer({ root, runtimeBase: runtime, writerProof: { evidenceDigest: payload.manifestDigest, verify: () => 'qualified' },
@@ -93,7 +95,7 @@ test('M21 real compiled shim should attach-transfer to the conformance peer whil
     assert.equal(source.kind, 'started');
     const markerPath = source.markerPath, m = readState(markerPath, 'marker').value, durable = m.stateDirectory;
     shim = spawnShim(fileURLToPath(new URL('./helpers/mh-l3-shim.mjs', import.meta.url)),
-      [join(image, 'node_modules/@sentropic/h2a/dist/runtime/mcp-central-shim.js'), root, runtime],
+      [movedPath('runtime/mcp-central-shim.js', image), root, runtime],
       { ...process.env, H2A_ROOT: root, XDG_RUNTIME_DIR: runtime, CLAUDE_CODE_SESSION_ID: 'real-shim-m21' }, dir);
     const rpc = async (id, method, params) => { shim.send({ jsonrpc: '2.0', id, method, ...(params ? { params } : {}) }); return shim.response(id); };
     assert.ok((await rpc('init', 'initialize', { protocolVersion: '2025-06-18', capabilities: {} })).result);

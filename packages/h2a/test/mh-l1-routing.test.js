@@ -5,6 +5,8 @@ import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { createInterface } from 'node:readline';
 import test from 'node:test';
+import { pathToFileURL } from 'node:url';
+import { movedPath } from '../../../scripts/moved-source.mjs';
 import { shouldUseCentralMcp } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central-policy';
 
 const initialize = (version = 'fixture-qualified', name = 'fixture-claude') => ({
@@ -76,15 +78,18 @@ test('C01 should retain fragmented initialize and pipelined tail exactly once wi
 
 test('C02 should keep static shim imports free of the CLI, store, SDK and native runtime', () => {
   const seen = new Set();
+  const moved = '@sentropic/cluster-mesh/workstation/local/h2a/';
   function walk(url) {
     if (seen.has(url.href)) return; seen.add(url.href);
     const text = readFileSync(url, 'utf8');
     for (const match of text.matchAll(/^import\s+(?!type\b)(?:[^;]*?\s+from\s+)?["']([^"']+)["']/gm)) {
       const specifier = match[1];
-      assert.ok(specifier.startsWith('node:') || specifier.startsWith('.'), specifier);
-      if (specifier.startsWith('.')) {
+      const internal = specifier.startsWith('.') || specifier.startsWith(moved);
+      assert.ok(specifier.startsWith('node:') || internal, specifier);
+      if (internal) {
         assert.doesNotMatch(specifier, /bin-heavy|\/cli\.js|local-files|\/mcp\/|h2a-runtime/);
-        walk(new URL(specifier, url));
+        walk(specifier.startsWith(moved)
+          ? pathToFileURL(movedPath(`${specifier.slice(moved.length)}.js`)) : new URL(specifier, url));
       }
     }
   }

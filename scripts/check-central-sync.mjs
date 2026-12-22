@@ -21,9 +21,11 @@
 // audited allow-list (docs/contracts/central-sync-allowlist.json, ruling A4)
 // fails; a stale entry fails too. Usage: node scripts/check-central-sync.mjs [repoRoot]
 import { readFileSync } from "node:fs";
+import { SourceMap } from "node:module";
 import { join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import ts from "typescript";
+import { movedPath } from "./moved-source.mjs";
 
 export const SCOPE_FILES = [
   "runtime/mcp-central.ts", "runtime/mcp-central-attachment.ts",
@@ -54,7 +56,7 @@ export function loadAllowlist(root) {
 }
 
 const SYNC_NAME = /Sync$/;
-export function scanFile(path) {
+export function scanFile(path, sourceLine = (line) => line) {
   const text = readFileSync(path, "utf8");
   const sf = ts.createSourceFile(path, text, ts.ScriptTarget.Latest, true);
   const sites = [];
@@ -76,14 +78,26 @@ export function scanFile(path) {
         name = member === "wait" && receiver === "Atomics" ? "Atomics.wait" : member;
       }
       if (name && (SYNC_NAME.test(name) || name === "Atomics.wait")) {
-        const { line } = sf.getLineAndCharacterOfPosition(node.getStart());
-        sites.push({ line: line + 1, name });
+        const { line, character } = sf.getLineAndCharacterOfPosition(node.getStart());
+        sites.push({ line: sourceLine(line, character) + 1, name });
       }
     }
     ts.forEachChild(node, visit);
   }
   visit(sf);
   return sites;
+}
+// The scope files moved to @sentropic/cluster-mesh, which publishes compiled
+// modules. Sites are reported on the line of the TypeScript source, through the
+// published source map: the allow-list keys stay source positions.
+export function scanMoved(root, rel) {
+  const path = movedPath(rel, root);
+  const map = new SourceMap(JSON.parse(readFileSync(`${path}.map`, "utf8")));
+  return scanFile(path, (line, column) => {
+    const { originalLine } = map.findEntry(line, column);
+    if (!Number.isInteger(originalLine)) throw new Error(`${path}:${line + 1}: no source position in the published map`);
+    return originalLine;
+  });
 }
 const key = (file, site) => `${file}:${site.line} ${site.name}`;
 
@@ -112,12 +126,12 @@ export function findUnlisted(scanned, allowlist) {
   return findings;
 }
 
-// Scans the scope files under <root>/packages/h2a/src against the audited
+// Scans the scope files installed under <root>/node_modules against the audited
 // allow-list. Returns { unlisted, listed } where listed counts matched sites.
 export function checkRepo(root, allowlist = loadAllowlist(root)) {
   const scanned = {};
   for (const rel of SCOPE_FILES) {
-    const sites = scanFile(join(root, "packages/h2a/src", rel));
+    const sites = scanMoved(root, rel);
     if (sites.length) scanned[rel] = sites;
   }
   const unlisted = findUnlisted(scanned, allowlist);

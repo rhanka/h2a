@@ -11,6 +11,7 @@ import { tmpdir } from 'node:os';
 import { digest, sign } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/wire';
 import { publishState, readState, replaceState } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/state';
 import { authenticatedHttpRequest, readAuthenticationKey } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/authenticated-http';
+import { importImageRuntime } from './helpers/image-runtime.js';
 import { currentIdentity } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/admission';
 import { liveTransactionReference } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/live-source';
 import { localStorePaths, presenceFile } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/paths';
@@ -46,7 +47,7 @@ test('real .7 source should accept the external peer, preserve its admitted larg
       packageVersion: payload.manifest.packageVersion, buildId: payload.manifest.buildId, manifestDigest: payload.manifestDigest,
       entrypoint: 'dist/bin.js', previousSelectionReference: null, upgradeId: 'u' };
     publishState(selectionPath, selection, 'selection');
-    const { startCentralMcpServer } = await import(join(image, 'node_modules/@sentropic/h2a/dist/runtime/mcp-central.js'));
+    const { startCentralMcpServer } = await importImageRuntime(image, 'runtime/mcp-central.js');
     source = await startCentralMcpServer({ root, runtimeBase: runtime, writerProof: { evidenceDigest: payload.manifestDigest, verify: () => 'qualified' },
       runExecutor: () => { enterTool(); return new Promise(resolve => { releaseTool = () => resolve({ state: 'started', ok: true,
         prompt: { delivered: true }, padding: 'x'.repeat(2 * 1024 * 1024) }); }); } });

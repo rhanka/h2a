@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import test, { after, before } from "node:test";
 import { promisify } from "node:util";
+import { movedPath } from "../../../scripts/moved-source.mjs";
 import { sharedPackCandidates } from "./helpers/shared-pack-candidates.mjs";
 
 const exec = promisify(execFile);
@@ -62,10 +63,10 @@ test("LOT-6 F-09: the real coordination definition registers, compiles and loads
 });
 
 test("LOT-6 static graph: definitions subpath loads no heavy modules", async () => {
-  // Source-level static import inventory over the transitive closure of
+  // Static import inventory over the transitive closure of the installed
   // ./registry/definitions (the header contract). Dynamic import() edges are
   // the lazy boundary by design and stay out of this inventory.
-  const roots = [join(REPO, "packages/h2a/src/registry/definitions.ts")];
+  const roots = [movedPath("registry/definitions.ts")];
   const seen = new Set();
   const queue = [...roots];
   const staticImports = [];
@@ -94,14 +95,14 @@ test("LOT-6 static graph: definitions subpath loads no heavy modules", async () 
     visited.add(file);
     const text = readFileSync(file, "utf8");
     for (const match of text.matchAll(/(?:import|export)[^'"]*from\s*['"](\.[^'"]+)['"]/g)) {
-      const next = resolve(dirname(file), `${match[1].replace(/\.js$/, "")}.ts`);
+      const next = resolve(dirname(file), match[1]);
       assert.ok(existsSync(next), `relative static import resolves: ${match[1]} from ${file}`);
       assert.ok(!/runtime\/mcp\/handlers/.test(next), "handlers stay behind the lazy edge");
       closure.push(next);
     }
   }
   // The built subpath loads standalone in a fresh process.
-  const distDefinitions = join(REPO, "packages/h2a/dist/registry/definitions.js");
+  const distDefinitions = join(REPO, "packages/h2a/dist/registry-definitions.js");
   const { stdout } = await exec(process.execPath, ["--input-type=module", "-e",
     `import(${JSON.stringify(distDefinitions)}).then((m) => console.log(typeof m.h2aCoordinationDefinition.load))`]);
   assert.equal(stdout.trim(), "function");
