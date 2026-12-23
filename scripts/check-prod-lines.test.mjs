@@ -1155,11 +1155,45 @@ describe('G2 path policy (structural low-risk eligibility only; no gate relaxati
     'enforcement and supply chain': ['.github/workflows/ci.yml', '.githooks/commit-msg', '.security/README.md', '.gitattributes',
       'scripts/check-prod-lines.mjs', 'package.json', 'packages/h2a/package.json', 'package-lock.json'],
   };
+  // Exactly the listed files that moved to @sentropic/cluster-mesh: they may be absent, but stay classified as sensitive.
+  const MOVED_TO_CLUSTER_MESH = Object.freeze([
+    'packages/h2a/src/runtime/trust/role-proof.ts',
+    'packages/h2a/src/runtime/subcontractors/grants.ts',
+    'packages/h2a/src/runtime/identity/possession.ts',
+    'packages/h2a/src/runtime/local-files/identity-fence.ts',
+    'packages/h2a/src/runtime/send.ts',
+    'packages/h2a/src/runtime/drive/consent-tools.ts',
+    'packages/h2a/src/runtime/sysml/verify.ts',
+    'packages/h2a/src/runtime/remote/accept.ts',
+    'packages/h2a/src/runtime/remote-agent/trunk-contract.ts',
+    'packages/h2a/src/runtime/remote-agent/native-effect-gate.ts',
+    'packages/h2a/src/runtime/handover/authentication.js',
+    'packages/h2a/src/runtime/unmanaged-handover.ts',
+    'packages/h2a/src/runtime/mcp-central-policy.ts',
+    'packages/h2a/src/runtime/mcp-http/readonly-allowlist.ts',
+    'packages/h2a/src/runtime/mcp/transport/streamable-http.ts',
+  ]);
+  const assertListedPathExists = (p, root = ROOT) => {
+    try {
+      assert.equal(readFileSync(join(root, p)).length >= 0, true, `${p} exists`);
+    } catch (error) {
+      if (error.code !== 'ENOENT' || !MOVED_TO_CLUSTER_MESH.includes(p)) throw error;
+    }
+  };
+  it('tolerates absence for the moved files only: any other missing listed path still fails', () => {
+    const empty = scopedMkdtemp('prod-lines-moved-', process.cwd(), 'tests');
+    try {
+      for (const p of Object.values(SENSITIVE_ROWS).flat()) {
+        if (MOVED_TO_CLUSTER_MESH.includes(p)) assert.doesNotThrow(() => assertListedPathExists(p, empty), p);
+        else assert.throws(() => assertListedPathExists(p, empty), { code: 'ENOENT' }, p);
+      }
+    } finally { rmSync(empty, { recursive: true, force: true }); }
+  });
   for (const [row, paths] of Object.entries(SENSITIVE_ROWS)) {
     it(`classifies real ${row} paths as sensitive (150), even beside an eligible source`, async () => {
       const { isSensitive } = await load();
       for (const p of paths) {
-        assert.equal(readFileSync(join(ROOT, p)).length >= 0, true, `${p} exists`);
+        assertListedPathExists(p);
         assert.equal(isSensitive(p), true, p);
         const r = await classify([M('packages/track/src/report/friendly.ts'), M(p)]);
         assert.deepEqual([r.eligible, r.reason, r.paths], [false, 'sensitive', [p]], p);
