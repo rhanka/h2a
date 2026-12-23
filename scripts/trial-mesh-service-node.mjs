@@ -3,10 +3,12 @@
  * Trial of cutover step T1 through the local mesh service: which Node runs the h2a central that
  * the service starts, with and without SENTROPIC_MESH_MESSAGING_NODE=service, then the rollback.
  *
- *   node scripts/test-sandbox.mjs -- node scripts/trial-mesh-service-node.mjs <service-node> <part>
+ *   node scripts/test-sandbox.mjs -- node scripts/trial-mesh-service-node.mjs <service-node> <part> [SIGKILL] [h2a-dir]
  *
- * Parts, under a minute each, one after the other: `cutover` is T1 and its rollback; `workstation` starts from a
- * central that a host bridge already launched, as on the workstation.
+ * Parts, one after the other: `cutover` is T1 and its rollback; `workstation` starts from a central that a host
+ * bridge already launched, as on the workstation; `bridges` plays T1 and its full
+ * rollback with ten bridges opened before the first change. For `bridges`, SIGKILL ends the old central without a
+ * clean stop, and h2a-dir starts with the settings already in ~/.config/sentropic/h2a instead of remote-cli.
  * Run it with Node 22 (the CLIs, and the `node` of the PATH); <service-node> is a Node 24.15+ binary.
  * It refuses to run outside the test sandbox: there, no real process, socket, port or setting is visible.
  * No systemd here: the trial reads central.env itself, once per service start, like EnvironmentFile=.
@@ -45,7 +47,7 @@ if (centrals().length || processes("serve").length) notRun("a central or a mesh 
 if (!process.version.startsWith("v22.")) notRun(`the CLIs need Node 22, this is ${process.version}`);
 if (!process.argv[2] || !existsSync(process.argv[2])) notRun("no service Node given");
 const part = process.argv[3];
-if (part !== "cutover" && part !== "workstation") notRun("the part must be cutover or workstation");
+if (!["cutover", "workstation", "bridges"].includes(part)) notRun("the part must be cutover, workstation or bridges");
 const serviceNode = realpathSync(process.argv[2]);
 const v24 = await versionOf(serviceNode), v22 = process.version;
 if (!/^v24\.(1[5-9]|[2-9]\d)\./.test(v24)) notRun(`the service needs Node 24.15+, this is ${v24}`);
@@ -235,9 +237,127 @@ async function workstation() {
   await stopService();
 }
 
+const old = []; // The bridges of the `bridges` part: { name, pid, client }.
+async function openOld(name) {
+  const lockPath = join(dir, "bridges.lock.json"), folder = at(`workspace-${name}`);
+  if (!existsSync(lockPath)) provisionBridgeLock({ lockPath, host: "claude" });
+  const transport = new StdioClientTransport({ command: process.execPath, cwd: folder, env: { ...cliEnv, CLAUDE_CODE_SESSION_ID: `trial-${name}` },
+    stderr: "ignore", args: [bin, "registry-bridge", "serve", "--host", "claude", "--profile", "default", "--lock", lockPath, "--auto-open", "--auto-upgrade"] });
+  const bridge = { name, client: new Client({ name: "trial-mesh-service-node", version: "1.0.0" }) };
+  old.push(bridge);
+  await bridge.client.connect(transport);
+  bridge.pid = transport.pid;
+  return bridge;
+}
+const works = async ({ client: one }) => {
+  try { return !(await one.callTool({ name: "h2a_discover_sessions", arguments: {} }, undefined, { timeout: 15_000 })).isError; } catch { return false; }
+};
+/** Every central process that appears while `action` runs, even briefly, with who started it. */
+async function watching(action) {
+  const known = new Set(centrals()), seen = [], from = Date.now();
+  let on = true;
+  const loop = (async () => {
+    for (; on; await delay(20)) for (const pid of centrals()) if (!known.has(pid)) {
+      known.add(pid);
+      try {
+        const { parent, node } = await facts(pid);
+        // A child of a central keeps its command line until it runs its own program: this is not a second central.
+        const startedBy = parent === service?.pid ? "service" : old.find((bridge) => bridge.pid === parent)?.name
+          ?? (known.has(parent) ? `central ${parent}, its own short-lived child` : `pid ${parent}`);
+        seen.push({ startedBy, node, afterMs: Date.now() - from, ...(known.has(parent) ? { command: cmdline(pid).slice(0, 3).join(" ").trim() || "ended" } : {}) });
+      } catch { seen.push({ startedBy: "gone before it could be read", afterMs: Date.now() - from }); }
+    }
+  })();
+  try { return { result: await action(from), seen }; } finally { on = false; await loop; }
+}
+/** How long each old bridge takes to be served again. */
+const recovery = (from) => Promise.all(old.map(async (bridge) => {
+  await until(`${bridge.name} to work again`, () => works(bridge), 90_000);
+  return Date.now() - from;
+}));
+async function bridges() {
+  const options = process.argv.slice(4), signal = options.includes("SIGKILL") ? "SIGKILL" : "SIGTERM";
+  const legacy = join(home, ".config/sentropic/remote-cli"), start = options.includes("h2a-dir") ? settingsDir : legacy;
+  const settings = (folder, central) => {
+    mkdirSync(folder, { recursive: true, mode: 0o700 });
+    writeFileSync(join(folder, "config.json"), JSON.stringify({ h2a: { central } }), { mode: 0o600 });
+  };
+  settings(start, { enabled: true });
+  await startService();
+  // The first bridge finds no central and starts it. The others attach. Two of them are never used before the end.
+  await openOld("bridge-0");
+  const own = await served(), first = await facts(own);
+  assert.equal(first.node, v22);
+  assert.equal(first.parent, old[0].pid);
+  await Promise.all(Array.from({ length: 9 }, (_, n) => openOld(`bridge-${n + 1}`)));
+  await Promise.all(old.slice(0, 8).map((bridge) => until(`${bridge.name} attached`, () => works(bridge))));
+  await delay(11_000); // A bridge counts as healthy after 10 s: the only age limit in its code.
+  assert.deepEqual(centrals(), [own]);
+  say("9 ten bridges open", { central: first.node, startedBy: "bridge-0", settings: centralConfigPath(cliEnv).slice(home.length + 1), signal });
+
+  // T1, in the order of the runbook text.
+  const steps = await watching(async () => {
+    if (start === legacy) settings(settingsDir, { enabled: true });
+    settings(settingsDir, { enabled: true, autoStart: false });
+    writeSettings("SENTROPIC_MESH_MESSAGING_NODE=service\n");
+    const enabled = await cli(mesh, "enable", "messaging");
+    await stopService();
+    await startService();
+    return { enableExit: enabled.code, enableSaid: (enabled.stdout + enabled.stderr).trim().slice(0, 200) };
+  });
+  // End the old central only once the attempt of the service is over, so that the bridges get the longest gap.
+  await until("messaging in standby, no candidate left", async () => (await messaging()).state === "standby" && centrals().length === 1);
+  assert.equal(await served(), own, "the old central must still serve");
+  say("10 T1 steps 1 to 5", { ...steps.result, startedMeanwhile: steps.seen });
+
+  const cut = await watching(async (from) => {
+    process.kill(own, signal);
+    let serving = false; // Three bridges never stop calling, like busy sessions.
+    const busy = Promise.all(old.slice(0, 3).map(async (bridge) => {
+      let failed = 0;
+      for (; !serving; await delay(200)) if (!(await works(bridge))) failed++;
+      return failed;
+    }));
+    const pid = await served(own), servedMs = Date.now() - from;
+    serving = true;
+    const failedCalls = await busy, backMs = await recovery(from);
+    await delay(5_000); // Nobody may replace it.
+    return { pid, servedMs, failedCalls, backMs };
+  });
+  const { pid, ...times } = cut.result, found = await facts(pid);
+  say("11 old central ended", { central: found.node, startedBy: found.parent === service.pid ? "service" : old.find((bridge) => bridge.pid === found.parent)?.name, everyCentralSeen: cut.seen, ...times });
+  assert.equal(found.parent, service.pid);
+  assert.equal(found.node, v24);
+  assert.deepEqual(centrals(), [pid]);
+  assert.ok(old.every((bridge) => cmdline(bridge.pid).includes("registry-bridge")), "no old bridge may have ended");
+
+  // Full rollback. It is also the control: the same bridges must be able to start a central once the file allows it.
+  const none = await watching(async () => {
+    const { code } = await cli(mesh, "disable", "messaging");
+    await until("no central", () => centrals().length === 0);
+    await delay(10_000); // Three attempts of a bridge: 1, 2 then 4 s apart.
+    return code;
+  });
+  say("12 rollback: messaging disabled, autoStart still false", { disableExit: none.result, startedIn10s: none.seen });
+  assert.deepEqual(centrals(), []);
+  const back = await watching(async (from) => {
+    settings(settingsDir, { enabled: true });
+    const again = await served(pid);
+    return { again, servedMs: Date.now() - from, backMs: await recovery(from) };
+  });
+  const { again, ...rest } = back.result, last = await facts(again);
+  say("13 rollback: autoStart back to its earlier value", { central: last.node, everyCentralSeen: back.seen, ...rest });
+  assert.equal(last.node, v22);
+  assert.ok(old.some((bridge) => bridge.pid === last.parent), "an old bridge must have started it");
+  for (const bridge of old) await bridge.client.close();
+  process.kill(again, "SIGTERM");
+  await until("the last central to end", () => centrals().length === 0);
+  await stopService();
+}
+
 try {
   assert.equal((await cli(mesh, "disable", "memory")).code, 0); // Not part of T1.
-  await (part === "cutover" ? cutover : workstation)();
+  await { cutover, workstation, bridges }[part]();
   assert.deepEqual(centrals(), [], "nothing may be left");
   say(`${part}: passed`, {});
 } catch (error) {
@@ -245,6 +365,7 @@ try {
   process.exitCode = 1;
 } finally {
   await client?.close().catch(() => {});
+  for (const bridge of old) await bridge.client.close().catch(() => {});
   if (service) { const exited = once(service, "exit"); service.kill("SIGTERM"); await exited; }
   // Only processes of this sandbox are visible here.
   for (const pid of centrals()) { console.error(`left behind, killed: ${pid}`); process.exitCode = 1; process.kill(pid, "SIGKILL"); }
