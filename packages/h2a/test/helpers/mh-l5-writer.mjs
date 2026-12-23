@@ -1,14 +1,14 @@
 // Eight independent actors use the compiled mutation APIs and the common lock.
 import fs from 'node:fs';
 import { join } from 'node:path';
-import { createLocalStore } from '../../dist/runtime/local-files/store.js';
-import { writePresence, readPresence, listPresence } from '../../dist/runtime/local-files/presence.js';
-import { raiseBlockage, readBlockage } from '../../dist/runtime/blockage/registry.js';
-import { createPayloadStore } from '../../dist/runtime/mcp/payload-store.js';
-import { writerDirectory, withExecution } from '../../dist/runtime/handover/mutation.js';
-import { OwnershipRegistry, OperationLedger } from '../../dist/runtime/handover/ownership.js';
-import { LaunchJournal } from '../../dist/runtime/handover/launch-memo.js';
-import { currentIdentity } from '../../dist/runtime/handover/admission.js';
+import { createLocalStore } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/store';
+import { writePresence, readPresence, listPresence } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/presence';
+import { raiseBlockage, readBlockage } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/blockage/registry';
+import { createPayloadStore } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/payload-store';
+import { writerDirectory, withExecution } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/mutation';
+import { OwnershipRegistry, OperationLedger } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/ownership';
+import { LaunchJournal } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/launch-memo';
+import { currentIdentity } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/admission';
 import { lockAcquisitions } from './mh-l5-lock-observer.js';
 const [root, directory, actor, countText] = process.argv.slice(2), count = Number(countText);
 const store = createLocalStore({ root }), payloads = createPayloadStore(root);

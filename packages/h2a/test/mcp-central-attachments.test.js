@@ -10,27 +10,27 @@ import { PassThrough } from "node:stream";
 import { createServer } from "node:net";
 import test from "node:test";
 import { runCli as runTrackCli } from "@sentropic/track";
-import { startCentralMcpServer } from "../dist/runtime/mcp-central.js";
-import { bridgeCentralMcpStdio } from "../dist/runtime/mcp-central-client.js";
-import { captureCentralAttachment } from "../dist/runtime/mcp-central-context.js";
-import { centralOperator, centralResidueReport, centralPausePath } from "../dist/runtime/mcp-central-operator.js";
-import { authenticatedHttpRequest, createAuthenticatedServer } from "../dist/runtime/handover/authenticated-http.js";
-import { ConnectionAuthentication } from "../dist/runtime/handover/authentication.js";
-import { currentIdentity, ownerLiveness, prepareAuthority } from "../dist/runtime/handover/admission.js";
+import { startCentralMcpServer } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central";
+import { bridgeCentralMcpStdio } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central-client";
+import { captureCentralAttachment } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central-context";
+import { centralOperator, centralResidueReport, centralPausePath } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central-operator";
+import { authenticatedHttpRequest, createAuthenticatedServer } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/authenticated-http";
+import { ConnectionAuthentication } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/authentication";
+import { currentIdentity, ownerLiveness, prepareAuthority } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/admission";
 import { marker as fixtureMarker } from "./helpers/mh-l0-fixtures.js";
-import { runtimeBase } from "../dist/runtime/mcp-central-discovery.js";
-import { scopedTempPath } from "../dist/runtime/scoped-temp.mjs";
-import { identityKeyPaths } from "../dist/runtime/identity/live.js";
+import { runtimeBase } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central-discovery";
+import { scopedTempPath } from "@sentropic/h2a-runtime/scoped-temp";
+import { identityKeyPaths } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/identity/live";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { shouldUseCentralMcp, canonicalCentralRoot } from "../dist/runtime/mcp-central-policy.js";
-import { ensureCentralForShim } from "../dist/runtime/mcp-central-start.js";
+import { shouldUseCentralMcp, canonicalCentralRoot } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central-policy";
+import { ensureCentralForShim } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central-start";
 import { enroll } from "../../h2a-runtime/dist/registry.js";
-import { createLocalStore } from "../dist/runtime/local-files/store.js";
+import { createLocalStore } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/store";
 import { qualifiedEnvironment, qualificationRoot, assertQualifiedPath } from "./helpers/qual-env.js";
 import { qualifiedShim, fixtureQualification, initialize as fixtureInitialize } from "./helpers/mh-l1-shim.js";
-import { describeCatalogue } from '../src/runtime/handover/catalogue.js';
-import { H2A_CLI_MCP_TOOL_DESCRIPTORS } from '../dist/runtime/mcp/tools.js';
+import { describeCatalogue } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/catalogue';
+import { H2A_CLI_MCP_TOOL_DESCRIPTORS } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/tools';
 import { nativeQualificationRoot, nativeTestEnvironment } from './helpers/native-isolation.js';
 
 // Exact fixture clients exercise routing without qualifying any release Claude.
@@ -136,7 +136,7 @@ async function stopAndCleanupOwnedDaemons(f, runtimeBase, recorded = []) {
   await cleanupOwnedDaemon(f, [...known.values()], 15_000);
 }
 test('fixture cleanup waits for its recorded daemon to finish late writes before removing private state', async () => {
-  const f=fixture(), admission=new URL('../dist/runtime/handover/admission.js',import.meta.url).href;
+  const f=fixture(), admission=new URL('../../../node_modules/@sentropic/cluster-mesh/dist/workstation/local/h2a/runtime/handover/admission.js',import.meta.url).href;
   const source=`import fs from 'node:fs';import {currentIdentity} from ${JSON.stringify(admission)};
     console.log(JSON.stringify(currentIdentity()));
     setTimeout(()=>fs.writeFileSync(${JSON.stringify(join(f.dir,'late-output'))},'finished'),500);`;
@@ -1542,7 +1542,7 @@ test("direct connect honors io.env and never replaces a failed handshake", async
 });
 
 test("attach-only rechecks pause when the owner dies during initialize", async () => {
-  const { publishState } = await import("../dist/runtime/handover/state.js");
+  const { publishState } = await import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/state");
   const f = fixture();
   const directory = join(f.runtimeBase, "h2a-mcp-central");
   const child = spawn(process.execPath, ["-e", "process.stdin.resume()"], { env: f.env, cwd: f.dir });
@@ -1551,7 +1551,7 @@ test("attach-only rechecks pause when the owner dies during initialize", async (
   const channel = rpcChannel(stdin, stdout);
   let listener, running;
   try {
-    const { observeProcess } = await import("../dist/runtime/handover/admission.js");
+    const { observeProcess } = await import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/admission");
     const backend = await signedFixtureBackend(f, () => jsonResponse({}));
     await new Promise(resolve => backend.server.close(resolve));
     listener = createServer(async socket => {

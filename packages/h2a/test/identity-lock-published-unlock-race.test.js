@@ -6,7 +6,7 @@ import { once } from 'node:events';
 import { hostname,tmpdir } from 'node:os';
 import { join,resolve } from 'node:path';
 import { fileURLToPath,pathToFileURL } from 'node:url';
-import { readIdentityLock } from '../dist/runtime/local-files/identity-fence.js';
+import { readIdentityLock } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/identity-fence';
 const helper=fileURLToPath(new URL('./helpers/identity-election-barrier.mjs',import.meta.url));
 let prefix;
 test.before(()=>{
@@ -36,7 +36,7 @@ for(const winner of ['old','recovery'])test(`R6: published 0.98.5 unlock vs reco
  const original=Buffer.from(JSON.stringify(record));fs.writeFileSync(lock,original);
  const generation=readIdentityLock(lock).holder.token,children=[];
  const worker=join(dir,'recovery.mjs');
- const fence=pathToFileURL(resolve(import.meta.dirname,'../dist/runtime/local-files/identity-fence.js')).href;
+ const fence=pathToFileURL(resolve(import.meta.dirname,'../../../node_modules/@sentropic/cluster-mesh/dist/workstation/local/h2a/runtime/local-files/identity-fence.js')).href;
  const fixture=pathToFileURL(resolve(import.meta.dirname,'helpers/legacy-proc-fixture.mjs')).href;
  fs.writeFileSync(worker,`import fs from 'node:fs';import {withIdentityFence} from ${JSON.stringify(fence)};import {simulatedReboot} from ${JSON.stringify(fixture)};const restore=simulatedReboot(${JSON.stringify(dir)});try{await withIdentityFence(${JSON.stringify(lock)},async lease=>{fs.writeFileSync(${JSON.stringify(join(dir,'recovery.held.tmp'))},JSON.stringify({recovered:lease.recovered,pid:process.pid}));fs.renameSync(${JSON.stringify(join(dir,'recovery.held.tmp'))},${JSON.stringify(join(dir,'recovery.held'))});const end=performance.now()+15000;while(!fs.existsSync(${JSON.stringify(join(dir,'recovery.release'))})){if(performance.now()>=end)throw Error('possession deadline');await new Promise(r=>setTimeout(r,5));}},{timeoutMs:15000,pollMs:5});}finally{restore();}`);
  function launch(role,args) {

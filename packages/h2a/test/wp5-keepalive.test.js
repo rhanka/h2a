@@ -12,7 +12,7 @@ import { join } from "node:path";
 import test from "node:test";
 
 import { keepaliveOnce, runCli } from "../dist/index.js";
-import { listPresence, writePresence } from "../dist/runtime/local-files/presence.js";
+import { listPresence, writePresence } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/presence";
 
 function makeSession(overrides = {}) {
   return {

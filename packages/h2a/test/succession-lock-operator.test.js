@@ -4,9 +4,9 @@ import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import * as lock from "../dist/runtime/local-files/succession-lock.js";
+import * as lock from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/succession-lock";
 import { __test } from "./succession-lock-test-seam.mjs";
-import { createIdentityController } from "../dist/runtime/mcp/identity-state.js";
+import { createIdentityController } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/identity-state";
 
 function fixture(fn) {
   const prefix = mkdtempSync(join(tmpdir(), "h2a-operator-"));

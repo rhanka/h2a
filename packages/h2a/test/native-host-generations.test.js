@@ -309,7 +309,7 @@ let text=''; process.stdin.on('data', bytes=>{
   // Run the fixture CLI through the async executor without requiring a host systemd session.
   const source = `import {runMcpStdio} from ${JSON.stringify(pathToFileURL(join(repo, "packages/h2a/dist/index.js")).href)};
     import {spawn} from "node:child_process";
-    import {executeH2aRunWithAsyncSpawn} from ${JSON.stringify(pathToFileURL(join(repo, "packages/h2a/dist/runtime/mcp/agent-launch.js")).href)};
+    import {executeH2aRunWithAsyncSpawn} from ${JSON.stringify(pathToFileURL(join(repo, "node_modules/@sentropic/cluster-mesh/dist/workstation/local/h2a/runtime/mcp/agent-launch.js")).href)};
     await runMcpStdio({
       runExecutor: request => executeH2aRunWithAsyncSpawn(request, (...args) => spawn(...args)),
       root:${JSON.stringify(fixture.env.H2A_ROOT)},workspaceRoot:${JSON.stringify(fixture.workspace)},
@@ -377,7 +377,8 @@ test("should route each by-name operation to the observed owner across real hist
         "--b64", Buffer.from("route-drive").toString("base64")]);
       assert.equal(driven.payload.outcome, "driven", JSON.stringify(driven));
       await eventually(() => client.readOutput(id, 0), output => output.chunks.some(chunk => chunk.data.includes("echo:route-drive")));
-      const actuatorSource = `import {createH2aPtyActuator,resolveActuationTarget} from ${JSON.stringify(pathToFileURL(join(repo, "packages/h2a/dist/runtime/drive/pty-actuator.js")).href)};
+      const actuatorSource = `import ${JSON.stringify(pathToFileURL(join(repo, "packages/h2a/dist/cm-injections.js")).href)};
+        import {createH2aPtyActuator,resolveActuationTarget} from ${JSON.stringify(pathToFileURL(join(repo, "node_modules/@sentropic/cluster-mesh/dist/workstation/local/h2a/runtime/drive/pty-actuator.js")).href)};
         const ref=${JSON.stringify(`h2a-pty:v1:${id}`)};const target=resolveActuationTarget(ref);
         const actuator=createH2aPtyActuator({resolveActuationTarget:()=>target});
         const result=await actuator.actuate({action:"drive",registration:{actuatorRef:ref},resolvedInstruction:{instructionLine:"route-actuator"}});
@@ -458,8 +459,9 @@ test("should refuse ambiguous owners without attaching, writing, driving or stop
         "--generation", "g", "--incarnation", "i", "--cols", "80", "--rows", "24"]);
       assert.equal(result.payload?.code, "ambiguous-owner", `${verb}: ${JSON.stringify(result)}`);
     }
-    const source = `import {createH2aPtyActuator} from ${JSON.stringify(pathToFileURL(join(repo, "packages/h2a/dist/runtime/drive/pty-actuator.js")).href)};
-      import {writePresence} from ${JSON.stringify(pathToFileURL(join(repo, "packages/h2a/dist/runtime/local-files/presence.js")).href)};
+    const source = `import ${JSON.stringify(pathToFileURL(join(repo, "packages/h2a/dist/cm-injections.js")).href)};
+        import {createH2aPtyActuator} from ${JSON.stringify(pathToFileURL(join(repo, "node_modules/@sentropic/cluster-mesh/dist/workstation/local/h2a/runtime/drive/pty-actuator.js")).href)};
+      import {writePresence} from ${JSON.stringify(pathToFileURL(join(repo, "node_modules/@sentropic/cluster-mesh/dist/workstation/local/h2a/runtime/local-files/presence.js")).href)};
       const at=new Date().toISOString();writePresence(process.env.H2A_ROOT,{sessionId:"qualification-ambiguous",instance:${JSON.stringify(id)},
         host:"codex",startedAt:at,heartbeatAt:at,state:"live",interests:{scopes:[],negotiations:[]},subscribedTopics:[],
         launchContext:{cwd:${JSON.stringify(fixture.workspace)},command:"/bin/true"}});

@@ -2,9 +2,9 @@ import { existsSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
 import { resolve, join } from 'node:path';
 import { assertDecisionDossierDocument } from '@sentropic/focus/validate';
 import { baseDigest, decodeReturn, reconcile, seedManifest, validateManifest } from '@sentropic/focus/editing';
-import type { EditReceipt, FocusEditingManifest, Production, ReconcileResult } from '@sentropic/focus/editing';
-import { atomicWrite, readEditingState, withEditingLock, writeEditingState } from './runtime/focus/edit-receipts.js';
-import type { RetainedEditingState } from './runtime/focus/edit-receipts.js';
+import type { EditReceipt, EditingSnapshot, FocusEditingManifest, Production, ReconcileResult, ReturnLineage } from '@sentropic/focus/editing';
+import { atomicWrite, readEditingState, withEditingLock, writeEditingState } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/focus/edit-receipts';
+import type { RetainedEditingState } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/focus/edit-receipts';
 
 /** The source path is explicitly supplied by the producer, never taken from return data. */
 export function retainFocusBaseline(options: { source: string; stateDir: string; production: Production }): RetainedEditingState['baseline'] {
@@ -45,7 +45,9 @@ export function importFocusFeedback(options: ImportFeedbackOptions): { ok: boole
     }
     const bytes = readFileSync(state.source, 'utf8'), document = assertDecisionDossierDocument(JSON.parse(bytes));
     const manifest: FocusEditingManifest = options.currentManifestPath ? JSON.parse(readFileSync(options.currentManifestPath, 'utf8')) : state.current.manifest;
-    const result: ReconcileResult = reconcile({ baseline: state.baseline, current: { document, manifest }, value, production: state.production, lineage: state.lineage });
+    // P9: the cluster-mesh copy of edit-receipts types retained state with
+    // narrowed structural ports; the persisted records carry the full shape.
+    const result: ReconcileResult = reconcile({ baseline: state.baseline as unknown as EditingSnapshot, current: { document, manifest }, value, production: state.production as unknown as Production, lineage: state.lineage as unknown as ReturnLineage | undefined });
     const remember = (receipt: EditReceipt): void => {
       state.receipts.push(receipt);
       if (!state.returns.some(r => r.returnId === value.returnId && r.digest === value.digest)) state.returns.push(value);

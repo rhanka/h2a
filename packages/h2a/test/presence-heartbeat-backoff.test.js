@@ -6,8 +6,8 @@ import test from 'node:test';
 
 import { H2A_SESSION_DEFAULT_EXPIRY_MS, H2A_SESSION_DEFAULT_HEARTBEAT_INTERVAL_MS } from '@sentropic/h2a';
 import { createLocalStore, listPresence, readPresence } from '../dist/index.js';
-import { HEARTBEAT_RECOVERED, SessionRegistry } from '../dist/runtime/mcp/sessions.js';
-import { establishWriterControl, mutationLockAsync, MutationLockUnavailableError, resolveMutationFlock, updateWriterControl, writerDirectory } from '../dist/runtime/handover/mutation.js';
+import { HEARTBEAT_RECOVERED, SessionRegistry } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/sessions';
+import { establishWriterControl, mutationLockAsync, MutationLockUnavailableError, resolveMutationFlock, updateWriterControl, writerDirectory } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/mutation';
 import { churnWriterLock, holdWriterLock } from './helpers/writer-lock-churn.mjs';
 
 /**

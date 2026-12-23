@@ -3,8 +3,8 @@ import { ChildProcess } from "node:child_process";
 import { appendFileSync, existsSync, writeFileSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 import "../../dist/index.js";
-import { NotificationDispatcher } from "../../dist/runtime/mcp/notifications.js";
-import { SessionRegistry } from "../../dist/runtime/mcp/sessions.js";
+import { NotificationDispatcher } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/notifications";
+import { SessionRegistry } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/sessions";
 
 // Observe the real helper invocation and result without replacing its driver.
 const spawn = ChildProcess.prototype.spawn;

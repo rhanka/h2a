@@ -1,6 +1,6 @@
 {
   "name": "@sentropic/h2a",
-  "version": "0.98.13-rc.18",
+  "version": "0.98.13-rc.19",
   "description": "h2a — the unified CLI + core for human-to-agent coordination.",
   "license": "MIT",
   "type": "module",
@@ -28,16 +28,16 @@
       "import": "./dist/index.js"
     },
     "./agy-claude": {
-      "types": "./dist/runtime/agy-claude.d.ts",
-      "import": "./dist/runtime/agy-claude.js"
+      "types": "./dist/agy-claude.d.ts",
+      "import": "./dist/agy-claude.js"
     },
     "./registry/manifest": {
-      "types": "./dist/registry/manifest.d.ts",
-      "import": "./dist/registry/manifest.js"
+      "types": "./dist/registry-manifest.d.ts",
+      "import": "./dist/registry-manifest.js"
     },
     "./registry/definitions": {
-      "types": "./dist/registry/definitions.d.ts",
-      "import": "./dist/registry/definitions.js"
+      "types": "./dist/registry-definitions.d.ts",
+      "import": "./dist/registry-definitions.js"
     }
   },
   "files": [
@@ -80,21 +80,21 @@
     "@hono/mcp": "^0.3.0",
     "@hono/node-server": "^2.1.6",
     "@modelcontextprotocol/sdk": "^1.30.0",
-    "@sentropic/cluster-mesh": "0.42.0",
+    "@sentropic/cluster-mesh": "0.48.3",
     "@sentropic/contracts": "^0.3.0",
-    "@sentropic/engram": "0.33.0",
+    "@sentropic/engram": "0.36.0",
     "@sentropic/events": "^0.2.0",
     "@sentropic/llm-gateway": "0.23.2",
     "@sentropic/llm-mesh": "0.38.18",
     "@sentropic/mcp-platform": "0.4.4",
-    "@sentropic/track": "0.98.13-rc.18",
+    "@sentropic/track": "0.98.13-rc.19",
     "ajv": "^8.20.0",
     "hono": "^4.13.16",
     "hono-rate-limiter": "^0.5.3",
     "toml-eslint-parser": "0.10.1"
   },
   "peerDependencies": {
-    "@sentropic/h2a-runtime": "0.98.13-rc.18",
+    "@sentropic/h2a-runtime": "0.98.13-rc.19",
     "@sentropic/artifacts": "0.2.6"
   },
   "peerDependenciesMeta": {

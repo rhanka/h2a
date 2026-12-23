@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import test from "node:test";
 
+import { canonicalModule, readMoved } from "../../../scripts/moved-source.mjs";
 import { runAttach } from "../../h2a-runtime/dist/native-terminal/op.js";
 import {
   chainDriver,
@@ -17,11 +18,11 @@ import {
   paneHasRecentHumanActivity,
   verifySignedDriveInstruction
 } from "../dist/index.js";
-import { paneHasRecentHumanActivityAsync } from "../dist/runtime/drumbeat/relaunchers.js";
+import { paneHasRecentHumanActivityAsync } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/drumbeat/relaunchers";
 
 test("the core and standalone wake-request use the same tmux activity guard", () => {
-  const source = (path) => readFileSync(new URL(path, import.meta.url), "utf8");
-  assert.equal(source("../src/runtime/drumbeat/tmux-activity.ts"), source("../../h2a-runtime/src/tmux-activity.ts"));
+  assert.equal(canonicalModule(readMoved("runtime/drumbeat/tmux-activity.ts")),
+    canonicalModule(readFileSync(new URL("../../h2a-runtime/src/tmux-activity.ts", import.meta.url), "utf8")));
 });
 
 // ── paneHasRecentHumanActivity (pure-ish, injected capture) ──────────────────

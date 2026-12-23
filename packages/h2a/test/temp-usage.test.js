@@ -6,11 +6,11 @@ import { syncBuiltinESMExports } from "node:module";
 import { basename, dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { assertWorkPath, NO_HOST_TEMP_POLICY, scopedLaunchEnv, scopedMkdtemp, scopedTempEnv, scopedTempPath } from "../dist/runtime/scoped-temp.mjs";
+import { assertWorkPath, NO_HOST_TEMP_POLICY, scopedLaunchEnv, scopedMkdtemp, scopedTempEnv, scopedTempPath } from "@sentropic/h2a-runtime/scoped-temp";
 import { createMcpServer } from "../dist/index.js";
-import { createLocalStore } from "../dist/runtime/local-files/store.js";
-import { auditTempUsage } from "../dist/runtime/temp-audit.js";
-import { inspectTempUsage } from "../dist/runtime/temp-usage.js";
+import { createLocalStore } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/store";
+import { auditTempUsage } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/temp-audit";
+import { inspectTempUsage } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/temp-usage";
 import { assertPrivateSystemTempMount, parseMountInfo } from "../../../scripts/test-sandbox-contract.mjs";
 
 const fixtureWorkspace = fileURLToPath(new URL("..", import.meta.url));

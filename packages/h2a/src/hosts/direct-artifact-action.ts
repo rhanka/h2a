@@ -1,6 +1,6 @@
 import { lstatSync, realpathSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep, win32 } from "node:path";
-import { resolveHostConfigRoot, type ConfigurableHost } from "../runtime/host-config-root.js";
+import { resolveHostConfigRoot, type ConfigurableHost } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/host-config-root";
 import { assertNativePath } from "./native-files.js";
 import { directHostArtifacts, inspectDirectArtifact } from "./native-skills.js";
 

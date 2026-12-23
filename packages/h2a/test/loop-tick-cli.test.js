@@ -8,8 +8,8 @@ import { join } from "node:path";
 import { writePresence } from "../dist/index.js";
 // Adapter + pure core, exercised in-process to prove the R3 idle gate reads the
 // on-disk presence fields (lastMcpActivityAt / workStatus) end-to-end.
-import { readPresenceSnapshot } from "../dist/runtime/loop/engine/adapters.js";
-import { planLoopTick } from "../dist/runtime/loop/engine/decision.js";
+import { readPresenceSnapshot } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/loop/engine/adapters";
+import { planLoopTick } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/loop/engine/decision";
 
 // Integration: `h2a loop tick|watch` are ASYNC (lazy runtime + periodic) and are
 // dispatched in bin.ts, so we exercise them through the real binary.

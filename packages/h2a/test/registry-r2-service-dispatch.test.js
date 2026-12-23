@@ -3,13 +3,13 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { openCentralAttachment } from "../dist/runtime/mcp-central-attachment.js";
-import { createLocalStore } from "../dist/runtime/local-files/index.js";
-import { createMcpServer } from "../dist/runtime/mcp/server.js";
+import { openCentralAttachment } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central-attachment";
+import { createLocalStore } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/index";
+import { createMcpServer } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/server";
 import {
   composeDaemonRegistry,
   composeDaemonRegistryForServer
-} from "../dist/registry/sentropic-daemon.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/registry/sentropic-daemon";
 
 // Round 2 (reviews Astra+Sol P1): the shared service's tool dispatch routes
 // through the composed Sentropic registry plan — not around it. Every test

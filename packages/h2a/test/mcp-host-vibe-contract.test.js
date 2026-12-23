@@ -15,7 +15,7 @@ import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { BROWSER_TOOL_NAMES } from "../dist/runtime/browser/tools.js";
+import { BROWSER_TOOL_NAMES } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/browser/tools";
 import { PassThrough } from "node:stream";
 import test from "node:test";
 

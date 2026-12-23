@@ -11,15 +11,15 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { runCli } from "../dist/index.js";
-import { cmdRegistryBridge } from "../dist/registry/cli-registry.js";
-import { defaultPluginBridgeLockPath, provisionBridgeLock } from "../dist/registry/bridge-lock.js";
-import { registryPackageManifest } from "../dist/registry/manifest.js";
-import { startCentralMcpServer } from "../dist/runtime/mcp-central.js";
-import { centralOperator } from "../dist/runtime/mcp-central-operator.js";
+import { cmdRegistryBridge } from "@sentropic/cluster-mesh/workstation/local/h2a/registry/cli-registry";
+import { defaultPluginBridgeLockPath, provisionBridgeLock } from "@sentropic/cluster-mesh/workstation/local/h2a/registry/bridge-lock";
+import { registryPackageManifest } from "@sentropic/cluster-mesh/workstation/local/h2a/registry/manifest";
+import { startCentralMcpServer } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central";
+import { centralOperator } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central-operator";
 import { trackRegistryPackageManifest } from "@sentropic/track/registry/manifest";
 
 const BIN = fileURLToPath(new URL("../dist/bin.js", import.meta.url));
-const IDENTITY_WORKER = fileURLToPath(new URL("../dist/runtime/identity/worker.js", import.meta.url));
+const IDENTITY_WORKER = fileURLToPath(new URL("../../../node_modules/@sentropic/cluster-mesh/dist/workstation/local/h2a/runtime/identity/worker.js", import.meta.url));
 const SHIM_SCRIPT = fileURLToPath(new URL("../scripts/h2a-bridge-shim.mjs", import.meta.url));
 
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -440,8 +440,8 @@ test("registry-bridge serve --auto-upgrade refreshes a verified prior-version pl
 
 test("bridge-survives-central-down-at-startup-and-attaches-when-it-returns", async (t) => {
   const { fixture, json, descriptor } = await import("./helpers/mh-l3-network.js");
-  const { bridgeCentralMcpStdio } = await import("../dist/runtime/mcp-central-client.js");
-  const { captureCentralAttachment } = await import("../dist/runtime/mcp-central-context.js");
+  const { bridgeCentralMcpStdio } = await import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central-client");
+  const { captureCentralAttachment } = await import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central-context");
   for (const scenario of ["missing marker", "auto-start failure", "failed ping"]) {
     await t.test(scenario, async () => {
       const clock = createManualClock();
@@ -928,7 +928,7 @@ test("invalid policy returns one typed initialize refusal even with a live owner
 
 test("attach-only registry startup keeps the veto with selected memory and reports a later pause", async t => {
   const { entry, configuration, fixture } = await import("./helpers/engram-memory-contract.js");
-  const { publishState } = await import("../dist/runtime/handover/state.js");
+  const { publishState } = await import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/state");
   const f = registryFixture(t);
   const lockPath = join(f.dir, "memory.lock.json");
   provisionBridgeLock({ lockPath, memory: { entry, config: configuration } });
@@ -949,7 +949,7 @@ test("attach-only registry startup keeps the veto with selected memory and repor
           publishState(join(directory, "operator-stop.json"), { schemaVersion: 1, revision: 1,
             paused: true, requestedAt: Date.now(), generation: null }, "pause");
           await assert.rejects(registry.startup(), /deferred_paused/);
-          const { runCentralShim } = await import("../dist/runtime/mcp-central-shim.js");
+          const { runCentralShim } = await import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central-shim");
           const { fixture: network } = await import("./helpers/mh-l3-network.js");
           const bridge = await network(null, undefined, {
             async startBridge({ stdin, stdout }) {

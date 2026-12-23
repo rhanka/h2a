@@ -9,7 +9,7 @@ import {
   canonicalTrunkJson,
   createStaticTrunkContractProvider,
   isTrunkRecord
-} from "../dist/runtime/remote-agent/index.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/index";
 
 // RULING H2A-RA §1 (adopt 1a): the static v1 trunk contract is PRODUCTION code,
 // not a fixture. Enrollment provisions static credentials and tier parameters;

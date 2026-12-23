@@ -15,8 +15,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-const { qualifiedClaudeInitialize } = await import("../dist/runtime/mcp-central-qualification.js");
-const { shouldUseCentralMcp } = await import("../dist/runtime/mcp-central-policy.js");
+const { qualifiedClaudeInitialize } = await import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central-qualification");
+const { shouldUseCentralMcp } = await import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central-policy");
 
 const NODE_MAJOR = Number(process.versions.node.split(".")[0]);
 

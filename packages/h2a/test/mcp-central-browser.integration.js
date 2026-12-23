@@ -4,10 +4,10 @@ import { readFile, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { join } from "node:path";
 import test from "node:test";
-import { BrowserConnection, BrowserError } from "../dist/runtime/browser/cdp.js";
-import { BrowserDriver } from "../dist/runtime/browser/driver.js";
-import { authenticatedHttpRequest } from "../dist/runtime/handover/authenticated-http.js";
-import { BROWSER_TOOL_NAMES } from "../dist/runtime/browser/tools.js";
+import { BrowserConnection, BrowserError } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/browser/cdp";
+import { BrowserDriver } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/browser/driver";
+import { authenticatedHttpRequest } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/authenticated-http";
+import { BROWSER_TOOL_NAMES } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/browser/tools";
 import { connectFixtureClient, eventually, makeBrowserFixture, rawBrowser, startFixtureCentral } from "./helpers/central-browser-fixture.js";
 
 const chromium = process.env.H2A_BROWSER_TEST_CHROMIUM;

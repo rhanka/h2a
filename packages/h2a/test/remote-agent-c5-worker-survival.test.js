@@ -5,12 +5,12 @@ import { join, resolve } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { generateDefaultKey } from "../dist/runtime/remote-agent/keyring.js";
+import { generateDefaultKey } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/keyring";
 import {
   TrunkClient,
   createEmptyCatalogueSource,
   generateNodeKey
-} from "../dist/runtime/remote-agent/index.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/index";
 import {
   installRunnerWorkerLifetimeDeadline,
   installRunnerWorkerParentDeathHandler,
@@ -18,8 +18,8 @@ import {
   readRemoteRunnerRecord,
   remoteRunnerSocketPath,
   spawnRemoteRunnerWorker
-} from "../dist/runtime/remote-agent/runner-control.js";
-import * as runnerWorkerMod from "../dist/runtime/remote-agent/runner-worker.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/runner-control";
+import * as runnerWorkerMod from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/runner-worker";
 import {
   FakeBinaryTrunkPeer,
   FakeClock,

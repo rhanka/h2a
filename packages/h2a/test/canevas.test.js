@@ -8,10 +8,10 @@ import { join } from "node:path";
 import {
   aggregatePendingDecisions,
   escalateToPendingDecision
-} from "../dist/runtime/canevas/aggregate.js";
-import { createCanevasApp } from "../dist/runtime/canevas/app.js";
-import { buildDecisionReplyEnvelope } from "../dist/runtime/canevas/reply.js";
-import { postDecisionAnswer, hasAlreadyAnswered } from "../dist/runtime/canevas/answer.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/canevas/aggregate";
+import { createCanevasApp } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/canevas/app";
+import { buildDecisionReplyEnvelope } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/canevas/reply";
+import { postDecisionAnswer, hasAlreadyAnswered } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/canevas/answer";
 import { validateH2AEnvelope } from "../dist/envelope.js";
 
 const ROOT = process.cwd();

@@ -5,7 +5,7 @@ import { join } from "node:path";
 const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 
 if (process.argv[2]) {
-  const { withLockSync } = await import("../../dist/runtime/local-files/locks.js");
+  const { withLockSync } = await import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/locks");
   const registry = join(process.argv[2], "registry");
   const file = join(registry, "instances.jsonl");
   const row = JSON.stringify({ id: "claude:concurrent", name: "x".repeat(200) }) + "\n";

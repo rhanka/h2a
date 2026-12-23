@@ -1,8 +1,10 @@
 // Plays the CLI of an `h2a run` launch: its parent is the wrapper, argv[2] the
 // wrapper's reader, and the real `h2a mcp-serve` below is its direct child.
+// Runs as its own process, outside the test runner's preload.
+import "../../dist/cm-injections.js";
 import { join } from "node:path";
-import { createLocalStore } from "../../dist/runtime/local-files/store.js";
-import { listPresence, writePresence } from "../../dist/runtime/local-files/presence.js";
+import { createLocalStore } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/store";
+import { listPresence, writePresence } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/presence";
 import { callRpc, spawnMcp, stopChildren, waitForIdentity } from "./mcp-fix-lab.js";
 import { qualifiedEnvironment } from "./qual-env.js";
 

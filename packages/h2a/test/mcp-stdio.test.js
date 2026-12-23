@@ -24,10 +24,10 @@ import {
   runMcpStdio
 } from "../dist/index.js";
 
-import { publishState } from "../dist/runtime/handover/state.js";
-import { prefixLayout } from "../dist/runtime/handover/authority.js";
-import { createManifest } from "../src/runtime/handover/image.js";
-import { digest } from "../src/runtime/handover/wire.js";
+import { publishState } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/state";
+import { prefixLayout } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/authority";
+import { createManifest } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/image";
+import { digest } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/wire";
 
 function freshRoot() {
   return mkdtempSync(join(tmpdir(), "h2a-mcp-stdio-"));

@@ -3,10 +3,10 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, mkdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createIdentityController, forkIdentityWorker } from '../dist/runtime/mcp/identity-state.js';
+import { createIdentityController, forkIdentityWorker } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/identity-state';
 import { existsSync } from 'node:fs';
-import { createMcpServer } from '../dist/runtime/mcp/server.js';
-import { identitySelf } from '../dist/runtime/local-files/identity-fence.js';
+import { createMcpServer } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/server';
+import { identitySelf } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/identity-fence';
 test('R7: a parent timer retains the current contention observation and rejects old attempts',async()=>{
  const root=mkdtempSync(join(tmpdir(),'idlock-mcp-'));let cb;let context;const logs=[];
  const c=createIdentityController({request:{root,host:'claude',cwd:root},timeoutMs:50,retryMinIntervalMs:0,

@@ -6,7 +6,7 @@ import {once} from 'node:events';
 import {mkdtempSync, mkdirSync, rmSync, existsSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
-import {reclaimOrMint, reclaimOrMintAsync} from '../dist/runtime/identity/bindings.js';
+import {reclaimOrMint, reclaimOrMintAsync} from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/identity/bindings';
 import {listBindings} from '../dist/index.js';
 import {fixtureIdentity} from './helpers/identity-proof-fixture.mjs';
 

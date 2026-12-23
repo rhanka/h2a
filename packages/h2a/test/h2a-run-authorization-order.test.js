@@ -16,7 +16,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { createH2aRunLauncher } from "../dist/runtime/mcp/agent-launch.js";
+import { createH2aRunLauncher } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/agent-launch";
 
 const request = {
   name: "worker",

@@ -15,8 +15,8 @@ import {
   sendRemoteRunnerControl,
   setShareOptIn,
   writeCatalogueIdsIndex
-} from "../dist/runtime/remote-agent/index.js";
-import { REMOTE_RUNNER_STOP_TIMEOUT_MS } from "../dist/runtime/remote-agent/runner-detached.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/index";
+import { REMOTE_RUNNER_STOP_TIMEOUT_MS } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/runner-detached";
 
 import { FakeBinaryTrunkPeer, FakeClock, createSimulatedTrunkContractProvider } from "./helpers/remote-trunk-peer.js";
 

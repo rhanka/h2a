@@ -17,8 +17,8 @@ import {
   runCli,
   sendLocalMessage,
 } from "../dist/index.js";
-import { createAsyncRelauncherRuntime } from "../dist/runtime/drumbeat/relaunchers.js";
-import { runMcpStdio } from "../dist/runtime/mcp/stdio.js";
+import { createAsyncRelauncherRuntime } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/drumbeat/relaunchers";
+import { runMcpStdio } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/stdio";
 import { qualificationRoot, qualifiedEnvironment } from "./helpers/qual-env.js";
 
 function makeFixture(t) {

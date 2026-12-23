@@ -1,8 +1,8 @@
 // Test-only executable. No code, secret or fault switch is in the published package.
 import { createServer } from 'node:http';
 import { readFileSync } from 'node:fs';
-import { sign, digest } from '../../src/runtime/handover/wire.js';
-import { validate } from '../../src/runtime/handover/formats.js';
+import { sign, digest } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/wire';
+import { validate } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/formats';
 
 const fixture = JSON.parse(readFileSync(process.argv[2], 'utf8'));
 const root = Buffer.from(fixture.rootKey, 'hex');

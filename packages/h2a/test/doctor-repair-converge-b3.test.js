@@ -5,10 +5,10 @@ import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { doctorHostInstallations } from "../dist/hosts/installation-doctor.js";
-import { defaultPluginBridgeLockPath, provisionBridgeLock, readBridgeLock } from "../dist/registry/bridge-lock.js";
-import { registryPackageManifest } from "../dist/registry/manifest.js";
+import { defaultPluginBridgeLockPath, provisionBridgeLock, readBridgeLock } from "@sentropic/cluster-mesh/workstation/local/h2a/registry/bridge-lock";
+import { registryPackageManifest } from "@sentropic/cluster-mesh/workstation/local/h2a/registry/manifest";
 import { trackRegistryPackageManifest } from "@sentropic/track/registry/manifest";
-import { currentCliVersion } from "../dist/runtime/upgrade/index.js";
+import { currentCliVersion } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/upgrade/index";
 
 const SHIM_SCRIPT = fileURLToPath(new URL("../scripts/h2a-bridge-shim.mjs", import.meta.url));
 

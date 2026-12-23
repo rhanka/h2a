@@ -17,7 +17,7 @@ import {
   createJournalEntry,
   createLocalStore
 } from "../dist/index.js";
-import { negotiationJournalFile } from "../dist/runtime/local-files/paths.js";
+import { negotiationJournalFile } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/paths";
 
 // CENTRAL-BOUND-01 NOTIFY-TAIL-01 (#1011): the notification tick only needs a
 // negotiation journal's count and last entry. The store must serve that tail

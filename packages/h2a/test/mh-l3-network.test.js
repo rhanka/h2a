@@ -13,7 +13,7 @@ test('real shim should keep local initialization alive while an invalid marker s
     const runtime = join(f.dir, 'run');
     fs.writeFileSync(join(runtime, 'h2a-mcp-central/marker.json'), '{invalid', { mode: 0o600 });
     shim = spawnShim(fileURLToPath(new URL('./helpers/mh-l3-shim.mjs', import.meta.url)),
-      [fileURLToPath(new URL('../dist/runtime/mcp-central-shim.js', import.meta.url)), join(f.dir, 'store'), runtime],
+      [fileURLToPath(new URL('../../../node_modules/@sentropic/cluster-mesh/dist/workstation/local/h2a/runtime/mcp-central-shim.js', import.meta.url)), join(f.dir, 'store'), runtime],
       { ...process.env, H2A_ROOT: join(f.dir, 'store'), XDG_RUNTIME_DIR: runtime, CLAUDE_CODE_SESSION_ID: 'invalid-marker' }, f.dir);
     shim.send({ jsonrpc: '2.0', id: 'init', method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {} } });
     assert.equal((await shim.response('init')).result.capabilities.tools.listChanged, true);

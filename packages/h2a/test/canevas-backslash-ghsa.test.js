@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-import { runCanevasServe } from "../dist/runtime/canevas/serve.js";
+import { runCanevasServe } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/canevas/serve";
 import {
   encodedBackslashTargets,
   freePort,

@@ -12,9 +12,9 @@ import {
   handleLoopReport,
   handleLoopStatus,
   handleLoopStop
-} from "../dist/runtime/mcp/handlers.js";
-import { createObjectiveLoop, listAutoTickLoops, listLoopEvents, listObjectiveLoops } from "../dist/runtime/loop/index.js";
-import { H2A_CLI_MCP_TOOL_DESCRIPTORS } from "../dist/runtime/mcp/tools.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/handlers";
+import { createObjectiveLoop, listAutoTickLoops, listLoopEvents, listObjectiveLoops } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/loop/index";
+import { H2A_CLI_MCP_TOOL_DESCRIPTORS } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/tools";
 import { durableTestDir } from "./durable-test-dir.js";
 
 function freshRoot() {

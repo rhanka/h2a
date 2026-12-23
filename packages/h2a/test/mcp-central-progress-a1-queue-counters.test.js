@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-import { mutationLockAsync, readLockQueueSnapshot } from "../dist/runtime/handover/mutation.js";
+import { mutationLockAsync, readLockQueueSnapshot } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/mutation";
 
 const IDLE_QUEUE = { depth: 0, holderSeq: 0, holderLabel: null };
 

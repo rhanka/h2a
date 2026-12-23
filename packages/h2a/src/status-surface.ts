@@ -18,14 +18,14 @@ import {
   inboxDirRaw,
   localStorePaths,
   type LocalStorePaths,
-} from "./runtime/local-files/paths.js";
-import { listPresenceWithDiagnostics } from "./runtime/local-files/presence.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/paths";
+import { listPresenceWithDiagnostics } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/presence";
 import {
   H2A_TERMINAL_LOOP_STATUSES,
   listObjectiveLoopsWithDiagnostics,
   type H2AObjectiveLoop,
-} from "./runtime/loop/index.js";
-import { loopAttendance } from "./runtime/loop/supervisor.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/loop/index";
+import { loopAttendance } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/loop/supervisor";
 
 export type StatusSessionState = "present" | "absent" | "unknown";
 export type StatusGatewayState =
@@ -587,7 +587,8 @@ export async function readStatusSnapshot(
         sweep: false,
       });
       presenceInstances = presence.sessions
-        .filter((session) => !isSessionExpired(session))
+        // P9: cluster-mesh session copy (opaque providerEvidence); same record.
+        .filter((session) => !isSessionExpired(session as unknown as Parameters<typeof isSessionExpired>[0]))
         .map((session) => session.instance);
       presenceDegraded = presence.warnings.length > 0;
       warnings.push(...presence.warnings);

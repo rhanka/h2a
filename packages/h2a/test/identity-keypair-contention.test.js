@@ -4,9 +4,9 @@ import fs from 'node:fs';
 import {syncBuiltinESMExports} from 'node:module';
 import {join} from 'node:path';
 import {generateKeyPairSync} from 'node:crypto';
-import {resolveLiveIdentityAsync} from '../dist/runtime/identity/live.js';
+import {resolveLiveIdentityAsync} from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/identity/live';
 import {createLocalStore} from '../dist/index.js';
-import {LockTimeoutError} from '../dist/runtime/local-files/locks.js';
+import {LockTimeoutError} from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/locks';
 import {labRoot,startLiveHolder} from './helpers/mcp-fix-lab.js';
 
 function request(root,id){return {root,cwd:root,host:'claude',name:'contention',readers:{

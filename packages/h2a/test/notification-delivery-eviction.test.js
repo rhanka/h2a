@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-import { NotificationDispatcher } from "../dist/runtime/mcp/notifications.js";
+import { NotificationDispatcher } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/notifications";
 
 // CENTRAL-BOUND-01 CB01-05 (Q1): delivered notification payloads are evicted
 // and replaced by compact digest-to-sequence tombstones retained for 24 hours

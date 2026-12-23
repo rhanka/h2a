@@ -2,7 +2,7 @@
 // Explicit, idempotent maintenance. Originals are retained byte-for-byte.
 import { existsSync, realpathSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
-import { buildLaunchIndex } from '../packages/h2a/dist/runtime/local-files/launch-index.js';
+import { buildLaunchIndex } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/launch-index';
 
 const args = process.argv.slice(2);
 if (args.length !== 2 || args[0] !== '--root' || !isAbsolute(args[1]))

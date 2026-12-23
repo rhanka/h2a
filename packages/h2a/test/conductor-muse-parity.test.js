@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 
-import { isSupportedCentralHost, SUPPORTED_CENTRAL_HOSTS } from "../dist/runtime/mcp-central-qualification.js";
+import { isSupportedCentralHost, SUPPORTED_CENTRAL_HOSTS } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central-qualification";
 import { fixtureCommit } from "./helpers/claim-history.js";
 
 // Host casing parity (claim-central increment 3): the central admission set

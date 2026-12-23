@@ -6,7 +6,7 @@ import {
   checkAuthorityRenewal,
   createDeadlineFloor,
   parseReadyGenerationAuthority
-} from "../dist/runtime/remote-agent/index.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/index";
 
 // H2A-RA r4 (BRIEF §4 `ready` fields and authority renewal, §7 deadlines; RED
 // tests RA-R4-09, RA-R4-10, RA-R4-11): the generation authority is required,

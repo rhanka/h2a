@@ -14,13 +14,13 @@ import {
   runCli,
   writePresence
 } from "../dist/index.js";
-import { foldActiveClaims } from "../dist/runtime/governance/claims.js";
-import { handleConductorClaim } from "../dist/runtime/mcp/handlers.js";
-import { observeProcess } from "../dist/runtime/handover/admission.js";
-import { readProcessFrame } from "../dist/runtime/handover/proc-identity.js";
-import { durableWorkspaceId } from "../dist/runtime/identity/workspace-id.js";
-import { operatorKeyId } from "../dist/runtime/identity/operator-grant.js";
-import { verifyConductorRoleProofSync } from "../dist/runtime/trust/role-proof.js";
+import { foldActiveClaims } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/governance/claims";
+import { handleConductorClaim } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/handlers";
+import { observeProcess } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/admission";
+import { readProcessFrame } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/proc-identity";
+import { durableWorkspaceId } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/identity/workspace-id";
+import { operatorKeyId } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/identity/operator-grant";
+import { verifyConductorRoleProofSync } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/trust/role-proof";
 import { signCanonical } from "../dist/signature.js";
 import { qualificationRoot } from "./helpers/qual-env.js";
 import { fixtureCommit } from "./helpers/claim-history.js";

@@ -6,13 +6,19 @@ import { createServer } from "node:http";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { provisionBridgeLock } from "../../dist/registry/bridge-lock.js";
+// provisionBridgeLock reads the h2a host paths in this process.
+import "../../dist/cm-injections.js";
+import { provisionBridgeLock } from "@sentropic/cluster-mesh/workstation/local/h2a/registry/bridge-lock";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 
-const central = new URL("../../dist/runtime/mcp-central.js", import.meta.url).href;
+const central = new URL("../../../../node_modules/@sentropic/cluster-mesh/dist/workstation/local/h2a/runtime/mcp-central.js", import.meta.url).href;
 const bin = fileURLToPath(new URL("../../dist/bin.js", import.meta.url));
-const shim = new URL("../../dist/runtime/mcp-central-shim.js", import.meta.url).href;
+// The moved runtime starts only after an h2a host module registered its seams;
+// cli.js also registers the synchronous runMcpServe that attachments need.
+const seams = new URL("../../dist/cm-injections.js", import.meta.url).href;
+const cli = new URL("../../dist/cli.js", import.meta.url).href;
+const shim = new URL("../../../../node_modules/@sentropic/cluster-mesh/dist/workstation/local/h2a/runtime/mcp-central-shim.js", import.meta.url).href;
 const worktree = fileURLToPath(new URL("../../../../", import.meta.url));
 
 export async function eventually(action, message, timeout = 12_000) {
@@ -145,6 +151,8 @@ export async function makeBrowserFixture(chromium, { endpoints = 1, enabled = tr
 export async function startFixtureCentral(f) {
   const entry = join(f.dir, "central.mjs");
   await writeFile(entry, `
+    import ${JSON.stringify(seams)};
+    import ${JSON.stringify(cli)};
     import { startCentralMcpServer } from ${JSON.stringify(central)};
     const server = await startCentralMcpServer({
       root: process.env.H2A_ROOT, runtimeBase: process.env.H2A_TEST_BROWSER_RUNTIME,
@@ -172,6 +180,7 @@ export async function connectFixtureClient(f, id, { host = "claude", playwright,
   const cwd = join(f.dir, `workspace-${id}`);
   await mkdir(cwd, { recursive: true });
   let args = playwright ? [playwright, "--cdp-endpoint", endpoint, "--isolated"] : ["--input-type=module", "-e", `
+    import ${JSON.stringify(seams)};
     import { runCentralShim } from ${JSON.stringify(shim)};
     process.exitCode = await runCentralShim({
       host: ${JSON.stringify(host)}, "auto-open": "true", "runtime-base": process.env.H2A_TEST_BROWSER_RUNTIME, name: ${JSON.stringify(id)}

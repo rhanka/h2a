@@ -7,8 +7,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawn } from 'node:child_process';
 import { createLocalStore, findBinding, reclaimOrMint, listBindings, runCli } from '../dist/index.js';
-import { buildLaunchIndex, lookupLaunchRows, launchLookupKey, appendLaunchRow } from '../dist/runtime/local-files/launch-index.js';
-import { listIdentityAliases, legacyAliasAlreadyAdopted, legacyAliasOwner, recordIdentityAlias } from '../dist/runtime/identity/migration.js';
+import { buildLaunchIndex, lookupLaunchRows, launchLookupKey, appendLaunchRow } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/launch-index';
+import { listIdentityAliases, legacyAliasAlreadyAdopted, legacyAliasOwner, recordIdentityAlias } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/identity/migration';
 
 const key = { host: 'claude', providerSessionId: 'conversation', workspaceId: 'workspace-a' };
 function fixture(t) {
@@ -132,7 +132,7 @@ test('concurrent index publication and legacy appends never turn a known binding
   const { root, file } = fixture(t);
   rows(file, [binding('known')]);
   buildLaunchIndex(file, 'bindings');
-  const module = new URL('../dist/runtime/local-files/launch-index.js', import.meta.url).href;
+  const module = new URL('../../../node_modules/@sentropic/cluster-mesh/dist/workstation/local/h2a/runtime/local-files/launch-index.js', import.meta.url).href;
   const source = `import { appendFileSync } from 'node:fs';
     import { buildLaunchIndex } from ${JSON.stringify(module)};
     for (let i = 0; i < 40; i++) {

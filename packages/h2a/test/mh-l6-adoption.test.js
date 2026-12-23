@@ -5,19 +5,19 @@ import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { installationFixture } from './helpers/mh-l6-installation.js';
-import { UpgradeStore } from '../dist/runtime/upgrade/h4-store.js';
-import { prefixLayout } from '../src/runtime/handover/authority.js';
-import { createManifest } from '../src/runtime/handover/image.js';
-import { digest } from '../src/runtime/handover/wire.js';
-import { publishState } from '../src/runtime/handover/state.js';
-import { openBootstrapSession } from '../dist/runtime/upgrade/bootstrap-session.js';
-import { acquirePrefixLock } from '../dist/runtime/local-files/succession-lock.js';
+import { UpgradeStore } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/upgrade/h4-store';
+import { prefixLayout } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/authority';
+import { createManifest } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/image';
+import { digest } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/wire';
+import { publishState } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/state';
+import { openBootstrapSession } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/upgrade/bootstrap-session';
+import { acquirePrefixLock } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/succession-lock';
 
 const test = (name, body) => {
   if (!process.env.MH_L6_CASE || process.env.MH_L6_CASE === name) nodeTest(name, body);
 };
 async function api() {
-  const module = await import('../dist/runtime/upgrade/adoption-need.js').catch(error => {
+  const module = await import('@sentropic/cluster-mesh/workstation/local/h2a/runtime/upgrade/adoption-need').catch(error => {
     if (error.code !== 'ERR_MODULE_NOT_FOUND') throw error; return {};
   });
   assert.equal(typeof module?.assessAdoptionNeed, 'function', 'adoption need assessor required');
@@ -106,7 +106,7 @@ test('D should report opt-out even when nothing is managed yet', async t => {
 });
 
 async function executeApi() {
-  const module = await import('../dist/runtime/upgrade/adoption-execute.js').catch(error => {
+  const module = await import('@sentropic/cluster-mesh/workstation/local/h2a/runtime/upgrade/adoption-execute').catch(error => {
     if (error.code !== 'ERR_MODULE_NOT_FOUND') throw error; return {};
   });
   assert.equal(typeof module?.executeAdoption, 'function', 'adoption executor required');

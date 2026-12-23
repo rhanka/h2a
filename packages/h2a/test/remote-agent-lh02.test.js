@@ -16,7 +16,7 @@ import {
   setShareOptIn,
   enableRemoteControlServing,
   REMOTE_CONTROL_VERBS
-} from "../dist/runtime/remote-agent/index.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/index";
 
 // `off` and `on` are async-only: the sync entry point answers
 // `async-required`, because both verbs must await (a native inventory read for

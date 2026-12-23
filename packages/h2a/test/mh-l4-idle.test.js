@@ -5,11 +5,11 @@ import {createServer} from 'node:http';
 import {randomBytes} from 'node:crypto';
 import {join,dirname} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
-import {startCentralMcpServer} from '../dist/runtime/mcp-central.js';
-import {authenticatedHttpRequest,readAuthenticationKey} from '../src/runtime/handover/authenticated-http.js';
-import {sign,digest} from '../src/runtime/handover/wire.js';
-import {validate} from '../src/runtime/handover/formats.js';
-import {publishState,readState} from '../src/runtime/handover/state.js';
+import {startCentralMcpServer} from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central';
+import {authenticatedHttpRequest,readAuthenticationKey} from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/authenticated-http';
+import {sign,digest} from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/wire';
+import {validate} from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/formats';
+import {publishState,readState} from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/state';
 
 test('should start the idle interval at durable readiness after slow source preparation',async()=>{
  const directory=fs.mkdtempSync(join(process.env.XDG_CACHE_HOME,'mh-l4-idle-'));let server;

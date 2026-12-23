@@ -9,8 +9,8 @@ import { PassThrough } from "node:stream";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 
-import { currentIdentity } from "../dist/runtime/handover/admission.js";
-import { authenticatedHttpRequest } from "../dist/runtime/handover/authenticated-http.js";
+import { currentIdentity } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/admission";
+import { authenticatedHttpRequest } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/authenticated-http";
 import {
   MutationLockUnavailableError,
   currentRequestLockBudget,
@@ -19,16 +19,16 @@ import {
   resolveMutationFlock,
   withRequestLockBudget,
   writerDirectory
-} from "../dist/runtime/handover/mutation.js";
-import { Participants } from "../dist/runtime/handover/participants.js";
-import { readState } from "../dist/runtime/handover/state.js";
-import { digest } from "../dist/runtime/handover/wire.js";
-import { createIdentityController } from "../dist/runtime/mcp/identity-state.js";
-import { NotificationDispatcher } from "../dist/runtime/mcp/notifications.js";
-import { SessionRegistry } from "../dist/runtime/mcp/sessions.js";
-import { runMcpStdio } from "../dist/runtime/mcp/stdio.js";
-import { captureCentralAttachment } from "../dist/runtime/mcp-central-context.js";
-import { startCentralMcpServer } from "../dist/runtime/mcp-central.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/mutation";
+import { Participants } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/participants";
+import { readState } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/state";
+import { digest } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/wire";
+import { createIdentityController } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/identity-state";
+import { NotificationDispatcher } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/notifications";
+import { SessionRegistry } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/sessions";
+import { runMcpStdio } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/stdio";
+import { captureCentralAttachment } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central-context";
+import { startCentralMcpServer } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central";
 import { qualificationRoot, qualifiedEnvironment } from "./helpers/qual-env.js";
 
 /** Spawn an external child holding an exclusive OFD flock on `lockPath` until released. */

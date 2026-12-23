@@ -5,11 +5,11 @@ import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {spawn} from 'node:child_process';
 import {once} from 'node:events';
-import {OwnershipRegistry,OperationLedger,MAX_RETAINED_TERMINAL_PER_FAMILY} from '../src/runtime/handover/ownership.js';
-import {LaunchJournal} from '../src/runtime/handover/launch-memo.js';
-import {Participants} from '../src/runtime/handover/participants.js';
-import {currentIdentity,observeProcess,ownerLiveness} from '../src/runtime/handover/admission.js';
-import {readState,replaceState} from '../src/runtime/handover/state.js';
+import {OwnershipRegistry,OperationLedger,MAX_RETAINED_TERMINAL_PER_FAMILY} from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/ownership';
+import {LaunchJournal} from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/launch-memo';
+import {Participants} from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/participants';
+import {currentIdentity,observeProcess,ownerLiveness} from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/admission';
+import {readState,replaceState} from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/state';
 import {identity,marker} from './helpers/mh-l0-fixtures.js';
 
 function fixture(){

@@ -47,7 +47,7 @@ const NORMATIVE_PARAMS = {
 };
 
 async function loadLib() {
-  return import("../dist/registry/descriptors.js");
+  return import("@sentropic/cluster-mesh/workstation/local/h2a/registry/descriptors");
 }
 
 function withTempDir(fn) {
@@ -174,7 +174,7 @@ test("R5 descriptors: tampered asset bytes fail closure in an isolated copy", as
 });
 
 test("R5 descriptors F-09: coordination definition shell matches the packed asset", async () => {
-  const { h2aCoordinationDefinition } = await import("../dist/registry/definitions.js");
+  const { h2aCoordinationDefinition } = await import("@sentropic/cluster-mesh/workstation/local/h2a/registry/definitions");
   const H2A_ENTRY = readJson("packages/h2a/registry/entries.v1.json").entries[0];
   const H2A_MANIFEST = readJson("packages/h2a/registry/manifest.h2a.json");
   assert.equal(h2aCoordinationDefinition.descriptor.id, "sentropic.h2a");

@@ -2,8 +2,8 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { gzipOfflineResource, OFFLINE_GZIP } from "./ui-render-offline-gzip.mjs";
 import { createUiRenderResources, loadUiRenderAssetsSync } from "../packages/h2a/dist/index.js";
-import { buildShellHtml } from "../packages/h2a/dist/runtime/mcp/ui-render/resources.js";
-import { buildResourceHostConfig, serializeHostConfigScript } from "../packages/h2a/dist/runtime/mcp/ui-render/watermark.js";
+import { buildShellHtml } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/ui-render/resources";
+import { buildResourceHostConfig, serializeHostConfigScript } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/ui-render/watermark";
 
 const file = new URL("../packages/h2a/fixtures/ui-render-ac-l3/offline-measurement.v1.json", import.meta.url);
 const previous = readFileSync(file, "utf8");

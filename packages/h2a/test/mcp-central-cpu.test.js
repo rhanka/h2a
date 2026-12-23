@@ -18,28 +18,28 @@ import {
   startEventLoopWorkProbe
 } from './helpers/event-loop-work.js';
 
-import { authenticatedHttpRequest } from '../dist/runtime/handover/authenticated-http.js';
-import { currentIdentity } from '../dist/runtime/handover/admission.js';
-import { ColdAdministration } from '../dist/runtime/handover/administration.js';
-import * as mutationModule from '../dist/runtime/handover/mutation.js';
-import { resolveMutationFlock, establishWriterControl, updateWriterControl, writerDirectory } from '../dist/runtime/handover/mutation.js';
-import { Participants } from '../dist/runtime/handover/participants.js';
-import { publishState, readState, replaceState } from '../dist/runtime/handover/state.js';
-import { digest } from '../dist/runtime/handover/wire.js';
-import { consentPairId } from '../dist/runtime/drive/consent.js';
-import { handleDriveConsent } from '../dist/runtime/drive/consent-tools.js';
-import * as presenceModule from '../dist/runtime/local-files/presence.js';
-import { inboxDir, localStorePaths, negotiationDir } from '../dist/runtime/local-files/paths.js';
-import { createLocalStore } from '../dist/runtime/local-files/store.js';
-import { recordMcpRunDelegationAsync } from '../dist/runtime/mcp/agent-launch.js';
-import { handleRegisterInstance } from '../dist/runtime/mcp/handlers.js';
-import { createPayloadStore } from '../dist/runtime/mcp/payload-store.js';
-import { createMcpServer } from '../dist/runtime/mcp/server.js';
-import { SessionRegistry } from '../dist/runtime/mcp/sessions.js';
-import { runMcpStdio } from '../dist/runtime/mcp/stdio.js';
-import { captureCentralAttachment } from '../dist/runtime/mcp-central-context.js';
-import { startCentralMcpServer } from '../dist/runtime/mcp-central.js';
-import { resolveExclusionsDir } from '../dist/runtime/remote-agent/exclusions.js';
+import { authenticatedHttpRequest } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/authenticated-http';
+import { currentIdentity } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/admission';
+import { ColdAdministration } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/administration';
+import * as mutationModule from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/mutation';
+import { resolveMutationFlock, establishWriterControl, updateWriterControl, writerDirectory } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/mutation';
+import { Participants } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/participants';
+import { publishState, readState, replaceState } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/state';
+import { digest } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/wire';
+import { consentPairId } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/drive/consent';
+import { handleDriveConsent } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/drive/consent-tools';
+import * as presenceModule from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/presence';
+import { inboxDir, localStorePaths, negotiationDir } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/paths';
+import { createLocalStore } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/store';
+import { recordMcpRunDelegationAsync } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/agent-launch';
+import { handleRegisterInstance } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/handlers';
+import { createPayloadStore } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/payload-store';
+import { createMcpServer } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/server';
+import { SessionRegistry } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/sessions';
+import { runMcpStdio } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/stdio';
+import { captureCentralAttachment } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central-context';
+import { startCentralMcpServer } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central';
+import { resolveExclusionsDir } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/exclusions';
 
 function fixture(t, extraOpts = {}) {
   t.mock.method(fs, 'fsyncSync', () => {});
@@ -354,7 +354,7 @@ test('#854: reads stay available and a mutation waits during identity reconnects
     // while the flock stays held for the reads below (#958). The probe
     // still runs while the FLOCK is held; only the overlap changes.
     const worker = round === 0 ? undefined : fork(
-      fileURLToPath(new URL('../dist/runtime/identity/worker.js', import.meta.url)), [], {
+      fileURLToPath(new URL('../../../node_modules/@sentropic/cluster-mesh/dist/workstation/local/h2a/runtime/identity/worker.js', import.meta.url)), [], {
         env: { ...process.env, H2A_ROOT: f.root, CLAUDE_CODE_SESSION_ID: 'lock-starve-0' },
         stdio: ['ignore', 'ignore', 'inherit', 'ipc']
       });

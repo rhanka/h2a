@@ -6,10 +6,10 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
-import {Participants} from '../dist/runtime/handover/participants.js';
-import {createMcpServer} from '../dist/runtime/mcp/server.js';
-import {ColdAdministration} from '../src/runtime/handover/administration.js';
-import {digest} from '../src/runtime/handover/wire.js';
+import {Participants} from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/participants';
+import {createMcpServer} from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/server';
+import {ColdAdministration} from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/administration';
+import {digest} from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/wire';
 import {marker,identity,hash} from './helpers/mh-l0-fixtures.js';
 
 test('should refuse unknown/legacy writers before freeze and recover eligibility only from maintained closure proof',()=>{

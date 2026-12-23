@@ -13,8 +13,8 @@ import {
   publishRunnerAuthority,
   revokeAllShareOptIns,
   setShareOptIn
-} from "../dist/runtime/remote-agent/index.js";
-import { readBootMs } from "../dist/runtime/remote-agent/runner-authority-store.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/index";
+import { readBootMs } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/runner-authority-store";
 
 // H2A-RA r4 (BRIEF §8 "The native host independently requires: … current share
 // revision … no local deny or kill state", §5.6 "A new share revision
@@ -365,7 +365,7 @@ test("RA-R4-04: the client carries the runner gate to the terminal bridge", asyn
       "valid"
     );
     const opted = optIn(fx.options);
-    const { TrunkClient } = await import("../dist/runtime/remote-agent/index.js");
+    const { TrunkClient } = await import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/index");
     // A connector that is never opened: this test is about the object the
     // consumer receives, not about a live link.
     const connector = {

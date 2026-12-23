@@ -16,7 +16,7 @@ import {
   runCli,
   writePresence
 } from "../dist/index.js";
-import { durableWorkspaceId } from "../dist/runtime/identity/workspace-id.js";
+import { durableWorkspaceId } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/identity/workspace-id";
 
 
 // ---------------------------------------------------------------------------

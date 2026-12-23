@@ -6,9 +6,10 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, existsSync } from 'node:f
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import test from 'node:test';
-import { digest } from '../src/runtime/handover/wire.js';
-import { verifyImage } from '../src/runtime/handover/image.js';
+import { digest } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/wire';
+import { verifyImage } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/image';
 import { exerciseTypedIdReuse } from './helpers/mh-l1-transport.js';
+import { MOVED_ROOT } from '../../../scripts/moved-source.mjs';
 import { pathToFileURL } from 'node:url';
 
 const exec = promisify(execFile);
@@ -32,9 +33,9 @@ test('MH-L1 prototype should pack/install twice offline with exact runtime, inte
     assert.equal(pkg.peerDependencies, undefined);
     assert.equal(pkg.scripts, undefined);
     assert.ok(lock.packages['node_modules/@sentropic/h2a-runtime']);
-    const transportPath = 'node_modules/@sentropic/h2a/dist/runtime/mcp/transport/streamable-http.js';
+    const transportPath = `${MOVED_ROOT}/runtime/mcp/transport/streamable-http.js`;
     assert.ok(a.manifest.files.some(file => file.path === transportPath));
-    assert.match(readFileSync(join(a.root, 'node_modules/@sentropic/h2a/dist/runtime/mcp-central.js'), 'utf8'), /\.\/mcp\/transport\/streamable-http\.js/);
+    assert.match(readFileSync(join(a.root, MOVED_ROOT, 'runtime/mcp-central.js'), 'utf8'), /\.\/mcp\/transport\/streamable-http\.js/);
     const descriptor = JSON.parse(readFileSync(join(a.root, 'prototype.json')));
     assert.equal(descriptor.releaseQualified, false);
     const artifacts = join(dir, 'artifacts'); mkdirSync(artifacts);
@@ -55,7 +56,7 @@ test('MH-L1 prototype should pack/install twice offline with exact runtime, inte
       t.diagnostic(`npm install --prefix <${name}> --offline --umask=022 --ignore-scripts => ${result.stdout.trim()}`);
       const root = join(destination, 'node_modules', pkg.name);
       assert.ok(existsSync(join(root, 'npm-shrinkwrap.json')));
-      const { createManifest } = await import('../src/runtime/handover/image.js');
+      const { createManifest } = await import('@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/image');
       const { files, ...metadata } = a.manifest;
       const installed = createManifest(root, metadata);
       installedManifests.push(installed);

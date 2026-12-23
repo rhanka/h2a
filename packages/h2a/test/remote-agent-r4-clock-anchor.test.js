@@ -9,7 +9,7 @@ import {
   readPublishedQualifiedClock,
   publishQualifiedClockAnchor,
   resolveQualifiedClockPath
-} from "../dist/runtime/remote-agent/index.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/index";
 
 // H2A-RA r4 (BRIEF §7 "For each received absolute deadline `D`: … The native
 // host requires both its qualified UTC upper bound and boot-time sample to

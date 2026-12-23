@@ -11,8 +11,8 @@ import { spawn, spawnSync } from 'node:child_process';
 import { syncBuiltinESMExports } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import { withIdentityFence, withIdentityFenceSync, identitySelf, readIdentityLock, reclaimOrMint, listBindings, findBinding } from '../dist/index.js';
-import * as fence from '../dist/runtime/local-files/identity-fence.js';
-import { breakLockAsOperator } from '../dist/runtime/local-files/succession-lock.js';
+import * as fence from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/identity-fence';
+import { breakLockAsOperator } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/succession-lock';
 const task=process.env.IDLOCK_LANE;
 const token='abcd1234abcd1234abcd1234abcd1234';
 const key={host:'claude',providerSessionId:'new',workspaceId:'ws'};
@@ -101,7 +101,7 @@ for(const [caseIndex, mutation] of [
 ].entries())test(`R2: v2 invalid discriminator/field case ${caseIndex+1} never falls back`,()=>{const x=setup('forms');try{writeLock(x.lock,mutation(rec()));const result=readIdentityLock(x.lock);assert.ok(result==='unknown'||result==='corrupt');}finally{clean(x);}});
 test('R5: a durable slot survives a real child exit and its winner is recovered without another mint',()=>{
  const x=setup('slot-crash');try{fixtureIdentity(x.root,'claude:winner:id','winner');
-   const url=pathToFileURL(join(import.meta.dirname,'../dist/runtime/identity/bindings.js')).href;
+   const url=pathToFileURL(join(import.meta.dirname,'../../../node_modules/@sentropic/cluster-mesh/dist/workstation/local/h2a/runtime/identity/bindings.js')).href;
    const script=`import fs from 'node:fs';import {syncBuiltinESMExports} from 'node:module';import {reclaimOrMint} from ${JSON.stringify(url)};const open=fs.openSync,write=fs.writeSync;let journal;fs.openSync=(p,...args)=>{const fd=open(p,...args);if(p===${JSON.stringify(x.journal)}&&args[0]==='a')journal=fd;return fd;};fs.writeSync=(fd,...args)=>{if(fd===journal)process.exit(0);return write(fd,...args);};syncBuiltinESMExports();reclaimOrMint(${JSON.stringify(x.root)},${JSON.stringify(key)},{verifyProof:()=>true,mint:()=>({instance:'claude:winner:id',agentUuid:'winner'}),now:()=>Date.now()});`;
    const result=spawnSync(process.execPath,['--input-type=module','-e',script],{encoding:'utf8'});assert.equal(result.status,0,result.stderr);assert.equal(fs.existsSync(x.lock),true);
    fs.writeFileSync(join(x.root,'registry','keys.jsonl'),Array.from({length:20000},()=>JSON.stringify({instance:'unrelated',type:'added',publicKey:'irrelevant',at:'now'})+'\n').join(''));

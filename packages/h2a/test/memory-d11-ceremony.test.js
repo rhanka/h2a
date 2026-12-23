@@ -99,7 +99,7 @@ import {
   defaultReadVerdict,
   defaultVerifySignature,
   deriveVerdictRef
-} from "../dist/runtime/memory/d11-ceremony.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/memory/d11-ceremony";
 
 // ---------------------------------------------------------------------------
 // Fixtures & helpers.

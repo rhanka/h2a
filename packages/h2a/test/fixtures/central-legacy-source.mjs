@@ -2,11 +2,11 @@
 // protocol (no /_h2a-central/handover route), loaded from an installed
 // payload's dist. Stops like `h2a mcp-central-serve` on SIGTERM.
 // argv: <dist-dir> <root> <runtime-base> <physical-prefix>
-import { pathToFileURL } from "node:url";
-import { join } from "node:path";
+import { dirname } from "node:path";
+import { importImageRuntime } from "../helpers/image-runtime.js";
 
 const [distDir, root, runtimeBase, physicalPrefix] = process.argv.slice(2);
-const { startCentralMcpServer } = await import(pathToFileURL(join(distDir, "runtime", "mcp-central.js")).href);
+const { startCentralMcpServer } = await importImageRuntime(dirname(distDir), "runtime/mcp-central.js", ".");
 const started = await startCentralMcpServer({ root, runtimeBase, physicalPrefix, env: process.env, unmanagedHandover: false });
 if (started.kind !== "started") { process.stderr.write("legacy fixture: central already running\n"); process.exit(2); }
 process.stdout.write(JSON.stringify({ ready: true, generation: started.generation, endpoint: started.endpoint }) + "\n");

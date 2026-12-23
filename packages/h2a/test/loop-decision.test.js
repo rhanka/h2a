@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 // Pure objective-loop tick core (functional core / imperative shell).
-import { planLoopTick, loopRefLocator } from "../dist/runtime/loop/engine/decision.js";
+import { planLoopTick, loopRefLocator } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/loop/engine/decision";
 
 const POLICY = {
   tickMs: 60000,

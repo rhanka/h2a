@@ -89,7 +89,7 @@ async function initAll(handles, timeoutMs) {
     )
   );
   if (process.env.H2A_MCP_TEST_CENTRAL === "1") {
-    const { centralOperator } = await import("../dist/runtime/mcp-central-operator.js");
+    const { centralOperator } = await import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central-operator");
     assert.ok(handles[0].centralRuntimeBase, "central cohort requires its private runtime namespace");
     const status = await centralOperator("status", { runtimeBase: handles[0].centralRuntimeBase });
     assert.equal(status.running, true, "T4 must actually reach a live central daemon");

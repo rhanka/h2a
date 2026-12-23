@@ -20,9 +20,9 @@ import {
   createLocalStore
 } from "../dist/index.js";
 import { renderCliHelp } from "../dist/cli.js";
-import { runMcpStdio } from "../dist/runtime/mcp/stdio.js";
-import { setRemoteControlKillFlag } from "../dist/runtime/remote-agent/index.js";
-import { embeddedTools } from "../src/runtime/mcp-central-descriptor.js";
+import { runMcpStdio } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/stdio";
+import { setRemoteControlKillFlag } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/index";
+import { embeddedTools } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central-descriptor";
 
 const TOOL = "h2a_remote_rc";
 const COMMAND = "/h2a:rc";

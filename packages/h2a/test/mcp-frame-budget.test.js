@@ -25,8 +25,8 @@ import {
   encodeFrame,
   isAcceptableRequestId,
   resolveFrameBudget
-} from "../dist/runtime/mcp/frame-budget.js";
-import { createPayloadStore } from "../dist/runtime/mcp/payload-store.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/frame-budget";
+import { createPayloadStore } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/payload-store";
 import { callRpc, labRoot, notify, spawnMcp, stopChildren } from "./helpers/mcp-fix-lab.js";
 
 const SEED = process.env.H2A_MCP_TEST_SEED;

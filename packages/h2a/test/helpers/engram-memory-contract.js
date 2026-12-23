@@ -4,7 +4,7 @@
 // so the offline static verifier and the central reach one contractDigest.
 import { MEMORY_TOOLS } from "@sentropic/mcp-platform/memory";
 import { canonicalize } from "../../dist/canonical.js";
-import { sha256Hex } from "../../dist/registry/descriptors.js";
+import { sha256Hex } from "@sentropic/cluster-mesh/workstation/local/h2a/registry/descriptors";
 export const MEMORY_ID = "sentropic.engram.memory";
 export const MEMORY_NAMES = ["search", "get", "capture", "request_admission", "withdraw", "forget"].map(x => "engram_memory_" + x);
 const MANIFEST_PATH = "contracts/memory-mcp.manifest.json";

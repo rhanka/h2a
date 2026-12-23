@@ -6,12 +6,12 @@ import {tmpdir} from 'node:os';
 import {generateKeyPairSync} from 'node:crypto';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
-import {fileURLToPath} from 'node:url';
-import {OwnershipRegistry,OperationLedger} from '../src/runtime/handover/ownership.js';
-import {currentIdentity} from '../src/runtime/handover/admission.js';
-import {WakeJournal} from '../src/runtime/handover/wake.js';
-import {readState} from '../src/runtime/handover/state.js';
-import {createInboxWakeHandler} from '../dist/runtime/drive/inbox-wake.js';
+import {movedPath} from '../../../scripts/moved-source.mjs';
+import {OwnershipRegistry,OperationLedger} from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/ownership';
+import {currentIdentity} from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/admission';
+import {WakeJournal} from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/wake';
+import {readState} from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/state';
+import {createInboxWakeHandler} from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/drive/inbox-wake';
 import {identity,marker} from './helpers/mh-l0-fixtures.js';
 const envelope=id=>({protocol:'sentropic.h2a',version:'0.1',id,type:'event',actor:{instance:'peer',role:'AGENTS',scope:'scope:default'},body:{kind:'message',topic:'MESSAGE',text:'hello'},createdAt:new Date().toISOString()});
 
@@ -157,7 +157,7 @@ test('should retry a proven deferred wake but never inject from a frozen owner',
 test('should not keep a process alive on a pending wake deadline timer (B2, #938)',{timeout:15_000},async()=>{
  // A child whose only pending handle is the deadline timer must exit at
  // once when that timer is unref'd, not linger until the 4 s deadline.
- const wakePath=fileURLToPath(new URL('../src/runtime/handover/wake.js',import.meta.url));
+ const wakePath=movedPath('runtime/handover/wake.js');
  const code=`import {settleWithinDeadline} from ${JSON.stringify(wakePath)};\nsettleWithinDeadline(()=>new Promise(()=>{}),4_000).then(()=>console.log('settled'));\n`;
  const started=Date.now();
  const {stdout}=await promisify(execFile)(process.execPath,['--input-type=module','-e',code],{timeout:12_000});

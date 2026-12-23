@@ -7,75 +7,87 @@
   "scope": "Direct synchronous call sites in the MR-10 scope files (scripts/check-central-sync.mjs SCOPE_FILES): the central's own event-loop files plus, per ruling A3, every runtime/mcp-central*.ts module imported directly by a scope file.",
   "rule": "One entry per site, key \"<file>:<line> <callee>\", value { count, reason }. count is the number of audited occurrences on that site (default 1): more call sites than count is a finding, fewer is a stale finding, so a site that shrinks or moves must be re-audited here in the same PR. A site with no entry fails until audited. Alias calls (const r = fs.readFileSync; r()) are out of the static scan's scope; MR-10b attributes them at runtime.",
   "entries": {
-    "runtime/mcp-central.ts:927 statSync": {
+    "runtime/mcp-central.ts:928 statSync": {
       "count": 1,
       "reason": "attachment request: validates the x-h2a-workspace header is an existing directory, once per attach"
     },
-    "runtime/mcp-central.ts:928 realpathSync": {
+    "runtime/mcp-central.ts:929 realpathSync": {
       "count": 1,
       "reason": "attachment request: canonicalises the workspace path, once per attach"
     },
-    "runtime/mcp-central.ts:1228 existsSync": {
+    "runtime/mcp-central.ts:1229 existsSync": {
       "count": 1,
       "reason": "central boot: refuses to start when the runtime base is absent"
     },
-    "runtime/mcp-central.ts:1232 existsSync": {
+    "runtime/mcp-central.ts:1233 existsSync": {
       "count": 1,
       "reason": "central boot: reads the marker observation only when the marker exists"
     },
-    "runtime/mcp-central.ts:1343 unlinkSync": {
+    "runtime/mcp-central.ts:1347 unlinkSync": {
       "count": 1,
       "reason": "central boot: clears a stale standby record, best effort"
     },
-    "runtime/mcp-central.ts:1566 realpathSync": {
+    "runtime/mcp-central.ts:1570 realpathSync": {
       "count": 2,
-      "reason": "central boot: drift check compares planned and installed entrypoints; 2 realpathSync calls on this line (manifest path comparison), 1 more on 1567"
+      "reason": "central boot: drift check compares planned and installed entrypoints; 2 realpathSync calls on this line (manifest path comparison), 1 more on the next line"
     },
-    "runtime/mcp-central.ts:1567 realpathSync": {
+    "runtime/mcp-central.ts:1571 realpathSync": {
       "count": 1,
       "reason": "central boot: drift check, manifest file comparison"
     },
-    "runtime/mcp-central.ts:1633 mkdirSync": {
+    "runtime/mcp-central.ts:1637 mkdirSync": {
       "count": 1,
       "reason": "central boot: creates the state directory 0700 before durable marker publication"
     },
-    "runtime/mcp/server.ts:457 checkProfileTrustPreflightSync": {
+    "runtime/mcp/server.ts:467 checkProfileTrustPreflightSync": {
       "count": 1,
       "reason": "h2a_run handler: synchronous trust preflight (policy + grant ledger reads); bounded sync on the handler path, targeted for async conversion by MR-23..MR-27b"
     },
-    "runtime/mcp/handlers.ts:1412 withLockSync": {
+    "runtime/mcp/server.ts:580 tryGetProviderEvidenceSync": {
+      "count": 1,
+      "reason": "session creation reads the provider-evidence module registered in memory (inject-ports); a field read, no I/O"
+    },
+    "runtime/mcp/server.ts:586 tryGetProviderEvidenceSync": {
+      "count": 1,
+      "reason": "session creation reads the provider-evidence module registered in memory (inject-ports); a field read, no I/O"
+    },
+    "runtime/mcp/handlers.ts:1327 existsSync": {
+      "count": 1,
+      "reason": "withGovernanceTurn: one metadata probe of the writer directory before the asynchronous governance turn; no lock wait"
+    },
+    "runtime/mcp/handlers.ts:1433 withLockSync": {
       "count": 1,
       "reason": "claim tool: registry/.lock advisory lock inside withWriterMutation; bounded by the 25 ms cap, targeted by MR-23..MR-27b"
     },
-    "runtime/mcp/stdio.ts:282 spawnSync": {
+    "runtime/mcp/stdio.ts:284 spawnSync": {
       "count": 1,
       "reason": "tmux session lookup for the sidecar, timeout 250 ms, once per serve start"
     },
-    "runtime/mcp/stdio.ts:295 spawnSync": {
+    "runtime/mcp/stdio.ts:297 spawnSync": {
       "count": 1,
       "reason": "tmux owner option write, timeout 250 ms, once per serve start"
     },
-    "runtime/mcp/stdio.ts:387 writeFileSync": {
+    "runtime/mcp/stdio.ts:389 writeFileSync": {
       "count": 1,
       "reason": "readiness ACK: writes the temp file then hard-links it (atomic publish), once per serve start"
     },
-    "runtime/mcp/stdio.ts:400 linkSync": {
+    "runtime/mcp/stdio.ts:402 linkSync": {
       "count": 1,
       "reason": "readiness ACK: atomic hard-link publish, once per serve start"
     },
-    "runtime/mcp/stdio.ts:403 unlinkSync": {
+    "runtime/mcp/stdio.ts:405 unlinkSync": {
       "count": 1,
       "reason": "readiness ACK: best-effort temp cleanup, once per serve start"
     },
-    "runtime/mcp/stdio.ts:1167 readFileSync": {
+    "runtime/mcp/stdio.ts:1169 readFileSync": {
       "count": 1,
       "reason": "cluster-mesh activation: reads the identity signing key once per activation"
     },
-    "runtime/mcp/stdio.ts:1187 readFileSync": {
+    "runtime/mcp/stdio.ts:1189 readFileSync": {
       "count": 1,
       "reason": "activation fallback: reads the identity signing key when not prepared"
     },
-    "runtime/mcp/stdio.ts:1270 readFileSync": {
+    "runtime/mcp/stdio.ts:1272 readFileSync": {
       "count": 1,
       "reason": "activation fallback, second site: reads the identity signing key when not prepared"
     },
@@ -107,19 +119,19 @@
       "count": 1,
       "reason": "attachment context: reads own cgroup from /proc once per attach"
     },
-    "runtime/mcp-central-discovery.ts:187 lstatSync": {
+    "runtime/mcp-central-discovery.ts:191 lstatSync": {
       "count": 1,
       "reason": "readCentralClientMarker: validates the runtime base directory ownership and mode, once per marker read"
     },
-    "runtime/mcp-central-discovery.ts:189 lstatSync": {
+    "runtime/mcp-central-discovery.ts:193 lstatSync": {
       "count": 1,
       "reason": "readCentralClientMarker: validates the marker parent directory ownership and mode, once per marker read"
     },
-    "runtime/mcp-central-discovery.ts:192 lstatSync": {
+    "runtime/mcp-central-discovery.ts:196 lstatSync": {
       "count": 1,
       "reason": "readCentralClientMarker: validates the marker file ownership and mode, once per marker read"
     },
-    "runtime/mcp-central-discovery.ts:198 readFileSync": {
+    "runtime/mcp-central-discovery.ts:202 readFileSync": {
       "count": 1,
       "reason": "readCentralClientMarker: reads the marker token from the private rendezvous file, once per marker read"
     },

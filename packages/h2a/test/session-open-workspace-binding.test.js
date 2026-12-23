@@ -27,12 +27,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-import { conductorFor } from "../dist/runtime/governance/conductor.js";
-import { createMcpServer } from "../dist/runtime/mcp/server.js";
-import { durableWorkspaceId } from "../dist/runtime/identity/workspace-id.js";
-import { listPresence } from "../dist/runtime/local-files/presence.js";
-import { H2A_CLI_MCP_TOOL_DESCRIPTORS } from "../dist/runtime/mcp/tools.js";
-import { localStorePaths, presenceFile } from "../dist/runtime/local-files/paths.js";
+import { conductorFor } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/governance/conductor";
+import { createMcpServer } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/server";
+import { durableWorkspaceId } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/identity/workspace-id";
+import { listPresence } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/presence";
+import { H2A_CLI_MCP_TOOL_DESCRIPTORS } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/tools";
+import { localStorePaths, presenceFile } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/paths";
 
 const INSTANCE = "codex:stp-apps:aaaaaaaaaaaa";
 

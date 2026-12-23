@@ -3,11 +3,11 @@ import { join, relative } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createHash } from 'node:crypto';
 import { marker, identity, hash } from './mh-l0-fixtures.js';
-import { ColdAdministration } from '../../src/runtime/handover/administration.js';
-import { PassiveLiveSource, liveTransactionReference } from '../../src/runtime/handover/live-source.js';
-import { Participants } from '../../src/runtime/handover/participants.js';
-import { digest, sign } from '../../src/runtime/handover/wire.js';
-import { readState, publishState, replaceState } from '../../src/runtime/handover/state.js';
+import { ColdAdministration } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/administration';
+import { PassiveLiveSource, liveTransactionReference } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/live-source';
+import { Participants } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/participants';
+import { digest, sign } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/wire';
+import { readState, publishState, replaceState } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/state';
 
 export function liveFixture() {
   const directory = fs.mkdtempSync(join(tmpdir(), 'mh-l2-live-'));

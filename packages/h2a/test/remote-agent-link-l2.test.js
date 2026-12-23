@@ -1,7 +1,7 @@
 // Pilot link L2: `pilot-https` against the fake site peer bound on loopback. Fictitious bearer and data, no outside network.
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createLinkPort, createPilotHttpsTransport, PANE_LINK_PUBLISH_MAX_BYTES, PILOT_REQUEST_TIMEOUT_MS, PILOT_STATION_BASE, PILOT_STATION_PATHS } from "../dist/runtime/remote-agent/index.js";
+import { createLinkPort, createPilotHttpsTransport, PANE_LINK_PUBLISH_MAX_BYTES, PILOT_REQUEST_TIMEOUT_MS, PILOT_STATION_BASE, PILOT_STATION_PATHS } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/index";
 import { createFakeLinkPeer, listenFakeLinkPeer, FAKE_LINK_FRAME_TYPES } from "./helpers/remote-link-peer.js";
 
 const BEARER = "fictitious-station-bearer";

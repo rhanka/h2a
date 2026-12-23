@@ -6,9 +6,9 @@ import { tmpdir } from 'node:os';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
-import { startCentralMcpServer } from '../dist/runtime/mcp-central.js';
-import { readState } from '../src/runtime/handover/state.js';
-import { readAuthenticationKey } from '../src/runtime/handover/authenticated-http.js';
+import { startCentralMcpServer } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central';
+import { readState } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/state';
+import { readAuthenticationKey } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/authenticated-http';
 import { spawnShim, qualifiedShim } from './helpers/mh-l1-shim.js';
 import { artifact, legacy, unusedEndpoint, initialize } from './helpers/mh-l5-v1.js';
 const test = (name, fn) => { if (!process.env.MH_L5_CASE || name === process.env.MH_L5_CASE) nodeTest(name, fn); };
@@ -106,7 +106,7 @@ for (const version of ['0.98.5', '0.98.6']) {
       const useful = await client.response(1); assert.ok(useful.result); assert.notEqual(useful.result.isError, true);
       assert.equal(fs.readFileSync(config, 'utf8'), configBytes);
       shim = spawnShim(fileURLToPath(new URL('./helpers/mh-l3-shim.mjs', import.meta.url)),
-        [fileURLToPath(new URL('../dist/runtime/mcp-central-shim.js', import.meta.url)), join(dir, 'store'), dir, 'identity-disabled'],
+        [fileURLToPath(new URL('../../../node_modules/@sentropic/cluster-mesh/dist/workstation/local/h2a/runtime/mcp-central-shim.js', import.meta.url)), join(dir, 'store'), dir, 'identity-disabled'],
         { ...process.env, H2A_ROOT: join(dir, 'store') }, dir);
       shim.send(initialize); assert.ok((await shim.response('init')).result);
       shim.send({ jsonrpc: '2.0', id: 'remote', method: 'tools/call', params: { name: 'h2a_discover_instances', arguments: {} } });

@@ -6,10 +6,10 @@ import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { setTimeout as delay } from "node:timers/promises";
 import { runMcpServe } from "../../dist/index.js";
-import { reassertAttachment } from "../../dist/runtime/governance/reassert.js";
-import { deletePresence, readPresence, writePresence, writePresenceSuperseding } from "../../dist/runtime/local-files/presence.js";
-import { SessionRegistry } from "../../dist/runtime/mcp/sessions.js";
-import { NotificationDispatcher } from "../../dist/runtime/mcp/notifications.js";
+import { reassertAttachment } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/governance/reassert";
+import { deletePresence, readPresence, writePresence, writePresenceSuperseding } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/presence";
+import { SessionRegistry } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/sessions";
+import { NotificationDispatcher } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/notifications";
 
 const cliPid = Number(process.argv[2]);
 const [provider, replacement] = process.argv[3].split(",").map(Number);

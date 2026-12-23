@@ -11,8 +11,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import cp from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { produceLegacyExclusionEvidence } from '../src/runtime/upgrade/legacy-observers.js';
-import { assessLegacyExclusion } from '../src/runtime/upgrade/legacy-exclusion.js';
+import { produceLegacyExclusionEvidence } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/upgrade/legacy-observers';
+import { assessLegacyExclusion } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/upgrade/legacy-exclusion';
 
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 

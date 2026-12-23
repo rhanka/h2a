@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import ts from "typescript";
 import { createUiRenderResources, loadUiRenderAssets } from "../dist/index.js";
-import { buildShellHtml } from "../dist/runtime/mcp/ui-render/resources.js";
+import { buildShellHtml } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/ui-render/resources";
 
 test("every pilot entry closes all static and lazy imports in one sandboxed module", async () => {
   const assets = await loadUiRenderAssets();

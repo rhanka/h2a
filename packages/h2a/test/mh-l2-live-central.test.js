@@ -8,16 +8,17 @@ import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
-import { digest, sign } from '../src/runtime/handover/wire.js';
-import { publishState, readState, replaceState } from '../src/runtime/handover/state.js';
-import { authenticatedHttpRequest, readAuthenticationKey } from '../src/runtime/handover/authenticated-http.js';
-import { currentIdentity } from '../src/runtime/handover/admission.js';
-import { liveTransactionReference } from '../src/runtime/handover/live-source.js';
-import { localStorePaths, presenceFile } from '../dist/runtime/local-files/paths.js';
+import { digest, sign } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/wire';
+import { publishState, readState, replaceState } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/state';
+import { authenticatedHttpRequest, readAuthenticationKey } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/authenticated-http';
+import { importImageRuntime } from './helpers/image-runtime.js';
+import { currentIdentity } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/admission';
+import { liveTransactionReference } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/live-source';
+import { localStorePaths, presenceFile } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/paths';
 
 test('real .7 source should accept the external peer, preserve its admitted large reply and retire without deleting the successor marker', async () => {
   const { buildPackagingPrototype } = await import('../../../scripts/mh-l1-package-prototype.mjs');
-  const { runIsolatedPrecheck } = await import('../src/runtime/handover/precheck.js');
+  const { runIsolatedPrecheck } = await import('@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/precheck');
   let dir;
   assert.doesNotThrow(() => {
     dir = fs.mkdtempSync(join(process.env.H2A_HANDOVER_TEST_TMPDIR || process.env.TMPDIR || tmpdir(), 'mh-l2-live-image-'));
@@ -46,7 +47,7 @@ test('real .7 source should accept the external peer, preserve its admitted larg
       packageVersion: payload.manifest.packageVersion, buildId: payload.manifest.buildId, manifestDigest: payload.manifestDigest,
       entrypoint: 'dist/bin.js', previousSelectionReference: null, upgradeId: 'u' };
     publishState(selectionPath, selection, 'selection');
-    const { startCentralMcpServer } = await import(join(image, 'node_modules/@sentropic/h2a/dist/runtime/mcp-central.js'));
+    const { startCentralMcpServer } = await importImageRuntime(image, 'runtime/mcp-central.js');
     source = await startCentralMcpServer({ root, runtimeBase: runtime, writerProof: { evidenceDigest: payload.manifestDigest, verify: () => 'qualified' },
       runExecutor: () => { enterTool(); return new Promise(resolve => { releaseTool = () => resolve({ state: 'started', ok: true,
         prompt: { delivered: true }, padding: 'x'.repeat(2 * 1024 * 1024) }); }); } });

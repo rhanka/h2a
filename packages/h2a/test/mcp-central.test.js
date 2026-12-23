@@ -28,8 +28,8 @@ import {
 } from "../dist/index.js";
 import { renderH2aMcpServer } from "../dist/hosts/codex.js";
 
-import { authenticatedHttpRequest } from "../dist/runtime/handover/authenticated-http.js";
-import { currentIdentity } from "../dist/runtime/handover/admission.js";
+import { authenticatedHttpRequest } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/authenticated-http";
+import { currentIdentity } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/admission";
 import { createDistinctPortAllocator } from "./helpers/fixture-settle.js";
 
 async function seedDeadMarker(runtimeBase, root) {

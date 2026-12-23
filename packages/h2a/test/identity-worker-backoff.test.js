@@ -34,7 +34,7 @@ import {
   withIdentityFenceSync
 } from "../dist/index.js";
 
-const WORKER = fileURLToPath(new URL("../dist/runtime/identity/worker.js", import.meta.url));
+const WORKER = fileURLToPath(new URL("../../../node_modules/@sentropic/cluster-mesh/dist/workstation/local/h2a/runtime/identity/worker.js", import.meta.url));
 
 const QUALIFIED_FS_TYPES = new Set(["ef53", "58465342", "9123683e", "f2f52010"]);
 const MACHINE_ID = readFileSync("/etc/machine-id", "utf8").trim();

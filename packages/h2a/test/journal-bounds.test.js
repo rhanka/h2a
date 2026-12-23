@@ -5,7 +5,8 @@ import { join, resolve } from "node:path";
 import test from "node:test";
 import { pathToFileURL } from "node:url";
 
-import { scopedMkdtemp } from "../src/runtime/scoped-temp.mjs";
+import { scopedMkdtemp } from "@sentropic/h2a-runtime/scoped-temp";
+import { readMoved } from "../../../scripts/moved-source.mjs";
 
 const REPO_ROOT = resolve(import.meta.dirname, "../../..");
 
@@ -18,7 +19,7 @@ function dirBytes(dir) {
 }
 
 test("journal bounds: writes one 0600 file per process with host and population and no locks", async () => {
-  const mod = await import("../dist/runtime/reliability-journal.js");
+  const mod = await import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/reliability-journal");
   assert.equal(mod.JOURNAL_MAX_LINE_BYTES, 4096);
   assert.equal(mod.JOURNAL_MAX_FILE_BYTES, 1024 * 1024);
   assert.equal(mod.JOURNAL_MAX_DIR_BYTES, 10 * 1024 * 1024);
@@ -78,7 +79,7 @@ test("journal bounds: writes one 0600 file per process with host and population 
 });
 
 test("journal bounds: strips sensitive fields and enforces 4 KiB atomic line cap", async () => {
-  const mod = await import("../dist/runtime/reliability-journal.js");
+  const mod = await import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/reliability-journal");
   const stateDir = scratchDir("jb-cap-");
   try {
     const journal = mod.createReliabilityJournal({ stateDir, role: "central", population: "fleet" });
@@ -123,7 +124,7 @@ test("journal bounds: strips sensitive fields and enforces 4 KiB atomic line cap
 });
 
 test("journal bounds: flood rotates files and keeps directory within cap by dropping oldest", async () => {
-  const mod = await import("../dist/runtime/reliability-journal.js");
+  const mod = await import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/reliability-journal");
   const stateDir = scratchDir("jb-flood-");
   try {
     const maxFileBytes = 2048;
@@ -161,7 +162,7 @@ test("journal bounds: flood rotates files and keeps directory within cap by drop
 });
 
 test("journal bounds: separate processes write separate files with no lock dependency", async () => {
-  const modUrl = pathToFileURL(resolve(import.meta.dirname, "../dist/runtime/reliability-journal.js")).href;
+  const modUrl = pathToFileURL(resolve(import.meta.dirname, "../../../node_modules/@sentropic/cluster-mesh/dist/workstation/local/h2a/runtime/reliability-journal.js")).href;
   const stateDir = scratchDir("jb-multi-");
   try {
     const runWriter = (role, host) =>
@@ -192,7 +193,7 @@ test("journal bounds: separate processes write separate files with no lock depen
     );
     assert.deepEqual([...hosts].sort(), ["claude", "muse"]);
 
-    const src = readFileSync(resolve(import.meta.dirname, "../src/runtime/reliability-journal.ts"), "utf8");
+    const src = readMoved("runtime/reliability-journal.ts");
     assert.doesNotMatch(src, /withWriterMutation|mutationLock|flock|locks\.js/);
   } finally {
     rmSync(stateDir, { recursive: true, force: true });
@@ -200,7 +201,7 @@ test("journal bounds: separate processes write separate files with no lock depen
 });
 
 test("journal bounds: refuses a single record that exceeds maxFileBytes on an empty file", async () => {
-  const mod = await import("../dist/runtime/reliability-journal.js");
+  const mod = await import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/reliability-journal");
   const stateDir = scratchDir("jb-single-cap-");
   try {
     const maxFileBytes = 256;

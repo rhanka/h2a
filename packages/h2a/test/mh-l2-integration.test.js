@@ -6,10 +6,10 @@ import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 
 test('central should publish v2 ready, refuse decoy, authenticate the bridge and persist an operator stop', async () => {
-  const { startCentralMcpServer } = await import('../dist/runtime/mcp-central.js');
-  const { readCentralClientMarker } = await import('../dist/runtime/mcp-central-discovery.js');
-  const { authenticatedHttpRequest } = await import('../src/runtime/handover/authenticated-http.js');
-  const { bridgeCentralMcpStdio } = await import('../dist/runtime/mcp-central-client.js');
+  const { startCentralMcpServer } = await import('@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central');
+  const { readCentralClientMarker } = await import('@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central-discovery');
+  const { authenticatedHttpRequest } = await import('@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/authenticated-http');
+  const { bridgeCentralMcpStdio } = await import('@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central-client');
   const dir = fs.mkdtempSync(join(tmpdir(), 'mh-l2-integration-'));
   let server;
   try {
@@ -61,9 +61,9 @@ test('central stop should reject force and report a durable deferred pause when 
 });
 
 test('operator stop should wait for an attachment admitted before its asynchronous protocol connection', async t => {
-  const { startCentralMcpServer } = await import('../dist/runtime/mcp-central.js');
-  const { readCentralClientMarker } = await import('../dist/runtime/mcp-central-discovery.js');
-  const { authenticatedHttpRequest } = await import('../src/runtime/handover/authenticated-http.js');
+  const { startCentralMcpServer } = await import('@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central');
+  const { readCentralClientMarker } = await import('@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central-discovery');
+  const { authenticatedHttpRequest } = await import('@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/authenticated-http');
   const { Server } = await import('@modelcontextprotocol/sdk/server/index.js');
   const dir = fs.mkdtempSync(join(tmpdir(), 'mh-l2-admission-'));
   let server, release, entered;

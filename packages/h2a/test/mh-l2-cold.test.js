@@ -4,10 +4,10 @@ import fs from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { marker, identity, hash } from './helpers/mh-l0-fixtures.js';
-import { digest } from '../src/runtime/handover/wire.js';
+import { digest } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/wire';
 
 test('M23/M24 should persist internal stop before close, reconcile lost ACK and never reopen', async () => {
-  const { ColdAdministration } = await import('../src/runtime/handover/administration.js');
+  const { ColdAdministration } = await import('@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/administration');
   const dir = fs.mkdtempSync(join(tmpdir(), 'mh-l2-cold-'));
   try {
     let now = 1000, calls = 1, closed = 0;
@@ -50,7 +50,7 @@ test('M23/M24 should persist internal stop before close, reconcile lost ACK and 
 });
 
 test('operator pause should remain armed after timeout, cancel explicitly before commit and never clear on upgrade', async () => {
-  const { ColdAdministration } = await import('../src/runtime/handover/administration.js');
+  const { ColdAdministration } = await import('@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/administration');
   const dir = fs.mkdtempSync(join(tmpdir(), 'mh-l2-pause-'));
   try {
     let calls = 1, closes = 0;
@@ -68,8 +68,8 @@ test('operator pause should remain armed after timeout, cancel explicitly before
 });
 
 test('M25 should durably consume at most three attempts, refuse live/unknown candidates and preserve pins', async () => {
-  const { reserveSuccessorAttempt, recordSuccessor, failSuccessor } = await import('../src/runtime/handover/successor.js');
-  const { publishState, readState } = await import('../src/runtime/handover/state.js');
+  const { reserveSuccessorAttempt, recordSuccessor, failSuccessor } = await import('@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/successor');
+  const { publishState, readState } = await import('@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/state');
   const dir = fs.mkdtempSync(join(tmpdir(), 'mh-l2-successor-'));
   try {
     const m = marker(), path = join(dir, 'transaction.json');
@@ -96,7 +96,7 @@ test('M25 should durably consume at most three attempts, refuse live/unknown can
 });
 
 test('M24 should keep admissions closed after indeterminate fsync and reconcile the committed journal before close', async t => {
-  const { ColdAdministration } = await import('../src/runtime/handover/administration.js');
+  const { ColdAdministration } = await import('@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/administration');
   const dir = fs.mkdtempSync(join(tmpdir(), 'mh-l2-indeterminate-'));
   try {
     let closes = 0;

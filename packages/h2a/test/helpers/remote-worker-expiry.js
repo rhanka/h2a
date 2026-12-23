@@ -2,11 +2,11 @@
 // Keep every frame in memory, including any attempted reconnect.
 import assert from "node:assert/strict";
 import { existsSync, writeSync } from "node:fs";
-import { activeRemoteUpRunner } from "../../dist/runtime/remote-agent/cli-up-runner.js";
-import { loadNodeKey } from "../../dist/runtime/remote-agent/node-key.js";
-import { readRemoteRunnerRecord } from "../../dist/runtime/remote-agent/runner-control.js";
-import { runRemoteRunnerWorkerCli } from "../../dist/runtime/remote-agent/runner-worker.js";
-import { createStaticTrunkContractProvider } from "../../dist/runtime/remote-agent/trunk-contract.js";
+import { activeRemoteUpRunner } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/cli-up-runner";
+import { loadNodeKey } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/node-key";
+import { readRemoteRunnerRecord } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/runner-control";
+import { runRemoteRunnerWorkerCli } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/runner-worker";
+import { createStaticTrunkContractProvider } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/trunk-contract";
 import { FakeBinaryTrunkPeer, FakeClock } from "./remote-trunk-peer.js";
 
 const [configDir, scenario] = process.argv.slice(2);

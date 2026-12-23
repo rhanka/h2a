@@ -16,9 +16,9 @@ import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { SessionRegistry } from "../dist/runtime/mcp/sessions.js";
-import { readPresence } from "../dist/runtime/local-files/presence.js";
-import { canonicalBytes } from "../src/runtime/handover/wire.js";
+import { SessionRegistry } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/sessions";
+import { readPresence } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/presence";
+import { canonicalBytes } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/wire";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const WORKTREE_TMP = join(HERE, "..", "..", "..", "tmp");

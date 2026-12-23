@@ -3,7 +3,7 @@ import cp from 'node:child_process';
 import { syncBuiltinESMExports } from 'node:module';
 import { PassThrough } from 'node:stream';
 import { fileURLToPath } from 'node:url';
-import { ensureManagedImageExecution } from './node_modules/@sentropic/h2a/dist/runtime/upgrade/image-entry.js';
+import { ensureManagedImageExecution } from './node_modules/@sentropic/cluster-mesh/dist/workstation/local/h2a/runtime/upgrade/image-entry.js';
 await ensureManagedImageExecution(import.meta.url);
 const mode=process.argv[2], root=process.env.H2A_ROOT;
 const budget=(promise,ms=10000)=>{let timer;return Promise.race([promise,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('fixture_budget_exceeded')),ms);})]).finally(()=>clearTimeout(timer));};
@@ -11,7 +11,7 @@ const birth=pid=>{const text=fs.readFileSync('/proc/'+pid+'/stat','utf8');return
 
 if(mode==='boot-alter'){
  const {runMcpServe}=await import('./node_modules/@sentropic/h2a/dist/cli.js');
- const path=fileURLToPath(new URL('./node_modules/@sentropic/h2a/dist/runtime/upgrade/index.js',import.meta.url)), originalBytes=fs.readFileSync(path),marker=process.env.EXECUTION_MARKER;
+ const path=fileURLToPath(new URL('./node_modules/@sentropic/cluster-mesh/dist/workstation/local/h2a/runtime/upgrade/index.js',import.meta.url)), originalBytes=fs.readFileSync(path),marker=process.env.EXECUTION_MARKER;
  let complete,child;const done=new Promise(r=>complete=r),original=cp.spawn;
  cp.spawn=function(command,args,options){
   if(command!==process.execPath||!args.includes(root))return original.apply(this,arguments);
@@ -58,7 +58,7 @@ if(mode==='journal'||mode==='journal-alter'){
 }
 
 if(mode==='identity'||mode==='identity-alter'){
- const api=await import('./node_modules/@sentropic/h2a/dist/runtime/mcp/identity-state.js'),path=fileURLToPath(new URL('./node_modules/@sentropic/h2a/dist/runtime/identity/worker.js',import.meta.url)),originalBytes=fs.readFileSync(path),marker=process.env.EXECUTION_MARKER;
+ const api=await import('./node_modules/@sentropic/cluster-mesh/dist/workstation/local/h2a/runtime/mcp/identity-state.js'),path=fileURLToPath(new URL('./node_modules/@sentropic/cluster-mesh/dist/workstation/local/h2a/runtime/identity/worker.js',import.meta.url)),originalBytes=fs.readFileSync(path),marker=process.env.EXECUTION_MARKER;
  const original=cp.fork;let child,completeExit,identity;const exited=new Promise(r=>completeExit=r);
  cp.fork=function(...args){child=original.apply(this,args);child.once('spawn',()=>{identity={pid:child.pid,birth:birth(child.pid)};});child.once('exit',code=>completeExit(code));return child;};syncBuiltinESMExports();
  try{
@@ -94,7 +94,7 @@ if(mode.startsWith('internal-')){
  const result=await budget(execute(method,file,[]));process.stdout.write(JSON.stringify({...result,marker:fs.existsSync(process.env.EXECUTION_MARKER)})+'\n');
 }
 if(mode==='boot-check'||mode==='boot-auto'){
- const entry=fileURLToPath(new URL('./node_modules/@sentropic/h2a/dist/runtime/upgrade/boot-worker.js',import.meta.url));
+ const entry=fileURLToPath(new URL('./node_modules/@sentropic/h2a/dist/upgrade-boot-worker.js',import.meta.url));
  const result=cp.spawnSync(process.execPath,[entry,root,'3600000',mode==='boot-auto'?'auto':'check'],{encoding:'utf8'});
  process.stdout.write(JSON.stringify({code:result.status,stderr:result.stderr,stdout:result.stdout,cache:JSON.parse(fs.readFileSync(root+'/upgrade-check.json','utf8'))})+'\n');
 }

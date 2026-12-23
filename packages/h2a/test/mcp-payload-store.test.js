@@ -14,8 +14,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-import { establishWriterControl, resolveMutationFlock, updateWriterControl, writerDirectory } from "../dist/runtime/handover/mutation.js";
-import { createPayloadStore, PAYLOAD_MAX_READ_BYTES, PAYLOAD_ROOT_QUOTA_BYTES } from "../dist/runtime/mcp/payload-store.js";
+import { establishWriterControl, resolveMutationFlock, updateWriterControl, writerDirectory } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/mutation";
+import { createPayloadStore, PAYLOAD_MAX_READ_BYTES, PAYLOAD_ROOT_QUOTA_BYTES } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/payload-store";
 
 function freshRoot() {
   return mkdtempSync(join(tmpdir(), "h2a-payload-"));

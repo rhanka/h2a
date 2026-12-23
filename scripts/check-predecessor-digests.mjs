@@ -36,11 +36,11 @@ export const verifyIntegrity = (bytes, integrity) =>
 /** sha256 of the canonical first registry entry, as scripts/release.mjs derives it. */
 export const entryDigest = (text) => createHash('sha256').update(canonicalJsonValue(JSON.parse(text).entries[0]), 'utf8').digest('hex')
 
-/** The digests inside the PRIOR_SHIPPED_ENTRY_DIGESTS map of a bridge-lock source (.ts or .js). */
+/** The digests inside the PRIOR_SHIPPED_ENTRY_DIGESTS map of a prior-table source (.ts or .js). */
 export function allowListDigests(source) {
   const start = source.indexOf('PRIOR_SHIPPED_ENTRY_DIGESTS')
   const end = start < 0 ? -1 : source.indexOf('\n]);', start)
-  if (end < 0) throw new Error('allow-list PRIOR_SHIPPED_ENTRY_DIGESTS not found in the candidate bridge-lock')
+  if (end < 0) throw new Error('allow-list PRIOR_SHIPPED_ENTRY_DIGESTS not found in the candidate prior-digest table')
   return new Set([...source.slice(start, end).matchAll(/"([0-9a-f]{64})"/g)].map((match) => match[1]))
 }
 
@@ -86,7 +86,12 @@ async function main(argv) {
   const registry = (process.env.npm_config_registry || 'https://registry.npmjs.org/').replace(/\/?$/, '/')
   const summary = await checkPredecessorDigests({
     candidate: JSON.parse(readTarFile(h2a, 'package/package.json')).version,
-    allowed: allowListDigests(String(readTarFile(h2a, 'package/dist/registry/bridge-lock.js') ?? '')),
+    // C2: the thin package carries the prior table in its own file;
+    // pre-thin tarballs keep it inside bridge-lock.js, read as fallback.
+    allowed: allowListDigests(String(
+      readTarFile(h2a, 'package/dist/registry/prior-shipped-entry-digests.js')
+      ?? readTarFile(h2a, 'package/dist/registry/bridge-lock.js')
+      ?? '')),
     readPackument: (name) => readUrl(`${registry}${name.replace('/', '%2f')}`, 'json'),
     fetchTarball: (url) => readUrl(url, 'bytes').catch(() => null),
     now: args.now ? new Date(args.now) : new Date(),

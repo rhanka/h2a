@@ -16,7 +16,7 @@ test("should load the catalog from the built runtime subpath export", async () =
 });
 
 test("should consume the same catalog from the built h2a package through its lazy loader", async () => {
-  const { loadHumanOutputCatalog } = await import("../dist/runtime/human-output-loader.js");
+  const { loadHumanOutputCatalog } = await import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/human-output-loader");
   const runtime = await import("@sentropic/h2a-runtime/human-output");
   const loaded = await loadHumanOutputCatalog(undefined, "fr");
   assert.equal(loaded.ok, true);
@@ -27,7 +27,7 @@ test("should consume the same catalog from the built h2a package through its laz
 });
 
 test("should degrade to machine output plus a named diagnostic when the runtime catalog cannot load", async () => {
-  const { loadHumanOutputCatalog } = await import("../dist/runtime/human-output-loader.js");
+  const { loadHumanOutputCatalog } = await import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/human-output-loader");
   const loaded = await loadHumanOutputCatalog(async () => {
     throw new Error("fixture: runtime catalog unavailable");
   }, "fr");

@@ -5,12 +5,12 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { createLocalStore, createMcpServer } from "../dist/index.js";
-import { generateDefaultKey } from "../dist/runtime/remote-agent/keyring.js";
+import { generateDefaultKey } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/keyring";
 import {
   killRunnerWorkerProcessGroup,
   readRemoteRunnerRecord,
   spawnRemoteRunnerWorker
-} from "../dist/runtime/remote-agent/runner-control.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/runner-control";
 
 // REVUE DELTA PR #691, tour 3, D2. §2.3 names EIGHT surfaces, not four: "`down`
 // and `kill` (CLI and local MCP tools)" and "`off {sid}` (CLI and MCP, §6)". The

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, symlinkSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { prefixLayout, establishDomain, assertDomainFrame, acquirePreclaim, recoverDomainAfterBoot } from '../src/runtime/handover/authority.js';
+import { prefixLayout, establishDomain, assertDomainFrame, acquirePreclaim, recoverDomainAfterBoot } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/authority';
 import { identity, hash } from './helpers/mh-l0-fixtures.js';
 import { procClassifier } from './helpers/mh-l0-proc-frame.js';
 

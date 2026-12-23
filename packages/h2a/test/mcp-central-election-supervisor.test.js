@@ -32,32 +32,32 @@ import {
 import {
   centralMcpPing,
   startCentralMcpServer
-} from "../dist/runtime/mcp-central.js";
-import { bridgeCentralMcpStdio } from "../dist/runtime/mcp-central-client.js";
-import { captureCentralAttachment } from "../dist/runtime/mcp-central-context.js";
-import { embeddedTools } from "../dist/runtime/mcp-central-descriptor.js";
-import { centralOperator } from "../dist/runtime/mcp-central-operator.js";
-import { ensureCentralForRoot } from "../dist/runtime/mcp-central-start.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central";
+import { bridgeCentralMcpStdio } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central-client";
+import { captureCentralAttachment } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central-context";
+import { embeddedTools } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central-descriptor";
+import { centralOperator } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central-operator";
+import { ensureCentralForRoot } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central-start";
 import { runCentralMcpServe } from "../dist/cli.js";
-import * as admission from "../dist/runtime/handover/admission.js";
-import { launchCentral } from "../dist/runtime/handover/launch.js";
-import { acquirePreclaim } from "../dist/runtime/handover/authority.js";
-import { authenticatedHttpRequest } from "../dist/runtime/handover/authenticated-http.js";
+import * as admission from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/admission";
+import { launchCentral } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/launch";
+import { acquirePreclaim } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/authority";
+import { authenticatedHttpRequest } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/authenticated-http";
 import {
   establishWriterControl,
   updateWriterControl,
   writerDirectory
-} from "../dist/runtime/handover/mutation.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/mutation";
 import {
   MIGRATION_COMMIT_BATCH_SIZE,
   MIGRATION_SCAN_BATCH_SIZE,
   MIGRATION_SLICE_MEASURE_NAME,
   OperationLedger,
   OwnershipRegistry
-} from "../dist/runtime/handover/ownership.js";
-import { classifyDurableProcFrame } from "../dist/runtime/handover/proc-identity.js";
-import { publishState, readState, replaceState } from "../dist/runtime/handover/state.js";
-import { canonicalBytes, digest } from "../dist/runtime/handover/wire.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/ownership";
+import { classifyDurableProcFrame } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/proc-identity";
+import { publishState, readState, replaceState } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/state";
+import { canonicalBytes, digest } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/wire";
 import { centralMcpPing as runtimeCentralMcpPing } from "../../h2a-runtime/dist/central-mcp.js";
 
 const BIN = fileURLToPath(new URL("../dist/bin.js", import.meta.url));
@@ -1093,7 +1093,7 @@ test("watchdog-thresholds-honour-bounded-env", { ...linux, timeout: 30_000 }, as
 });
 
 test("watchdog thresholds accept only bounded decimal integers independently", async () => {
-  const { watchdogThresholds } = await import("../dist/runtime/handover/supervisor-watchdog.js");
+  const { watchdogThresholds } = await import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/supervisor-watchdog");
   const timeoutKey = "H2A_CENTRAL_WATCHDOG_TIMEOUT_MS";
   const failuresKey = "H2A_CENTRAL_WATCHDOG_MAX_FAILURES";
   assert.deepEqual(watchdogThresholds(undefined), { timeoutMs: 1000, maxFailures: 3, ignored: [] });
@@ -1116,7 +1116,7 @@ test("watchdog thresholds accept only bounded decimal integers independently", a
 });
 
 test("central attachment keeps the loop responsive through slow ownership and revision fsyncs", linux, async t => {
-  const { Participants } = await import("../dist/runtime/handover/participants.js");
+  const { Participants } = await import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/participants");
   const f = mkFixture("central-attach-");
   t.after(() => f.cleanup());
   const participants = await Participants.createAsync({
@@ -1159,7 +1159,7 @@ test("central attachment keeps the loop responsive through slow ownership and re
 
 for (const exit of ["timeout", "abort"]) {
   test(`central attachment retains the local lock after waiter ${exit} during fsync`, linux, async t => {
-    const { Participants } = await import("../dist/runtime/handover/participants.js");
+    const { Participants } = await import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/participants");
     const f = mkFixture("central-attach-waiter-");
     t.after(() => f.cleanup());
     const participants = await Participants.createAsync({
@@ -1195,7 +1195,7 @@ for (const exit of ["timeout", "abort"]) {
 }
 
 test("central attachment fences admission on indeterminate directory sync and allows retry before publication", linux, async t => {
-  const { Participants } = await import("../dist/runtime/handover/participants.js");
+  const { Participants } = await import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/participants");
   const f = mkFixture("central-attach-error-");
   t.after(() => f.cleanup());
   const participants = await Participants.createAsync({
@@ -1232,7 +1232,7 @@ test("central attachment fences admission on indeterminate directory sync and al
 });
 
 test("central attachment resumes a dead generation with a new ownership epoch", linux, async t => {
-  const { Participants } = await import("../dist/runtime/handover/participants.js");
+  const { Participants } = await import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/participants");
   const f = mkFixture("central-attach-resume-");
   t.after(() => f.cleanup());
   const create = processIdentity => Participants.createAsync({
@@ -1318,7 +1318,7 @@ test("T3.3b: --supervised Worker watchdog detects Atomics.wait freeze of main th
     );
 
     // Also verify clean exit code 1 via parentPort when ping fails 3 times on an unblocked main thread
-    const watchdogUrl = new URL("../dist/runtime/handover/supervisor-watchdog.js", import.meta.url).href;
+    const watchdogUrl = new URL("../../../node_modules/@sentropic/cluster-mesh/dist/workstation/local/h2a/runtime/handover/supervisor-watchdog.js", import.meta.url).href;
     const unblockedScript = `
       import { startSupervisorWatchdog } from ${JSON.stringify(watchdogUrl)};
       startSupervisorWatchdog({ endpoint: "http://127.0.0.1:9/mcp", intervalMs: 100, timeoutMs: 100, maxFailures: 3 });
@@ -1456,7 +1456,7 @@ test("T3.5: npm install -g under umask 0002 (0775 UPG prefix) starts mcp-central
   const f = mkFixture("h2a-l3-t35-");
   let server;
   try {
-    const upg = await import("../dist/runtime/handover/upg-trust.js");
+    const upg = await import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/upg-trust");
     assert.equal(typeof upg.isExclusiveUserPrivateGroup, "function");
     assert.equal(typeof upg.assertTrustedPrefixDirectory, "function");
 

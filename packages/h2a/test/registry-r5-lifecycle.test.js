@@ -11,7 +11,7 @@ const TRACK_ENTRY = readJson("packages/track/registry/entries.v1.json").entries[
 const TRACK_MANIFEST = readJson("packages/track/registry/manifest.track.json");
 
 async function loadLib() {
-  return import("../dist/registry/registry.js");
+  return import("@sentropic/cluster-mesh/workstation/local/h2a/registry/registry");
 }
 
 function handlersFor(manifest, calls) {

@@ -19,12 +19,12 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 
-import { SessionRegistry } from "../dist/runtime/mcp/sessions.js";
-import { handleSessionOpen, handleSessionOpenAsync, sessionOpenRequest } from "../dist/runtime/mcp/handlers.js";
+import { SessionRegistry } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/sessions";
+import { handleSessionOpen, handleSessionOpenAsync, sessionOpenRequest } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/handlers";
 import { isH2ASession } from "../dist/session.js";
-import { H2A_CLI_MCP_TOOL_DESCRIPTORS } from "../dist/runtime/mcp/tools.js";
-import { computeDurableWorkspaceId } from "../dist/runtime/identity/workspace-id.js";
-import { readPresence } from "../dist/runtime/local-files/presence.js";
+import { H2A_CLI_MCP_TOOL_DESCRIPTORS } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/tools";
+import { computeDurableWorkspaceId } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/identity/workspace-id";
+import { readPresence } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/presence";
 
 /** Fictive agent pid: far above any real pid, so it can never match central. */
 const AGENT_PID = 42424242;

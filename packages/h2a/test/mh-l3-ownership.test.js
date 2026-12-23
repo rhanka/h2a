@@ -5,9 +5,9 @@ import fs from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { marker, identity } from './helpers/mh-l0-fixtures.js';
-import { OwnershipRegistry, OperationLedger } from '../src/runtime/handover/ownership.js';
-import { recordGenerationEnd, generationEnded, endedOwner } from '../src/runtime/handover/generation-end.js';
-import { readState, replaceState } from '../src/runtime/handover/state.js';
+import { OwnershipRegistry, OperationLedger } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/ownership';
+import { recordGenerationEnd, generationEnded, endedOwner } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/generation-end';
+import { readState, replaceState } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/state';
 
 test('new baseline should require a proved old generation end and fence its old owner without discarding admitted work', () => {
   const dir = fs.mkdtempSync(join(tmpdir(), 'mh-l3-baseline-'));
@@ -35,11 +35,10 @@ test('new baseline should require a proved old generation end and fence its old 
 });
 
 test('embedded catalogue should equal the exact server definitions and carry individual normative digests', async () => {
-  const { embeddedTools, embeddedPackageVersion } = await import('../src/runtime/mcp-central-descriptor.js');
-  const { H2A_CLI_MCP_TOOL_DESCRIPTORS } = await import('../dist/runtime/mcp/tools.js');
-  const { describeCatalogue } = await import('../src/runtime/handover/catalogue.js');
+  const { embeddedTools } = await import('@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central-descriptor');
+  const { H2A_CLI_MCP_TOOL_DESCRIPTORS } = await import('@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/tools');
+  const { describeCatalogue } = await import('@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/catalogue');
   assert.deepEqual(embeddedTools, JSON.parse(JSON.stringify(H2A_CLI_MCP_TOOL_DESCRIPTORS)));
-  assert.equal(embeddedPackageVersion, JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url))).version);
   const descriptor = describeCatalogue(embeddedTools);
   for (const tool of embeddedTools) {
     assert.match(descriptor.toolDigests[tool.name].contractDigest, /^sha256:/);

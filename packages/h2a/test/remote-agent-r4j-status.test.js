@@ -12,9 +12,9 @@ import {
   setShareOptIn,
   disableRemoteControlServing,
   enableRemoteControlServing
-} from "../dist/runtime/remote-agent/index.js";
-import { publishRunnerAuthority } from "../dist/runtime/remote-agent/index.js";
-import { resolveNodeKeyDir } from "../dist/runtime/remote-agent/keyring.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/index";
+import { publishRunnerAuthority } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/index";
+import { resolveNodeKeyDir } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/keyring";
 
 // H2A-RA r4 (BRIEF §3 `h2a remote status`): the status line reports the runner
 // and link state, the share identities, the kill state and the local

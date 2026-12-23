@@ -16,6 +16,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
+import { movedPath } from "../../../scripts/moved-source.mjs";
 
 const root = fileURLToPath(new URL("../../../", import.meta.url));
 const CONTRACT = "docs/contracts/mcp-reliability-v1.md";
@@ -47,13 +48,25 @@ function readRegistry() {
 }
 
 const sourceCache = new Map();
-function parse(file) {
-  if (!sourceCache.has(file)) {
-    const text = readFileSync(join(root, file), "utf8");
-    const kind = /\.[cm]?js$/.test(file) ? ts.ScriptKind.JS : ts.ScriptKind.TS;
-    sourceCache.set(file, ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, kind));
+// The contract names files by their path under packages/h2a/src. Those that moved
+// to cluster-mesh are read from the installed package: the compiled module, or
+// its declaration when the producer is a type (types are erased from the module).
+function sourcePath(file, types) {
+  const local = join(root, file);
+  const moved = file.match(/^packages\/h2a\/src\/((?:registry|runtime)\/.+)$/);
+  if (existsSync(local) || !moved) return local;
+  const installed = movedPath(moved[1]);
+  return types ? installed.replace(/\.js$/, ".d.ts") : installed;
+}
+
+function parse(file, types = false) {
+  const path = sourcePath(file, types);
+  if (!sourceCache.has(path)) {
+    const text = readFileSync(path, "utf8");
+    const kind = /\.[cm]?js$/.test(path) ? ts.ScriptKind.JS : ts.ScriptKind.TS;
+    sourceCache.set(path, ts.createSourceFile(path, text, ts.ScriptTarget.Latest, true, kind));
   }
-  return sourceCache.get(file);
+  return sourceCache.get(path);
 }
 
 function findFunction(sourceFile, name) {
@@ -131,7 +144,7 @@ function boundarySites(boundary) {
 
 // String literal members of a type alias union.
 function typeUnionCodes(producer) {
-  const sourceFile = parse(producer.file);
+  const sourceFile = parse(producer.file, true);
   let alias = null;
   ts.forEachChild(sourceFile, (node) => {
     if (ts.isTypeAliasDeclaration(node) && node.name.text === producer.name) alias = node;

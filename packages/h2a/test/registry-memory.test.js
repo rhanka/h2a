@@ -4,26 +4,26 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { PassThrough } from "node:stream";
-import { bridgeCentralMcpStdio } from "../dist/runtime/mcp-central-client.js";
-import { captureCentralAttachment } from "../dist/runtime/mcp-central-context.js";
-import { bridgeLockDigest } from "../dist/registry/bridge-lock.js";
-import { registryPackageManifest } from "../dist/registry/manifest.js";
+import { bridgeCentralMcpStdio } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central-client";
+import { captureCentralAttachment } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central-context";
+import { bridgeLockDigest } from "@sentropic/cluster-mesh/workstation/local/h2a/registry/bridge-lock";
+import { registryPackageManifest } from "@sentropic/cluster-mesh/workstation/local/h2a/registry/manifest";
 import { trackRegistryPackageManifest } from "@sentropic/track/registry/manifest";
-import { canonicalJson, sha256Hex, validateRegistryEntry, normalizeConfiguration } from "../dist/registry/descriptors.js";
-import { readBridgeLock, provisionBridgeLock } from "../dist/registry/bridge-lock.js";
-import { composeDaemonRegistry } from "../dist/registry/sentropic-daemon.js";
-import { cmdRegistryBridge } from "../dist/registry/cli-registry.js";
-import { openCentralAttachment } from "../dist/runtime/mcp-central-attachment.js";
-import { H2A_CLI_MCP_TOOL_DESCRIPTORS } from "../dist/runtime/mcp/tools.js";
-import * as central from "../dist/runtime/mcp-central.js";
-import { createLocalStore } from "../dist/runtime/local-files/index.js";
+import { canonicalJson, sha256Hex, validateRegistryEntry, normalizeConfiguration } from "@sentropic/cluster-mesh/workstation/local/h2a/registry/descriptors";
+import { readBridgeLock, provisionBridgeLock } from "@sentropic/cluster-mesh/workstation/local/h2a/registry/bridge-lock";
+import { composeDaemonRegistry } from "@sentropic/cluster-mesh/workstation/local/h2a/registry/sentropic-daemon";
+import { cmdRegistryBridge } from "@sentropic/cluster-mesh/workstation/local/h2a/registry/cli-registry";
+import { openCentralAttachment } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central-attachment";
+import { H2A_CLI_MCP_TOOL_DESCRIPTORS } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/tools";
+import * as central from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central";
+import { createLocalStore } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/index";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { MEMORY_ID, MEMORY_NAMES, entry, configuration, fixture } from "./helpers/engram-memory-contract.js";
 import * as contract from "./helpers/engram-memory-contract.js";
-import * as memoryProvider from "../dist/registry/memory-provider.js";
+import * as memoryProvider from "@sentropic/cluster-mesh/workstation/local/h2a/registry/memory-provider";
 import { canonicalize } from "../dist/canonical.js";
-import { describeCatalogue } from "../dist/runtime/handover/catalogue.js";
+import { describeCatalogue } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/catalogue";
 import { MEMORY_TOOLS } from "@sentropic/mcp-platform/memory";
 
 function lockFor(memory = true) {
@@ -382,8 +382,8 @@ test("L2: a memory shim refuses initialize and discovery when the central bindin
 // carries no proof at all; a verified response the central SENT — even a 4xx
 // refusal — is the central being reached, and that is what gates initialize.
 test("L2: only a verified response proves the central was reached", async () => {
-  const { authenticatedHttpRequest } = await import("../src/runtime/handover/authenticated-http.js");
-  const { shimEvidenceOptions } = await import("../src/runtime/handover/shim-evidence.js");
+  const { authenticatedHttpRequest } = await import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/authenticated-http");
+  const { shimEvidenceOptions } = await import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/shim-evidence");
   // A central that is simply not there: the request dies at the transport, so
   // nothing marks the attempt as reached.
   await assert.rejects(authenticatedHttpRequest,

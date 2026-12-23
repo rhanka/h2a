@@ -4,9 +4,9 @@ import fs from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { pathToFileURL } from 'node:url';
-import { createManifest, verifyImage } from '../src/runtime/handover/image.js';
-import { digest } from '../src/runtime/handover/wire.js';
-import { readPublishedPayload, preparePublishedImage } from '../src/runtime/upgrade/published-payload.js';
+import { createManifest, verifyImage } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/image';
+import { digest } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/wire';
+import { readPublishedPayload, preparePublishedImage } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/upgrade/published-payload';
 const test = (name, body) => { if (!process.env.MH_L6_CASE || process.env.MH_L6_CASE === name) nodeTest(name, body); };
 function fixture(t) {
   const directory = fs.mkdtempSync(join(tmpdir(), 'mh-l6-published-')), root = join(directory, 'package');
