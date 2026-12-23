@@ -3,10 +3,12 @@ import { convOwners, guardConvWriters, type RemoteSessionLite } from "./conv-gua
 import { NativeHostCapabilityMismatchError, NativeLaunchAdmissionError,
   type NativeStartResult, type NativeStateProbe } from "./native-host.js";
 import { collectActiveWriters } from "./native-terminal/active-writers.js";
-import { isConversationStoppedByOwner, isEntryStoppedByOwner, ownerStoppedRestartIdentity, resolveManagedHost,
+import { isConversationStoppedByOwner, isEntryStoppedByOwner, isExactConversationId, markStoppedByOwner,
+  ownerStoppedRestartIdentity, resolveManagedHost,
   verifyOwnerStopAuthorityUnderLock, type ManagedHostProbeResult, type RegistryEntry,
   loadRegistry, type RegistryReadResult } from "./registry.js";
 import { tryAcquireResumeLaunchClaim } from "./relaunch.js";
+import type { SessionClass } from "./session-class.js";
 import { localSessionName, parseManagedSessionName } from "./tmux.js";
 
 export type StrictOwnerStopResumeOptions = Readonly<{
@@ -90,6 +92,39 @@ export function resolveStrictOwnerStopResume(
   if (probe === "live") return af("target-live", `cannot resume ${target}: session is live.`);
   return { active: true, ok: true, entry, convId: id.convId, managedName: entry.tmuxSession!, launch: id.launch, opId,
     revision };
+}
+/** What a resume says when the owner stop stays active after it. */
+export const ownerStopKeptNotice = (slug: string, why = "a background resume does not release the stop"): string =>
+  `[h2a] ${slug} is still stopped-by-owner: ${why}.\n` +
+  `[h2a] To release it, run from your operator terminal: h2a resume ${slug} --attach\n`;
+
+/**
+ * Settle the owner stop of the LIVE session a resume reached. Only a `human`
+ * resume (`deriveSessionClass`: --attach, a real terminal, no inherited
+ * background class) releases it; any other caller leaves it active and says so.
+ * Rows of another conversation that used the same terminal name are untouched.
+ */
+export function settleOwnerStopOfLiveSession(d: Readonly<{
+  slug: string; managedName: string; kind: "local-native" | "local-tmux"; entries: readonly RegistryEntry[];
+  sessionClass: SessionClass; registryPath: string; write: (text: string) => void;
+}>): void {
+  const kept = (why?: string): void => d.write(ownerStopKeptNotice(d.slug, why));
+  const live = d.entries.filter((e) =>
+    e.kind === d.kind && e.tmuxSession === d.managedName && e.endedAt === undefined);
+  const convIds = new Set(live.flatMap((e) => (isExactConversationId(e.convId, e.label) ? [e.convId] : [])));
+  const [convId] = convIds;
+  const target = { managedName: d.managedName, kind: d.kind, ...(convId !== undefined ? { convId } : {}) };
+  if (!isConversationStoppedByOwner(d.entries, target).stoppedByOwner) return;
+  if (d.sessionClass !== "human") return kept();
+  if (convIds.size > 1) return kept(`several live conversations are recorded for ${d.managedName}`);
+  try {
+    if (markStoppedByOwner(target, { path: d.registryPath, policy: "auto" }) === 0) {
+      return kept("no registry row could be updated");
+    }
+  } catch (error) {
+    return kept(`the registry could not be updated (${error instanceof Error ? error.message : String(error)})`);
+  }
+  d.write(`[h2a] owner stop of ${d.slug} released.\n`);
 }
 type StrictLaunchDeps = Readonly<{ res: Extract<StrictResumeMode, { active: true; ok: true }>; registryPath: string;
   probeNativeSession: (n: string) => ManagedHostProbeResult; nativeSessionState: (n: string) => NativeStateProbe;

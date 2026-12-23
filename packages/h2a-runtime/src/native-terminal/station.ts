@@ -5134,7 +5134,7 @@ class Station {
     if (row?.stoppedByOwner === true) {
       const label = row.label || row.id;
       const note = row.stopOutcome === "effect.unknown" ? " (effet inconnu)" : "";
-      const text = `${label} : arrêt manuel${note} — reprendre via h2a resume ${label}`;
+      const text = `${label} : arrêt manuel${note} — reprendre via h2a resume ${label} --attach`;
       this.#emit({ type: "card", kind: "ended", sessionId: row.convId ?? row.id, text });
       this.#showCard([text], this.#t("station.card.dismiss"));
       return;

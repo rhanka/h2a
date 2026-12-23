@@ -7147,6 +7147,31 @@ describe("unmanaged agent transcript", () => {
   });
 });
 
+describe("owner stop — the card of a stopped row", () => {
+  it("gives the resume command that can release the stop (--attach) and activates nothing", async () => {
+    const h: Harness = new Harness({ columns: 140, panelWidth: 44, panel: {
+      loadSnapshot: ({ currentSessionId }) => buildRightPanelSnapshot({
+        currentSessionId: currentSessionId ?? "",
+        groups: [{ title: "core", sessions: [
+          { id: "h2a-api", label: "api", status: "running", mtimeMs: 2 },
+          { id: "h2a-conductor", label: "conductor", status: "running", mtimeMs: 1, stoppedByOwner: true },
+        ] }],
+        decisions: [],
+      }),
+    } });
+    h.step(
+      h.waitUntil((x) => x.displayed().includes("h2a-api") && plain(x.stdout.text()).includes("conductor"), "stopped row"),
+      (x) => x.stdin.type(clickPanel(x, "conductor")),
+      (x) => { if (x.of("card").length === 0) x.stdin.type(clickPanel(x, "conductor")); },
+      h.waitUntil((x) => x.of("card").length > 0, "card"),
+      (x) => expect(x.of("card").at(-1)?.text).toContain("h2a resume conductor --attach"),
+    );
+    expect(await h.run()).toBe(0);
+    expect(h.displayed()).toEqual(["h2a-api"]);
+    expect(h.execCalls).toEqual([]);
+  });
+});
+
 describe("V1 — the station runs the action of a decision row", () => {
   /** Two live rows and one decision row, fed by an injected snapshot; the first steps click that row. */
   const decisionStation = (
