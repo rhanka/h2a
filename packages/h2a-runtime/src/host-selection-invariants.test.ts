@@ -114,6 +114,8 @@ vi.mock("./launch-config-capture.js", async (importOriginal) => {
   return { ...actual, captureLaunchConfig: registryBoundary.captureLaunchConfig };
 });
 
+/** What the stubbed `tmux has-session` answers (a test turns it on). */
+const tmuxProbe = vi.hoisted(() => ({ live: false }));
 // registry-internal probeTmuxSession shells out to `tmux has-session`; stub
 // exactly that call so the probe is DETERMINISTIC (no session) on machines
 // with or without tmux, while unexpected native operations are blocked and counted.
@@ -127,7 +129,7 @@ vi.mock("node:child_process", async (importOriginal) => {
         return { status: 1, stdout: "", stderr: "unexpected native operation blocked by test", error: undefined };
       }
       return command === "tmux"
-        ? { status: 1, stdout: "", stderr: "", error: undefined }
+        ? { status: tmuxProbe.live ? 0 : 1, stdout: "", stderr: "", error: undefined }
         : (actual.spawnSync as (...a: unknown[]) => unknown)(
             command,
             ...rest,
@@ -138,7 +140,7 @@ vi.mock("node:child_process", async (importOriginal) => {
 
 const { main, prepareNativeRestart, localResumeArgs } = await import("./index.js");
 const { slugify } = await import("./tmux.js");
-const { enrollFromRun, loadRegistry, resolveManagedHost } = await import(
+const { enrollFromRun, isEntryStoppedByOwner, loadRegistry, markStoppedByOwner, resolveManagedHost } = await import(
   "./registry.js"
 );
 // The identity contracts the code itself adjudicates an association with: the
@@ -212,6 +214,7 @@ function writeRegistry(rows: Row[]): void {
 
 beforeEach(() => {
   unexpectedNativeSpawns.mockClear();
+  tmuxProbe.live = false;
   scratch = createPrivateTestDirectory("hos-");
   restoreEnvironment = installNativeTestEnvironment(nativeTestEnvironment(scratch, { REMOTE_CLI_CONFIG_HOME: scratch }));
   process.exitCode = undefined;
@@ -520,6 +523,108 @@ describe("D2 — resume session class (attach + tty are both required)", () => {
     expect(await withResumeEnv(undefined, () => main(["node", "h2a", "resume", slug, "--attach"]))).toBe(7);
     expect(attachNativeSession).toHaveBeenCalledExactlyOnceWith(name);
     expect(startNativeSession).not.toHaveBeenCalled();
+  });
+
+  describe("owner stop of a live session", () => {
+    const OTHER_CONV = "9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d";
+    const slug = "stopped-live";
+    const byId = (id: string) => loadEntries().find((e) => e.id === id)!;
+    /** The owner stopped the conversation, then a background resume brought it back. */
+    const stoppedThenLive = (host: "native" | "tmux" = "native"): void => {
+      const row = host === "native" ? nativeRow : tmuxRow;
+      writeRegistry([
+        row(slug, { sessionClass: "background" }),
+        // The same conversation, as its hook recorded it.
+        nativeRow(CONV_ID, { kind: "local", source: "hook", label: "proj" }),
+        // An ended conversation that used the same terminal name.
+        nativeRow(OTHER_CONV, {
+          kind: "local", source: "hook", label: "proj", convId: OTHER_CONV, tmuxSession: `h2a-${slug}`,
+        }),
+      ]);
+      markStoppedByOwner({ convId: CONV_ID });
+      markStoppedByOwner({ convId: OTHER_CONV });
+      expect(loadEntries().every((e) => isEntryStoppedByOwner(e))).toBe(true);
+      if (host === "native") {
+        hostWith(shellOnly(slug, { applicationFacet: "cli", applicationIncarnation: "app-1" }));
+      } else {
+        const session = { name: `h2a-${slug}`, slug };
+        tmuxProbe.live = true;
+        listLocalSessions.mockReturnValue([session]);
+        resolveLocalSession.mockReturnValue({ kind: "found", session });
+      }
+    };
+    const setTty = (stream: NodeJS.ReadStream | NodeJS.WriteStream, value: boolean): void => {
+      Object.defineProperty(stream, "isTTY", { configurable: true, value });
+    };
+
+    it("is released by a human resume --attach, for that conversation only, before the attach", async () => {
+      stoppedThenLive();
+      attachNativeSession.mockImplementation(() => {
+        expect(isEntryStoppedByOwner(byId(slug))).toBe(false);
+        return 0;
+      });
+      expect(await withResumeEnv(undefined, () => main(["node", "h2a", "resume", slug, "--attach"]))).toBe(0);
+      expect(attachNativeSession).toHaveBeenCalledOnce();
+      for (const id of [slug, CONV_ID]) {
+        expect(byId(id)).toMatchObject({ restorePolicy: "auto", stopIntent: { state: "effect.reconciled" } });
+      }
+      expect(byId(slug).sessionClass).toBe("background");
+      expect(isEntryStoppedByOwner(byId(OTHER_CONV))).toBe(true);
+      expect(stderrLines.join("")).toContain(`owner stop of ${slug} released`);
+    });
+
+    it("follows the same rule on a live tmux session", async () => {
+      stoppedThenLive("tmux");
+      const resume = (inherited?: string) => withResumeEnv(inherited, () => main(["node", "h2a", "resume", slug, "--attach"]));
+      await resume("background");
+      expect(attachLocalSession).toHaveBeenCalledOnce();
+      expect(isEntryStoppedByOwner(byId(slug))).toBe(true);
+      expect(stderrLines.join("")).toContain(`${slug} is still stopped-by-owner`);
+      await resume();
+      expect(attachLocalSession).toHaveBeenCalledTimes(2);
+      expect(isEntryStoppedByOwner(byId(slug))).toBe(false);
+      expect(isEntryStoppedByOwner(byId(OTHER_CONV))).toBe(true);
+    });
+
+    it.each([
+      ["without --attach", undefined, true, true, []],
+      ["with --attach inside a background session", "background", true, true, ["--attach"]],
+      ["with --attach and no terminal on stdin", undefined, false, true, ["--attach"]],
+      ["with --attach and no terminal on stdout", undefined, true, false, ["--attach"]],
+    ])("is never released by a resume %s, which says so", async (_name, inherited, stdin, stdout, flags) => {
+      stoppedThenLive();
+      const before = loadEntries();
+      const code = await withResumeEnv(inherited, () => {
+        setTty(process.stdin, stdin);
+        setTty(process.stdout, stdout);
+        return main(["node", "h2a", "resume", slug, ...flags]);
+      });
+      expect(code).toBe(0);
+      expect(loadEntries()).toEqual(before);
+      const said = stderrLines.join("");
+      expect(said).toContain(`${slug} is still stopped-by-owner`);
+      expect(said).toContain(`h2a resume ${slug} --attach`);
+      expect(said).not.toContain("released");
+    });
+
+    it("stays active, and is said to, when a background resume relaunches the session", async () => {
+      writeRegistry([nativeRow(slug, { cwd: scratch })]);
+      markStoppedByOwner({ convId: CONV_ID });
+      nativeSessionLiveness.mockReturnValue(false);
+      expect(await withResumeEnv(undefined, () => main(["node", "h2a", "resume", slug]))).toBe(0);
+      expect(startNativeSession).toHaveBeenCalledOnce();
+      expect(isEntryStoppedByOwner(byId(slug))).toBe(true);
+      expect(stderrLines.join("")).toContain(`${slug} is still stopped-by-owner`);
+    });
+
+    it("says nothing about a stop when there is none", async () => {
+      writeRegistry([nativeRow(slug)]);
+      hostWith(shellOnly(slug, { applicationFacet: "cli", applicationIncarnation: "app-1" }));
+      const before = loadEntries();
+      expect(await withResumeEnv(undefined, () => main(["node", "h2a", "resume", slug, "--attach"]))).toBe(0);
+      expect(loadEntries()).toEqual(before);
+      expect(stderrLines.join("")).not.toMatch(/stopped-by-owner|owner stop/);
+    });
   });
 
   it.each(["native", "tmux"])("refuses a late %s collision before enrollment or capture", async (host) => {
