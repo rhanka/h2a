@@ -44,9 +44,11 @@ for(const [name,options,reason] of [
  ['hidepid',{hidepid:'2'},'legacy-proc-view-unsupported'],
  ['protected overmount',{mount:'2 1 0:2 / /proc/stat rw - tmpfs tmpfs rw\n'},'legacy-proc-view-unsupported'],
  ['status EIO',{entries:[String(process.pid),'4194000'],statusError:'EIO'},'legacy-inventory-incomplete']
-])test(`B doubt: ${name} retains the exact legacy generation`,async()=>{
+])test(`B doubt: ${name} retains the exact legacy generation`,async t=>{
  const x=setup();let restore=()=>{};try{const rec=legacy(x);const before=fs.readFileSync(x.lock);restore=simulatedReboot(x.dir,{...options,...(options.innerPid?{innerPid:rec.pid}:{})});
-   await assert.rejects(()=>withIdentityFence(x.lock,()=>assert.fail('must not enter'),{timeoutMs:150,pollMs:10}),e=>{assert.equal(e.diagnostic.reasonCode,reason);assert.equal(e.diagnostic.bootClass,'unknown');return true;});assert.deepEqual(fs.readFileSync(x.lock),before);
+   // Same logical budget as the B incident cases; zero backoff keeps waits short.
+   let tick=performance.now();t.mock.method(performance,'now',()=>tick++);
+   await assert.rejects(()=>withIdentityFence(x.lock,()=>assert.fail('must not enter'),{timeoutMs:150,pollMs:10,backoffDelayMs:()=>0}),e=>{assert.equal(e.diagnostic.reasonCode,reason,`${e.diagnostic.reasonCode}: ${e.diagnostic.reason}`);assert.equal(e.diagnostic.bootClass,'unknown');return true;});assert.deepEqual(fs.readFileSync(x.lock),before);
  }finally{restore();fs.rmSync(x.dir,{recursive:true,force:true});}
 });
 for(const [caseIndex, mutation] of [
