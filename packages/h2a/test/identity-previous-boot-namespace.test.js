@@ -4,8 +4,8 @@ import fs from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { syncBuiltinESMExports } from 'node:module';
-import { classifyLiveness, me } from '../dist/runtime/local-files/succession-lock.js';
-import { withIdentityFenceSync } from '../dist/runtime/local-files/identity-fence.js';
+import { classifyLiveness, me } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/succession-lock';
+import { withIdentityFenceSync } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/identity-fence';
 
 function fixture(t) {
   const dir=fs.mkdtempSync(join(tmpdir(),'boot-namespace-'));

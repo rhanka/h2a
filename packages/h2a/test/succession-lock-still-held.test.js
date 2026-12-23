@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, unlinkSync, writeFileSync, mkdirSync } from "node:
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { acquirePrefixLock, lockPathFor, makeLockRec, readLockRecord } from "../dist/runtime/local-files/succession-lock.js";
+import { acquirePrefixLock, lockPathFor, makeLockRec, readLockRecord } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/succession-lock";
 
 function withHolder(fn) {
   const prefix = mkdtempSync(join(tmpdir(), "h2a-still-held-"));

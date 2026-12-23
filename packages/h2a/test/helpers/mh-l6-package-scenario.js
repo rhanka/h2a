@@ -9,7 +9,8 @@ import { createHash } from 'node:crypto';
 import { exerciseTypedIdReuse } from './mh-l1-transport.js';
 import { promisify } from 'node:util';
 import { createRequire, syncBuiltinESMExports } from 'node:module';
-import { verifyImage } from '../../src/runtime/handover/image.js';
+import { MOVED_ROOT, movedPath } from '../../../../scripts/moved-source.mjs';
+import { verifyImage } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/image';
 
 const exec = promisify(cp.execFile), json = path => JSON.parse(fs.readFileSync(path));
 const releaseArtifacts = new Map(), artifactRoots = new Set();
@@ -128,7 +129,7 @@ export async function packageScenario(t, packageName, { graphOnly = false, diagn
       const result = await checkedExec(process.execPath, args, { cwd: root, env: {...env,MH_NPM_OS:os,MH_NPM_CPU:cpu}, timeout: 120000, maxBuffer: 8 * 1024 * 1024 });
       const payload = join(prefix, 'node_modules', packageName);
       assert.equal(json(join(payload, 'package.json')).version, pkg.version);
-      const { preparePublishedImage } = await import(pathToFileURL(join(payload, dirname(dirname(a.manifest.entrypoints.core)), 'dist/runtime/upgrade/published-payload.js')));
+      const { preparePublishedImage } = await import(pathToFileURL(movedPath('runtime/upgrade/published-payload.js', payload)));
       const original = Object.getOwnPropertyDescriptor(process, 'platform'), image = join(root, os + '-must-not-select');
       try {
         Object.defineProperty(process, 'platform', { value: os, configurable: true });
@@ -186,9 +187,8 @@ export async function packageScenario(t, packageName, { graphOnly = false, diagn
       candidates.push(other);
     }
     if (name === 'one') for (const node of candidates) {
-      const core = dirname(dirname(a.manifest.entrypoints.core));
       const image = join(root, name + '-image-' + (await checkedExec(node, ['-p', 'process.versions.modules'], { env, timeout: 10000 })).stdout.trim());
-      const prepare = `import {preparePublishedImage}from${JSON.stringify(pathToFileURL(join(payload, core, 'dist/runtime/upgrade/published-payload.js')).href)};
+      const prepare = `import {preparePublishedImage}from${JSON.stringify(pathToFileURL(movedPath('runtime/upgrade/published-payload.js', payload)).href)};
         const began=Date.now(),image=await preparePublishedImage(process.argv[1],process.argv[2]);
         process.stdout.write(JSON.stringify({root:image.root,manifest:image.manifestDigest,prepareMs:Date.now()-began}));`;
       // Installation/preparation stays within the existing 900 s file budget.
@@ -198,10 +198,10 @@ export async function packageScenario(t, packageName, { graphOnly = false, diagn
       const manifest = json(join(image, 'manifest.json'));
       assert.equal(verifyImage(image, manifest, prepared.manifest).verified, true);
       const code = String.raw`import fs from 'node:fs'; import {createRequire}from'node:module';import {join}from'node:path';import {pathToFileURL}from'node:url';
-        import {verifyImage}from${JSON.stringify(new URL('../../src/runtime/handover/image.js', import.meta.url).href)};
+        import {verifyImage}from${JSON.stringify(pathToFileURL(movedPath('runtime/handover/image.js')).href)};
         const began=Date.now(),image={root:process.argv[1],manifest:JSON.parse(fs.readFileSync(join(process.argv[1],'manifest.json'))),manifestDigest:process.argv[2]};
         verifyImage(image.root,image.manifest,image.manifestDigest);
-        const {installImagePolicy}=await import(pathToFileURL(join(image.root,${JSON.stringify(core)},'dist/runtime/upgrade/image-policy.js')));
+        const {installImagePolicy}=await import(pathToFileURL(join(image.root,${JSON.stringify(MOVED_ROOT)},'runtime/upgrade/image-policy.js')));
         const policy=installImagePolicy(image.root,image.manifest,image.manifestDigest);
         const sdk=await import(pathToFileURL(join(image.root,image.manifest.entrypoints.core)).href);
         const loaded=Date.now();

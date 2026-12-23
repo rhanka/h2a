@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 
 import { createLocalStore, listPresence, readPresence } from '../dist/index.js';
-import { SessionRegistry } from '../dist/runtime/mcp/sessions.js';
+import { SessionRegistry } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/sessions';
 import {
   GOVERNANCE_MUTATION_LOCK_WAIT_MS,
   MutationLockUnavailableError,
@@ -13,7 +13,7 @@ import {
   mutationLock,
   resolveMutationFlock,
   writerDirectory
-} from '../dist/runtime/handover/mutation.js';
+} from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/mutation';
 import { churnWriterLock, holdWriterLock } from './helpers/writer-lock-churn.mjs';
 
 /**

@@ -5,7 +5,9 @@ import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { createInterface } from 'node:readline';
 import test from 'node:test';
-import { shouldUseCentralMcp } from '../dist/runtime/mcp-central-policy.js';
+import { pathToFileURL } from 'node:url';
+import { movedPath } from '../../../scripts/moved-source.mjs';
+import { shouldUseCentralMcp } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central-policy';
 
 const initialize = (version = 'fixture-qualified', name = 'fixture-claude') => ({
   jsonrpc: '2.0', id: 'init', method: 'initialize', params: {
@@ -58,7 +60,7 @@ test('C01 should admit only an exact qualified client and preserve every existin
 });
 
 test('C01 should retain fragmented initialize and pipelined tail exactly once without emitting a response', async () => {
-  const { inspectFirstInitialize } = await import('../dist/runtime/mcp-central-initialize.js');
+  const { inspectFirstInitialize } = await import('@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central-initialize');
   const input = new PassThrough();
   const source = '\n' + JSON.stringify(initialize()) + '\r\n' + JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n';
   const reading = inspectFirstInitialize(input);
@@ -76,15 +78,18 @@ test('C01 should retain fragmented initialize and pipelined tail exactly once wi
 
 test('C02 should keep static shim imports free of the CLI, store, SDK and native runtime', () => {
   const seen = new Set();
+  const moved = '@sentropic/cluster-mesh/workstation/local/h2a/';
   function walk(url) {
     if (seen.has(url.href)) return; seen.add(url.href);
     const text = readFileSync(url, 'utf8');
     for (const match of text.matchAll(/^import\s+(?!type\b)(?:[^;]*?\s+from\s+)?["']([^"']+)["']/gm)) {
       const specifier = match[1];
-      assert.ok(specifier.startsWith('node:') || specifier.startsWith('.'), specifier);
-      if (specifier.startsWith('.')) {
+      const internal = specifier.startsWith('.') || specifier.startsWith(moved);
+      assert.ok(specifier.startsWith('node:') || internal, specifier);
+      if (internal) {
         assert.doesNotMatch(specifier, /bin-heavy|\/cli\.js|local-files|\/mcp\/|h2a-runtime/);
-        walk(new URL(specifier, url));
+        walk(specifier.startsWith(moved)
+          ? pathToFileURL(movedPath(`${specifier.slice(moved.length)}.js`)) : new URL(specifier, url));
       }
     }
   }

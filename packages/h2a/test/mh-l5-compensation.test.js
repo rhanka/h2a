@@ -7,12 +7,12 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { randomUUID } from 'node:crypto';
 import { installationFixture } from './helpers/mh-l6-installation.js';
 import { managedImage } from './helpers/mh-l5-image.js';
-import { digest } from '../src/runtime/handover/wire.js';
-import { publishState, readState, replaceState } from '../src/runtime/handover/state.js';
-import { currentIdentity, ownerLiveness, prepareAuthority } from '../src/runtime/handover/admission.js';
-import { launchCentral } from '../src/runtime/handover/launch.js';
-import { runIsolatedPrecheck } from '../src/runtime/handover/precheck.js';
-import { compensateCold } from '../src/runtime/handover/compensation.js';
+import { digest } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/wire';
+import { publishState, readState, replaceState } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/state';
+import { currentIdentity, ownerLiveness, prepareAuthority } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/admission';
+import { launchCentral } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/launch';
+import { runIsolatedPrecheck } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/precheck';
+import { compensateCold } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/compensation';
 
 test('M25 explicit compensation must start the verified pinned source image under new H4 epochs and a new real generation', async t => {
   const f = await managedImage();

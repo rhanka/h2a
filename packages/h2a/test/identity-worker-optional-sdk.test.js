@@ -4,7 +4,7 @@ import {mkdtempSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
-import {createIdentityController} from '../dist/runtime/mcp/identity-state.js';
+import {createIdentityController} from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/identity-state';
 
 test('should resolve a real identity when unrelated transport SDK modules are unavailable in its worker', async t => {
   const root=mkdtempSync(join(tmpdir(),'identity-core-only-'));

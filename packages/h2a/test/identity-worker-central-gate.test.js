@@ -28,7 +28,7 @@ import {
   forkIdentityWorker,
   MCP_IDENTITY_TIMEOUT_MS,
   WORKER_CANCEL_GRACE_MS
-} from "../dist/runtime/mcp/identity-state.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/identity-state";
 
 const REPO = fileURLToPath(new URL("../../..", import.meta.url));
 

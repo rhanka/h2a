@@ -1,11 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { validate, schemas, classifyMarker } from '../src/runtime/handover/formats.js';
+import { validate, schemas, classifyMarker } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/formats';
 import { marker, evidence } from './helpers/mh-l0-fixtures.js';
 import { mkdtempSync, rmSync, chmodSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { publishState } from '../src/runtime/handover/state.js';
+import { publishState } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/state';
 import { v1Reader } from './helpers/mh-l0-v1-reader.js';
 
 test('M18b/M18c format: v2 retains every v1 field, decoy and separate auth reference', () => {

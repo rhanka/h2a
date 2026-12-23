@@ -22,7 +22,7 @@ import test from "node:test";
 import {
   createIdentityController,
   identityWorkerDisabled
-} from "../dist/runtime/mcp/identity-state.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/identity-state";
 
 const REQUEST = { root: "/nonexistent/identity-worker-kill-switch", host: "claude", cwd: "/tmp" };
 

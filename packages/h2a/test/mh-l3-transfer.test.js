@@ -11,19 +11,21 @@ import { createHash } from 'node:crypto';
 import http from 'node:http';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
-import { digest, sign } from '../src/runtime/handover/wire.js';
-import { publishState, readState, replaceState } from '../src/runtime/handover/state.js';
-import { authenticatedHttpRequest, readAuthenticationKey } from '../src/runtime/handover/authenticated-http.js';
-import { currentIdentity } from '../src/runtime/handover/admission.js';
-import { liveTransactionReference } from '../src/runtime/handover/live-source.js';
-import { describeCatalogue } from '../src/runtime/handover/catalogue.js';
-import { H2A_CLI_MCP_TOOL_DESCRIPTORS } from '../dist/runtime/mcp/tools.js';
+import { digest, sign } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/wire';
+import { publishState, readState, replaceState } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/state';
+import { authenticatedHttpRequest, readAuthenticationKey } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/authenticated-http';
+import { currentIdentity } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/admission';
+import { liveTransactionReference } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/live-source';
+import { describeCatalogue } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/catalogue';
+import { H2A_CLI_MCP_TOOL_DESCRIPTORS } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/tools';
+import { importImageRuntime } from './helpers/image-runtime.js';
 import { spawnShim } from './helpers/mh-l1-shim.js';
-import { localStorePaths, presenceFile } from '../dist/runtime/local-files/paths.js';
+import { movedPath } from '../../../scripts/moved-source.mjs';
+import { localStorePaths, presenceFile } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/paths';
 
 test('M21 real compiled shim should attach-transfer to the conformance peer while its real old central preserves G0 work', async t => {
   const { buildPackagingPrototype } = await import('../../../scripts/mh-l1-package-prototype.mjs');
-  const { runIsolatedPrecheck } = await import('../src/runtime/handover/precheck.js');
+  const { runIsolatedPrecheck } = await import('@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/precheck');
   let dir;
   assert.doesNotThrow(() => {
     dir = fs.mkdtempSync(join(process.env.H2A_HANDOVER_TEST_TMPDIR || process.env.TMPDIR || tmpdir(), 'mh-l2-live-image-'));
@@ -82,8 +84,8 @@ test('M21 real compiled shim should attach-transfer to the conformance peer whil
       packageVersion: payload.manifest.packageVersion, buildId: payload.manifest.buildId, manifestDigest: payload.manifestDigest,
       entrypoint: 'dist/bin.js', previousSelectionReference: null, upgradeId: 'u' };
     publishState(selectionPath, selection, 'selection');
-    const { startCentralMcpServer } = await import(join(image, 'node_modules/@sentropic/h2a/dist/runtime/mcp-central.js'));
-    const { ConnectionAuthentication } = await import(join(image, 'node_modules/@sentropic/h2a/dist/runtime/handover/authentication.js'));
+    const { startCentralMcpServer } = await importImageRuntime(image, 'runtime/mcp-central.js');
+    const { ConnectionAuthentication } = await importImageRuntime(image, 'runtime/handover/authentication.js');
     const frame = ConnectionAuthentication.prototype.frame;
     t.mock.method(ConnectionAuthentication.prototype, 'frame', function(...args) { sourceAuth = this; return frame.apply(this, args); });
     source = await startCentralMcpServer({ root, runtimeBase: runtime, writerProof: { evidenceDigest: payload.manifestDigest, verify: () => 'qualified' },
@@ -93,7 +95,7 @@ test('M21 real compiled shim should attach-transfer to the conformance peer whil
     assert.equal(source.kind, 'started');
     const markerPath = source.markerPath, m = readState(markerPath, 'marker').value, durable = m.stateDirectory;
     shim = spawnShim(fileURLToPath(new URL('./helpers/mh-l3-shim.mjs', import.meta.url)),
-      [join(image, 'node_modules/@sentropic/h2a/dist/runtime/mcp-central-shim.js'), root, runtime],
+      [movedPath('runtime/mcp-central-shim.js', image), root, runtime],
       { ...process.env, H2A_ROOT: root, XDG_RUNTIME_DIR: runtime, CLAUDE_CODE_SESSION_ID: 'real-shim-m21' }, dir);
     const rpc = async (id, method, params) => { shim.send({ jsonrpc: '2.0', id, method, ...(params ? { params } : {}) }); return shim.response(id); };
     assert.ok((await rpc('init', 'initialize', { protocolVersion: '2025-06-18', capabilities: {} })).result);

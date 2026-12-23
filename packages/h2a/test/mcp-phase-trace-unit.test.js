@@ -7,7 +7,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { createMcpTrace, TRACE_LINE_PREFIX } from "../dist/runtime/mcp/index.js";
+import { createMcpTrace, TRACE_LINE_PREFIX } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/index";
 
 function sink() {
   const lines = [];

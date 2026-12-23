@@ -22,7 +22,7 @@ import test from "node:test";
 // holder is PROVABLY dead. These scenarios run against the production
 // acquisition path (reclaimOrMintAsync) with fixtures written through the
 // documented record formats, in a temporary store only.
-import { reclaimOrMintAsync as rawReclaimOrMintAsync } from "../dist/runtime/identity/bindings.js";
+import { reclaimOrMintAsync as rawReclaimOrMintAsync } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/identity/bindings";
 
 /** Filesystem types eligible for automatic recovery (same whitelist as the impl). */
 function reclaimOrMintAsync(root,key,deps,...options){return rawReclaimOrMintAsync(root,key,proofDeps(root,deps),...options);}

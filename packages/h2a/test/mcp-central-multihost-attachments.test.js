@@ -11,10 +11,10 @@ import { createServer } from "node:net";
 import { once } from "node:events";
 import test from "node:test";
 import { runCli as runTrackCli } from "@sentropic/track";
-import { startCentralMcpServer } from "../dist/runtime/mcp-central.js";
-import { bridgeCentralMcpStdio } from "../dist/runtime/mcp-central-client.js";
-import { captureCentralAttachment } from "../dist/runtime/mcp-central-context.js";
-import { centralOperator } from "../dist/runtime/mcp-central-operator.js";
+import { startCentralMcpServer } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central";
+import { bridgeCentralMcpStdio } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central-client";
+import { captureCentralAttachment } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central-context";
+import { centralOperator } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central-operator";
 import { qualificationRoot } from "./helpers/qual-env.js";
 
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));

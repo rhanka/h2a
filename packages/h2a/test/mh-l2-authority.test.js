@@ -8,9 +8,9 @@ import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 
 test('M04 should release its abstract preclaim while a spawned child remains alive without inheriting the descriptor', async () => {
-  const { prepareAuthority, currentIdentity } = await import('../src/runtime/handover/admission.js');
-  const { acquirePreclaim } = await import('../src/runtime/handover/authority.js');
-  const { classifyDurableProcFrame } = await import('../src/runtime/handover/proc-identity.js');
+  const { prepareAuthority, currentIdentity } = await import('@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/admission');
+  const { acquirePreclaim } = await import('@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/authority');
+  const { classifyDurableProcFrame } = await import('@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/proc-identity');
   const dir = fs.mkdtempSync(join(tmpdir(), 'mh-l2-fd-'));
   let first, next, child;
   try {
@@ -29,7 +29,7 @@ test('M04 should release its abstract preclaim while a spawned child remains ali
 });
 
 test('M04 should refuse HTTP-based reclaim, hold preclaim through ready and compare epoch plus inode', async () => {
-  const { ownerLiveness, prepareAuthority, admitGeneration, removeMarker } = await import('../src/runtime/handover/admission.js');
+  const { ownerLiveness, prepareAuthority, admitGeneration, removeMarker } = await import('@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/admission');
   const frame = { ...identity };
   for (const http of ['timeout', '503', 'wrong-generation', 'ECONNREFUSED']) {
     assert.equal(ownerLiveness({ ...marker(), processIdentity: identity }, frame, () => ({ startTime: identity.startTime }), http), 'alive');

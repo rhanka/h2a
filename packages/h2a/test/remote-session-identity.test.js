@@ -22,13 +22,13 @@ import {
   verifyCanonical,
 } from "@sentropic/h2a";
 import { createLocalStore } from "../dist/index.js";
-import { consentPairId, projectConsent } from "../dist/runtime/drive/consent.js";
-import { negotiationJournalFile } from "../dist/runtime/local-files/paths.js";
+import { consentPairId, projectConsent } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/drive/consent";
+import { negotiationJournalFile } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/paths";
 import {
   H2A_AGENT_SESSION_ID,
   authorizeAgentLaunch,
   spawnOnAuthorizedLaunch,
-} from "../dist/runtime/governance/agent-launch-seam.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/governance/agent-launch-seam";
 import {
   BLOCKED_EXTERNAL,
   buildCaptureFacts,
@@ -40,16 +40,18 @@ import {
   resolveSession,
   signDriveConsentAck,
   verifyRecordShape,
-} from "../dist/runtime/governance/authority-native.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/governance/authority-native";
 import {
   assertConsentPair,
   checkBindingRevision,
   openSourceConsentFence,
-} from "../dist/runtime/drive/consent-fence.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/drive/consent-fence";
 
 // RC2 B4 `feat/rc2-authority-native` — AUTHORITY-NATIVE + CONSENT-PAIR.
 // Fail-closed native authority: no route, no transport, §5 gates stay closed.
 // Fixtures: vendored r3 bytes under ../src/fixtures/.../authority-native/.
+
+import { readMoved } from "../../../scripts/moved-source.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const FIX = join(
@@ -782,7 +784,7 @@ test("CONSENT-PAIR: fence never serves stale revisions or silent resets", (t) =>
 function fenceProbe(t, code) {
   const root = mkdtempSync(join(tmpdir(), "rc2-b4-fence-r4-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  const moduleUrl = new URL("../dist/runtime/drive/consent-fence.js", import.meta.url).href;
+  const moduleUrl = new URL("../../../node_modules/@sentropic/cluster-mesh/dist/workstation/local/h2a/runtime/drive/consent-fence.js", import.meta.url).href;
   const probe = spawnSync(process.execPath, ["--input-type=module", "-e", `
     import fs from "node:fs";
     import { syncBuiltinESMExports } from "node:module";
@@ -1736,22 +1738,21 @@ test("AUTHORITY-NATIVE: bilateral route interface pins (no handler implemented)"
       `${port} must carry an ACCEPT_SHAPE positive`,
     );
   }
-  const seam = await import("../dist/runtime/governance/agent-launch-seam.js");
-  const native = await import("../dist/runtime/governance/authority-native.js");
-  const fence = await import("../dist/runtime/drive/consent-fence.js");
+  const seam = await import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/governance/agent-launch-seam");
+  const native = await import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/governance/authority-native");
+  const fence = await import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/drive/consent-fence");
   for (const mod of [seam, native, fence]) {
     const routed = Object.keys(mod).filter((k) =>
       /^(handle|serve|route|listen|fetch|connect|tunnel|socket)/i.test(k),
     );
     assert.deepEqual(routed, []);
   }
-  const srcDir = join(HERE, "..", "src", "runtime");
   for (const rel of [
     "governance/agent-launch-seam.ts",
     "governance/authority-native.ts",
     "drive/consent-fence.ts",
   ]) {
-    const src = readFileSync(join(srcDir, rel)).toString("utf8");
+    const src = readMoved(`runtime/${rel}`);
     assert.ok(!/from\s+"node:http"/.test(src), `${rel}: no http server`);
     assert.ok(!/from\s+"node:net"/.test(src), `${rel}: no sockets`);
     assert.ok(!/WebSocket/.test(src), `${rel}: no websocket`);

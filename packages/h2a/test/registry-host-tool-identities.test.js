@@ -21,7 +21,7 @@ const TRACK_ENTRY = readJson("packages/track/registry/entries.v1.json").entries[
 const TRACK_MANIFEST = readJson("packages/track/registry/manifest.track.json");
 
 async function loadLib() {
-  return import("../dist/registry/host-bootstrap.js");
+  return import("@sentropic/cluster-mesh/workstation/local/h2a/registry/host-bootstrap");
 }
 
 async function withTempDir(fn) {
@@ -44,15 +44,15 @@ const LEGACY_FILE_CONFIG = `{
 
 async function legacyQualifiedSet(host, mechanism) {
   const { qualifiedToolId } = await loadLib();
-  const { H2A_CLI_MCP_TOOL_DESCRIPTORS } = await import("../dist/runtime/mcp/tools.js");
+  const { H2A_CLI_MCP_TOOL_DESCRIPTORS } = await import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/tools");
   return new Set(H2A_CLI_MCP_TOOL_DESCRIPTORS.map((tool) => qualifiedToolId(host, mechanism, tool.name)));
 }
 
 /** Post-migration set chained from the migrated declaration via its lock. */
 async function migratedQualifiedSet(config, host, mechanism) {
   const lib = await loadLib();
-  const bridgeLock = await import("../dist/registry/bridge-lock.js");
-  const registryLib = await import("../dist/registry/registry.js");
+  const bridgeLock = await import("@sentropic/cluster-mesh/workstation/local/h2a/registry/bridge-lock");
+  const registryLib = await import("@sentropic/cluster-mesh/workstation/local/h2a/registry/registry");
   const receipt = lib.readInstallReceipt(config);
   assert.ok(receipt, "install must record a receipt");
   assert.equal(receipt.host, host);
@@ -141,7 +141,7 @@ const MIGRATED_CLAUDE_PLUGIN = {
 
 test("R5 identities: claude plugin migration preserves key, identity and qualified set", async () => {
   const { qualifiedToolId } = await loadLib();
-  const { H2A_CLI_MCP_TOOL_DESCRIPTORS } = await import("../dist/runtime/mcp/tools.js");
+  const { H2A_CLI_MCP_TOOL_DESCRIPTORS } = await import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/tools");
   const names = H2A_CLI_MCP_TOOL_DESCRIPTORS.map((tool) => tool.name);
   const legacyEntry = LEGACY_CLAUDE_PLUGIN.mcpServers.h2a;
   const migratedEntry = MIGRATED_CLAUDE_PLUGIN.mcpServers.h2a;

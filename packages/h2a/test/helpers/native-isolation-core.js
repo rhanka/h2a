@@ -29,9 +29,22 @@ import fs, {
 import os from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { createHash } from "node:crypto";
-import { verifyImage } from "../../src/runtime/handover/image.js";
-import { digest } from "../../src/runtime/handover/wire.js";
 import { resolveAttestedAlias } from "../../../../scripts/test-sandbox-contract.mjs";
+
+// Several CI jobs and any cold checkout run this guard without node_modules.
+// The verifier only serves to EXEMPT a proven closed image from the guard, so
+// when cluster-mesh is not installed no image is exempted. Every other load
+// failure stops the guard.
+const imageVerifier = await Promise.all([
+  import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/image"),
+  import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/wire"),
+]).then(
+  ([{ verifyImage }, { digest }]) => ({ verifyImage, digest }),
+  (error) => {
+    if (error?.code === "ERR_MODULE_NOT_FOUND" && error.message.startsWith("Cannot find package '@sentropic/cluster-mesh'")) return null;
+    throw error;
+  },
+);
 
 const REPO_ROOT = resolve(import.meta.dirname, "../../../..");
 const guardInstalled = Symbol.for("h2a.test.nativeSpawnGuard");
@@ -422,6 +435,7 @@ export function createNativeIsolationApi({ root, preloadUrl, receipt = null }) {
       }
       const entryHash = "sha256:" + createHash("sha256").update(fs.readFileSync(entry)).digest("hex");
       if (builtLaunchers.has(entryHash) || builtRouters.has(entryHash)) return true;
+      if (!imageVerifier) return false;
       for (let dir = dirname(entry), depth = 0; depth < 8; dir = dirname(dir), depth++) {
         assertNeutralFixturePath(dir);
         const manifestPath = join(dir, "manifest.json");
@@ -437,7 +451,7 @@ export function createNativeIsolationApi({ root, preloadUrl, receipt = null }) {
             ? Object.values(document.manifests)
             : [document];
         for (const manifest of manifests) {
-          const hash = digest(manifest);
+          const hash = imageVerifier.digest(manifest);
           const relativeEntry = relative(dir, entry);
           const declared =
             Object.values(manifest.entrypoints).includes(relativeEntry) ||
@@ -449,7 +463,7 @@ export function createNativeIsolationApi({ root, preloadUrl, receipt = null }) {
           ) {
             continue;
           }
-          verifyImage(dir, manifest, hash);
+          imageVerifier.verifyImage(dir, manifest, hash);
           return true;
         }
         return false;

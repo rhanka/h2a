@@ -3,12 +3,12 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { MUTATION_FLOCK_TOOLS, establishWriterControl, resolveMutationFlock, updateWriterControl, withExecution, writerDirectory } from '../dist/runtime/handover/mutation.js';
-import { OwnershipRegistry, OperationLedger } from '../dist/runtime/handover/ownership.js';
-import { createLocalStore } from '../dist/runtime/local-files/store.js';
-import { writePresence, readPresence, reapAllDeadPresence, listPresence } from '../dist/runtime/local-files/presence.js';
-import { raiseBlockage } from '../dist/runtime/blockage/registry.js';
-import { createPayloadStore } from '../dist/runtime/mcp/payload-store.js';
+import { MUTATION_FLOCK_TOOLS, establishWriterControl, resolveMutationFlock, updateWriterControl, withExecution, writerDirectory } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/mutation';
+import { OwnershipRegistry, OperationLedger } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/ownership';
+import { createLocalStore } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/store';
+import { writePresence, readPresence, reapAllDeadPresence, listPresence } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/presence';
+import { raiseBlockage } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/blockage/registry';
+import { createPayloadStore } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/payload-store';
 import { marker, identity } from './helpers/mh-l0-fixtures.js';
 const session = {sessionId:'s',instance:'i',host:'claude',pid:123,startedAt:'2026-01-01T00:00:00.000Z',heartbeatAt:'2026-01-01T00:00:00.000Z',state:'live',interests:{scopes:[],negotiations:[]},subscribedTopics:[]};
 
@@ -68,7 +68,7 @@ test('should keep preparatory readOnly opens pure and reject every mutating meth
 
 test('should resolve flock from the fixed allow-list and never from PATH', () => {
   assert.deepEqual([...MUTATION_FLOCK_TOOLS],['/usr/bin/flock','/bin/flock']);
-  const source=fs.readFileSync(new URL('../dist/runtime/handover/mutation.js',import.meta.url),'utf8');
+  const source=fs.readFileSync(new URL('../../../node_modules/@sentropic/cluster-mesh/dist/workstation/local/h2a/runtime/handover/mutation.js',import.meta.url),'utf8');
   assert.ok(!source.includes('process.env.PATH'));
   const system=resolveMutationFlock();
   assert.ok(MUTATION_FLOCK_TOOLS.includes(system));

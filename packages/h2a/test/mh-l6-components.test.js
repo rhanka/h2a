@@ -4,10 +4,11 @@ import fs from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { managedImage } from './helpers/mh-l5-image.js';
-import { createManifest } from '../src/runtime/handover/image.js';
-import { digest } from '../src/runtime/handover/wire.js';
-import { readState,replaceState } from '../src/runtime/handover/state.js';
-import { parseSemver } from '../dist/runtime/upgrade/index.js';
+import { movedPath } from '../../../scripts/moved-source.mjs';
+import { createManifest } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/image';
+import { digest } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/wire';
+import { readState,replaceState } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/state';
+import { parseSemver } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/upgrade/index';
 const test=(name,body)=>{if(!process.env.MH_L6_CASE||process.env.MH_L6_CASE===name)nodeTest(name,body);};
 let shared;after(async()=>{if(shared)await shared.close();});
 async function fixture(){
@@ -93,6 +94,9 @@ test('U12 should leave opaque data arguments untouched after identifying the ima
 test('U12 should guard the real boot file on a direct Node entry outside its parent launcher',async()=>{
  const f=await fixture(),decoy=join(f.dir,'direct-worker-loader.mjs');fs.writeFileSync(decoy,'export {};\n');fs.writeFileSync(join(f.root,'upgrade-check.json'),JSON.stringify({checkedAt:Date.now(),latest:'0.98.6'}));
  const env={...process.env};delete env.NODE_OPTIONS;delete env.NODE_PATH;
- const r=spawnSync(process.execPath,['--import='+decoy,join(f.image,'node_modules/@sentropic/h2a/dist/runtime/upgrade/boot-worker.js'),f.root,'3600000','check'],{env,cwd:f.dir,encoding:'utf8',timeout:15000});
- assert.equal(r.error,undefined);assert.equal(r.signal,null);assert.equal(r.status,1,r.stderr);assert.match(r.stderr,/external_loader_unqualified/);assert.equal(r.stdout,'');
+ // Both files are direct entries: the h2a-owned one that production starts, and the cluster-mesh one it runs.
+ for(const entry of [join(f.image,'node_modules/@sentropic/h2a/dist/upgrade-boot-worker.js'),movedPath('runtime/upgrade/boot-worker.js',f.image)]){
+  const r=spawnSync(process.execPath,['--import='+decoy,entry,f.root,'3600000','check'],{env,cwd:f.dir,encoding:'utf8',timeout:15000});
+  assert.equal(r.error,undefined);assert.equal(r.signal,null);assert.equal(r.status,1,r.stderr);assert.match(r.stderr,/external_loader_unqualified/);assert.equal(r.stdout,'');
+ }
 });

@@ -5,13 +5,13 @@ import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {EventEmitter} from 'node:events';
 import {PassThrough} from 'node:stream';
-import {Participants} from '../dist/runtime/handover/participants.js';
-import {OwnershipRegistry,OperationLedger} from '../dist/runtime/handover/ownership.js';
-import {LaunchJournal} from '../dist/runtime/handover/launch-memo.js';
-import {writePresence,updatePresence,readPresence,deletePresence} from '../dist/runtime/local-files/presence.js';
-import {localStorePaths,presenceFile} from '../dist/runtime/local-files/paths.js';
-import {createMcpServer} from '../dist/runtime/mcp/server.js';
-import {recordMcpRunDelegation,executeH2aRunWithAsyncSpawn} from '../dist/runtime/mcp/agent-launch.js';
+import {Participants} from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/participants';
+import {OwnershipRegistry,OperationLedger} from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/ownership';
+import {LaunchJournal} from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/launch-memo';
+import {writePresence,updatePresence,readPresence,deletePresence} from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/presence';
+import {localStorePaths,presenceFile} from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/paths';
+import {createMcpServer} from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/server';
+import {recordMcpRunDelegation,executeH2aRunWithAsyncSpawn} from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/agent-launch';
 import {identity,marker,hash} from './helpers/mh-l0-fixtures.js';
 
 test('should close admissions at barrier and bind presence mutations to the exact session',()=>{

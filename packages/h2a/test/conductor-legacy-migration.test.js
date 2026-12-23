@@ -14,16 +14,16 @@ import {
   createMcpServer,
   writePresence
 } from "../dist/index.js";
-import { captureLegacyClaimCutoff, LEGACY_CLAIM_ASSURANCE, LEGACY_CLAIM_CUTOFF_FILE, readLegacyClaimCutoff } from "../dist/runtime/governance/index.js";
-import { handleConductorClaim } from "../dist/runtime/mcp/handlers.js";
-import { switchAgent } from "../dist/runtime/agent-switch.js";
-import { observeProcess } from "../dist/runtime/handover/admission.js";
-import { readProcessFrame } from "../dist/runtime/handover/proc-identity.js";
-import { durableWorkspaceId } from "../dist/runtime/identity/workspace-id.js";
-import { operatorKeyId } from "../dist/runtime/identity/operator-grant.js";
-import { startCentralMcpServer } from "../dist/runtime/mcp-central.js";
-import { centralOperator } from "../dist/runtime/mcp-central-operator.js";
-import { verifyConductorRoleProofSync } from "../dist/runtime/trust/role-proof.js";
+import { captureLegacyClaimCutoff, LEGACY_CLAIM_ASSURANCE, LEGACY_CLAIM_CUTOFF_FILE, readLegacyClaimCutoff } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/governance/index";
+import { handleConductorClaim } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/handlers";
+import { switchAgent } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/agent-switch";
+import { observeProcess } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/admission";
+import { readProcessFrame } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/proc-identity";
+import { durableWorkspaceId } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/identity/workspace-id";
+import { operatorKeyId } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/identity/operator-grant";
+import { startCentralMcpServer } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central";
+import { centralOperator } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central-operator";
+import { verifyConductorRoleProofSync } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/trust/role-proof";
 import { qualificationRoot } from "./helpers/qual-env.js";
 import { fixtureCommit } from "./helpers/claim-history.js";
 

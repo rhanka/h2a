@@ -14,7 +14,7 @@ import {
   readyVibeGate,
   resolveVibeGate,
   vibeGateCommand,
-} from "../dist/runtime/vibe-gate.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/vibe-gate";
 
 function scratch(t) {
   const root = mkdtempSync(join(tmpdir(), ".tmp-vibe-gate-"));

@@ -3,7 +3,7 @@ import { chmodSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { startCentralMcpServer } from "../dist/runtime/mcp-central.js";
+import { startCentralMcpServer } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central";
 
 function isolated() {
   const dir = mkdtempSync(join(tmpdir(), "h2a-idle-cpu-"));

@@ -5,9 +5,9 @@ import fs from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { startCentralMcpServer } from '../dist/runtime/mcp-central.js';
-import { authenticatedHttpRequest } from '../src/runtime/handover/authenticated-http.js';
-import { readState } from '../src/runtime/handover/state.js';
+import { startCentralMcpServer } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central';
+import { authenticatedHttpRequest } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/authenticated-http';
+import { readState } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/state';
 import { spawnShim } from './helpers/mh-l1-shim.js';
 
 test('32 real shims should retain their PIDs and activations across 20 transport recoveries with G0 alive', async t => {
@@ -23,7 +23,7 @@ test('32 real shims should retain their PIDs and activations across 20 transport
     const status = async () => (await authenticatedHttpRequest(source.markerPath, m, new URL('/_h2a-central/status', m.endpoint))).json();
     for (let i = 0; i < 32; i++) {
       const shim = spawnShim(fileURLToPath(new URL('./helpers/mh-l3-shim.mjs', import.meta.url)),
-        [fileURLToPath(new URL('../dist/runtime/mcp-central-shim.js', import.meta.url)), root, runtime, 'identity-disabled'],
+        [fileURLToPath(new URL('../../../node_modules/@sentropic/cluster-mesh/dist/workstation/local/h2a/runtime/mcp-central-shim.js', import.meta.url)), root, runtime, 'identity-disabled'],
         { ...process.env, H2A_ROOT: root, XDG_RUNTIME_DIR: runtime, CLAUDE_CODE_SESSION_ID: 'recovery-' + i }, dir);
       shims.push(shim);
       shim.send({ jsonrpc: '2.0', id: 'init', method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {} } });

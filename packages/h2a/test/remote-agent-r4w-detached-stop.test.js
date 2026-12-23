@@ -9,13 +9,13 @@ import {
   REMOTE_RUNNER_STOP_TIMEOUT_MS,
   resolveDetachedRunnerPid,
   stopDetachedRunner
-} from "../dist/runtime/remote-agent/runner-detached.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/runner-detached";
 import {
   isRemoteRunnerSlotLive,
   readRemoteRunnerRecord,
   writeRemoteRunnerRecord
-} from "../dist/runtime/remote-agent/runner-control.js";
-import { RUNNER_LOCK_FILENAME } from "../dist/runtime/remote-agent/runner-lock.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/runner-control";
+import { RUNNER_LOCK_FILENAME } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/runner-lock";
 
 // RULING H2A-RA §2.3 (addendum Q2): `down` and `kill` are typed in ANOTHER
 // terminal, so they must reach the detached runner over its control socket.

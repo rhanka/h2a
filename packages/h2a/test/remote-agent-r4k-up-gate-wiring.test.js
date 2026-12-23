@@ -14,8 +14,8 @@ import {
   runRemoteControlVerb,
   setShareOptIn,
   writeCatalogueIdsIndex
-} from "../dist/runtime/remote-agent/index.js";
-import { readBootMs } from "../dist/runtime/remote-agent/runner-authority-store.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/index";
+import { readBootMs } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/runner-authority-store";
 
 // REVUE PR #691, P0-2 "la porte n'est câblée sur aucun chemin de production".
 //

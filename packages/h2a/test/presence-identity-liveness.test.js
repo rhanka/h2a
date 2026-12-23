@@ -8,10 +8,10 @@ import { PassThrough } from 'node:stream';
 import { once } from 'node:events';
 import test from 'node:test';
 import { createLocalStore, createMcpServer, deletePresence, listPresence, readPresence, runMcpStdio, writePresence } from '../dist/index.js';
-import { createIdentityController } from '../dist/runtime/mcp/identity-state.js';
-import { handleSend } from '../dist/runtime/mcp/handlers.js';
-import { withIdentityFence, withIdentityFenceSync } from '../dist/runtime/local-files/identity-fence.js';
-import { observeLocks } from '../dist/runtime/local-files/locks.js';
+import { createIdentityController } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/identity-state';
+import { handleSend } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/handlers';
+import { withIdentityFence, withIdentityFenceSync } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/identity-fence';
+import { observeLocks } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/locks';
 
 function rootFor(t) {
   const root = mkdtempSync(join(tmpdir(), 'h2a-presence-live-'));

@@ -7,15 +7,20 @@ import { generateKeyPairSync } from "node:crypto";
 import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
+import { pathToFileURL } from "node:url";
 
 import { conductorFor, createLocalStore, writePresence } from "../dist/index.js";
-import { grantConductorSeat, revokeConductorSeat } from "../dist/runtime/governance/operator-seat-grant.js";
-import { observeProcess } from "../dist/runtime/handover/admission.js";
-import { sealSession } from "../dist/runtime/identity/session-seal.js";
-import { durableWorkspaceId } from "../dist/runtime/identity/workspace-id.js";
-import { SessionRegistry } from "../dist/runtime/mcp/sessions.js";
+import { grantConductorSeat, revokeConductorSeat } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/governance/operator-seat-grant";
+import { observeProcess } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/admission";
+import { durableWorkspaceId } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/identity/workspace-id";
+import { SessionRegistry } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/sessions";
 import { qualificationRoot } from "./helpers/qual-env.js";
 import { fixtureCommit } from "./helpers/claim-history.js";
+import { movedPath } from "../../../scripts/moved-source.mjs";
+
+// Not a public cluster-mesh export: load the installed module itself, the same
+// instance the runtime uses.
+const { sealSession } = await import(pathToFileURL(movedPath("runtime/identity/session-seal.js")).href);
 
 const MISMATCH = "operator-grant-binding-mismatch";
 

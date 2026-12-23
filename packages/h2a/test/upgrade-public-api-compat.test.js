@@ -31,7 +31,7 @@ test("T-public-api: 0.97.x contextually typed and derived hook consumers still t
 
 test("T-public-api: only the legacy hook type aliases are deprecated", () => {
   const declarations = readFileSync(
-    fileURLToPath(new URL("../dist/runtime/upgrade/index.d.ts", import.meta.url)),
+    fileURLToPath(new URL("../../../node_modules/@sentropic/cluster-mesh/dist/workstation/local/h2a/runtime/upgrade/index.d.ts", import.meta.url)),
     "utf8"
   );
   const acquirePrefixLock = declarations.indexOf("acquirePrefixLock?(prefix");
@@ -45,7 +45,7 @@ test("T-public-api: only the legacy hook type aliases are deprecated", () => {
 });
 
 test("T-public-api: compatibility declarations are deprecated type aliases only", () => {
-  const text = readFileSync(new URL("../dist/runtime/local-files/succession-lock.d.ts", import.meta.url), "utf8");
+  const text = readFileSync(new URL("../../../node_modules/@sentropic/cluster-mesh/dist/workstation/local/h2a/runtime/local-files/succession-lock.d.ts", import.meta.url), "utf8");
   for (const name of ["PrefixLockHooks", "PrefixLockHookContext"]) {
     const marker = text.indexOf(`export type ${name} =`);
     assert.notEqual(marker, -1, name);

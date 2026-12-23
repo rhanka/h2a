@@ -17,7 +17,7 @@ import {
   createLocalStore, createMcpServer, createReplayGuard, listPresence,
   parseSignedDriveInstruction, verifySignedDriveInstruction,
 } from "../dist/index.js";
-import { sendLocalMessage } from "../dist/runtime/send.js";
+import { sendLocalMessage } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/send";
 import { NativeTerminalClient } from "../../h2a-runtime/dist/native-terminal/client.js";
 
 setupNativeTestEnvironment(test.after);

@@ -6,8 +6,8 @@ import { createRequire, syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { fileURLToPath } from "node:url";
 import ts from "typescript";
+import { readMoved } from "../../../scripts/moved-source.mjs";
 
 import {
   classifyLiveness,
@@ -16,16 +16,13 @@ import {
   procStartInfo,
   readBootId,
   readHostId
-} from "../dist/runtime/local-files/succession-lock.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/succession-lock";
 
 const STATIC_COMMAND_ENV = { LC_ALL: "C", TZ: "UTC0" };
 let moduleCase = 0;
 
 function successionLockSource() {
-  return readFileSync(
-    fileURLToPath(new URL("../src/runtime/local-files/succession-lock.ts", import.meta.url)),
-    "utf8"
-  );
+  return readMoved("runtime/local-files/succession-lock.ts");
 }
 
 const ALLOWED_PROCESS_PROPERTIES = new Set(["platform", "pid", "kill", "on", "off"]);
@@ -295,7 +292,7 @@ test("T-machine-id: me memoizes host acquisition across lock operations", {
       return originalSpawnSync(...args);
     };
     syncBuiltinESMExports();
-    const lock = await import(`${new URL("../dist/runtime/local-files/succession-lock.js", import.meta.url).href}?case=${moduleCase++}`);
+    const lock = await import(`${new URL("../../../node_modules/@sentropic/cluster-mesh/dist/workstation/local/h2a/runtime/local-files/succession-lock.js", import.meta.url).href}?case=${moduleCase++}`);
     const first = lock.me();
     assert.strictEqual(lock.me(), first, "me returns the memoized identity object");
     const record = lock.makeLockRec("c".repeat(20));

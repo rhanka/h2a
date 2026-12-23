@@ -36,7 +36,7 @@ import {
 } from "../dist/index.js";
 import { buildFocusDossierWithDiagnostics } from "../dist/focus-build.js";
 import { assertWithinBudget, loadRelativeBudget } from "./helpers/load-relative-budget.mjs";
-import { authenticatedHttpRequest } from "../dist/runtime/handover/authenticated-http.js";
+import { authenticatedHttpRequest } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/authenticated-http";
 const CENTRAL_PING_PATH = "/_h2a-central/ping";
 const TEMPLATE_PATH = fileURLToPath(new URL("../focus-kit/dossier.template.json", import.meta.url));
 const TWO_LEVEL_FIXTURE_PATH = fileURLToPath(new URL("./fixtures/focus-2level-27entities.json", import.meta.url));
@@ -444,7 +444,7 @@ test("central HTTP remains responsive to pings during heavy/slow builds and jobs
       slowWorker,
       `
 import { readFileSync, writeFileSync } from "node:fs";
-import { FOCUS_WORKER_RESULT_MARKER } from ${JSON.stringify(new URL("../dist/runtime/mcp/focus-jobs.js", import.meta.url).href)};
+import { FOCUS_WORKER_RESULT_MARKER } from ${JSON.stringify(new URL("../../../node_modules/@sentropic/cluster-mesh/dist/workstation/local/h2a/runtime/mcp/focus-jobs.js", import.meta.url).href)};
 let buf = "";
 process.stdin.setEncoding("utf8");
 for await (const chunk of process.stdin) buf += chunk;
@@ -821,7 +821,7 @@ test("h2a_focus_build stays compatible off-loop and returns pending jobId when b
       slowWorker,
       `
 import { writeFileSync } from "node:fs";
-import { FOCUS_WORKER_RESULT_MARKER } from ${JSON.stringify(new URL("../dist/runtime/mcp/focus-jobs.js", import.meta.url).href)};
+import { FOCUS_WORKER_RESULT_MARKER } from ${JSON.stringify(new URL("../../../node_modules/@sentropic/cluster-mesh/dist/workstation/local/h2a/runtime/mcp/focus-jobs.js", import.meta.url).href)};
 let buf = "";
 process.stdin.setEncoding("utf8");
 for await (const chunk of process.stdin) buf += chunk;
@@ -1014,7 +1014,7 @@ test("edge-case guarantees: ephemeral timeout refuses cleanly, dual mode writes 
       noisyWorker,
       `
 import { writeFileSync } from "node:fs";
-import { FOCUS_WORKER_RESULT_MARKER } from ${JSON.stringify(new URL("../dist/runtime/mcp/focus-jobs.js", import.meta.url).href)};
+import { FOCUS_WORKER_RESULT_MARKER } from ${JSON.stringify(new URL("../../../node_modules/@sentropic/cluster-mesh/dist/workstation/local/h2a/runtime/mcp/focus-jobs.js", import.meta.url).href)};
 let buf = "";
 process.stdin.setEncoding("utf8");
 for await (const chunk of process.stdin) buf += chunk;

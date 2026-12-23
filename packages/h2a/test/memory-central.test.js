@@ -7,9 +7,9 @@ import { PassThrough } from "node:stream";
 import test from "node:test";
 
 import { runCentralMcpServe } from "../dist/cli.js";
-import { provisionBridgeLock } from "../dist/registry/bridge-lock.js";
-import { centralMcpMarkerPath } from "../dist/runtime/mcp-central-discovery.js";
-import * as policy from "../dist/runtime/mcp-central-policy.js";
+import { provisionBridgeLock } from "@sentropic/cluster-mesh/workstation/local/h2a/registry/bridge-lock";
+import { centralMcpMarkerPath } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central-discovery";
+import * as policy from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central-policy";
 import { configuration, entry } from "./helpers/engram-memory-contract.js";
 
 function scratch(t) {

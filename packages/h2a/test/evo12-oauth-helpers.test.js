@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { randomToken, sha256Hex, timingSafeEqualString } from "../dist/runtime/mcp-http/oauth/crypto.js";
-import { allRedirectUrisAllowed, redirectUriAllowed } from "../dist/runtime/mcp-http/oauth/redirect-uri.js";
-import { oauthConfigFromEnv, parseOAuthCsv } from "../dist/runtime/mcp-http/oauth/config.js";
+import { randomToken, sha256Hex, timingSafeEqualString } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-http/oauth/crypto";
+import { allRedirectUrisAllowed, redirectUriAllowed } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-http/oauth/redirect-uri";
+import { oauthConfigFromEnv, parseOAuthCsv } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-http/oauth/config";
 
 test("crypto: tokens are random base64url, sha256 is stable, compare is constant-time-correct", () => {
   const a = randomToken();

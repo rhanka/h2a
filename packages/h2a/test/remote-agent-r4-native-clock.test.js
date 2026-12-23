@@ -11,7 +11,7 @@ import {
   readQualifiedNativeClock,
   qualifiedNativeClockSources,
   writeCatalogueIdsIndex
-} from "../dist/runtime/remote-agent/index.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/index";
 
 // H2A-RA r4 (BRIEF §7 "Suspend-aware clock and deadlines", §7.11 "Check sample
 // validity and continuity before every remote native effect"), tests RA-R4-07

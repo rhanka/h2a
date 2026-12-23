@@ -3,10 +3,10 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, linkSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { createManifest, verifyImage } from '../src/runtime/handover/image.js';
+import { createManifest, verifyImage } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/image';
 import { auditModuleGraph } from '../../../scripts/mh-l0-image-audit.mjs';
 import { hash } from './helpers/mh-l0-fixtures.js';
-import { digest } from '../src/runtime/handover/wire.js';
+import { digest } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/wire';
 import { createHash } from 'node:crypto';
 
 const metadata = { packageVersion: '0.98.7', buildId: 'fixture',

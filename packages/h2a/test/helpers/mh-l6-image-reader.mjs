@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createHash } from 'node:crypto';
-import { installImagePolicy } from '../../src/runtime/upgrade/image-policy.js';
+import { installImagePolicy } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/upgrade/image-policy';
 const [root, manifestDigest, action = 'none'] = process.argv.slice(2);
 const manifest = JSON.parse(fs.readFileSync(join(root, 'manifest.json'), 'utf8'));
 let policy;

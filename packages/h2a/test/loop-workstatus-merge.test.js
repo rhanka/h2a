@@ -9,12 +9,12 @@ import {
   priorRelaunchAttemptsByAgent,
   readPresenceSnapshot,
   resolveDeclaredWorkStatus
-} from "../dist/runtime/loop/engine/adapters.js";
-import { planLoopTick } from "../dist/runtime/loop/engine/decision.js";
-import { createObjectiveLoop, listLoopEvents, updateObjectiveLoopStatus } from "../dist/runtime/loop/index.js";
-import { executePlan } from "../dist/runtime/loop/engine/execute.js";
-import { writePresence } from "../dist/runtime/local-files/presence.js";
-import { recordStop, markDrumbeatTerminal } from "../dist/runtime/drumbeat/registry.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/loop/engine/adapters";
+import { planLoopTick } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/loop/engine/decision";
+import { createObjectiveLoop, listLoopEvents, updateObjectiveLoopStatus } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/loop/index";
+import { executePlan } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/loop/engine/execute";
+import { writePresence } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/presence";
+import { recordStop, markDrumbeatTerminal } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/drumbeat/registry";
 
 const NOW = Date.parse("2026-07-09T12:00:00.000Z");
 const MIN = 60_000;
@@ -272,7 +272,7 @@ test("buildActionSink({wakeDriver}).wake: tmux injection failure → failed and 
 });
 
 test("localTmuxLoopWakeDriver distinguishes human defer from tmux send failure", async () => {
-  const { localTmuxLoopWakeDriver } = await import("../dist/runtime/loop/engine/adapters.js");
+  const { localTmuxLoopWakeDriver } = await import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/loop/engine/adapters");
   const request = {
     to: "codex:test",
     instructionLine: "resume",

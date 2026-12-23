@@ -12,7 +12,7 @@ const variants=[
  {name:'automatic-recovery',file:'identity-fence.js',anchor:'identityVerdict(read, self) === "dead" && recoveryAuthorized(read, dir)',replacement:'false && recoveryAuthorized(read, dir)'}
 ];
 for(const variant of variants) {
- const path=join(root,'packages/h2a/dist/runtime/local-files',variant.file);const bytes=fs.readFileSync(path);const hash=createHash('sha256').update(bytes).digest('hex');const source=bytes.toString();
+ const path=join(root,'node_modules/@sentropic/cluster-mesh/dist/workstation/local/h2a/runtime/local-files',variant.file);const bytes=fs.readFileSync(path);const hash=createHash('sha256').update(bytes).digest('hex');const source=bytes.toString();
  if(source.split(variant.anchor).length!==2)throw new Error('mutant anchor must be unique: '+variant.name);
  try {
    fs.writeFileSync(path,source.replace(variant.anchor,variant.replacement));

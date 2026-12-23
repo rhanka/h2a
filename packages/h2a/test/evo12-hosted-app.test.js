@@ -5,10 +5,10 @@ import { join } from "node:path";
 import test from "node:test";
 
 import { createMcpServer } from "../dist/index.js";
-import { dispatchHostedTool } from "../dist/runtime/mcp-http/hosted-mcp-server.js";
-import { createHostedApp } from "../dist/runtime/mcp-http/app.js";
-import { FileOAuthStore } from "../dist/runtime/mcp-http/oauth/file-store.js";
-import { SingleTenantOAuthProvider } from "../dist/runtime/mcp-http/oauth/single-tenant-provider.js";
+import { dispatchHostedTool } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-http/hosted-mcp-server";
+import { createHostedApp } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-http/app";
+import { FileOAuthStore } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-http/oauth/file-store";
+import { SingleTenantOAuthProvider } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-http/oauth/single-tenant-provider";
 
 const REDIRECT = "https://claude.ai/api/mcp/auth_callback";
 

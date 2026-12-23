@@ -25,9 +25,9 @@ import { appendJournalEntry, createJournalEntry } from '@sentropic/h2a';
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { once } from 'node:events';
 import { createMcpServer, authorizeDrive, verifyDriveOnReceive, remoteDriveServerForStore } from '../dist/index.js';
-import { remoteDriveRejectionStatus } from '../dist/runtime/drive/index.js';
-import { negotiationJournalFile } from '../dist/runtime/local-files/paths.js';
-import { consentPairId, DRIVE_CONSENT_MAX_GRANT_MS, DRIVE_CONSENT_MAX_ANSWER_MS } from '../dist/runtime/drive/consent.js';
+import { remoteDriveRejectionStatus } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/drive/index';
+import { negotiationJournalFile } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/paths';
+import { consentPairId, DRIVE_CONSENT_MAX_GRANT_MS, DRIVE_CONSENT_MAX_ANSWER_MS } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/drive/consent';
 
 const A='codex:a',B='codex:b';
 const iso=n=>new Date(n).toISOString();
@@ -178,7 +178,7 @@ test('HTTP receive honors target authority; sender mirror cannot authorize anoth
   raw(other,event(other,negative(p,'revocation',f.now),f.b,B));assert.equal((await post()).status,403);assert.equal(count,1);
 });
 
-import { withLockSync } from '../dist/runtime/local-files/locks.js';
+import { withLockSync } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/locks';
 
 test('a single injected receiver clock authorizes; real backdated writes remain refused',async t=>{
   const f=fixture(t);f.now-=60000;const p=seed(f);
@@ -318,7 +318,7 @@ for (const kind of ["refusal", "revocation"]) test(`aged ${kind} still overrides
   const next=bodies(f,{created:advance});
   f.store.recordDriveConsentEnvelope(event(f,next.request,f.a,A),advance);
   const now=advance+1000;
-  const {projectConsent}=await import("../dist/runtime/drive/consent.js");
+  const {projectConsent}=await import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/drive/consent");
   const expected=projectConsent(f.store,A,B,f.store.readDriveConsentChain(A,B),now).decision;
   assert.deepEqual(expected,{ok:false,reason:kind==="refusal"?"consent-refused":"consent-revoked"});
   for (const store of [f.store,createLocalStore({root:f.root})]) {
@@ -348,7 +348,7 @@ test("envelope admission rejects orphan evidence and request clock skew without 
 // Deliberate age-boundary corpus complements the seeded fuzz generator.
 for (const mode of ['request','pair','pair-expired','renewal','late-request','late-pair-request']) test(
   'index revocation fidelity corpus: '+mode, async t => {
-    const {projectConsent}=await import('../dist/runtime/drive/consent.js');
+    const {projectConsent}=await import('@sentropic/cluster-mesh/workstation/local/h2a/runtime/drive/consent');
     const f=fixture(t), H=3600000, p=seed(f);
     const at=f.now+72*H;
     if (!mode.startsWith('late-')) {
@@ -385,7 +385,7 @@ for (const mode of ['request','pair','pair-expired','renewal','late-request','la
   });
 
 test('full verification emits the deadline-derived escalation signal', async t => {
-  const {MCP_IDENTITY_TIMEOUT_MS}=await import('../dist/runtime/mcp/identity-state.js');
+  const {MCP_IDENTITY_TIMEOUT_MS}=await import('@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/identity-state');
   const lines=[];
   t.mock.method(console,'error',line=>lines.push(JSON.parse(line)));
   let ticks=0;

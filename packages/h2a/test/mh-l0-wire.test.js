@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { canonicalBytes, digest, deriveKey, sign, verify } from '../src/runtime/handover/wire.js';
+import { canonicalBytes, digest, deriveKey, sign, verify } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/wire';
 import { readFileSync } from 'node:fs';
 
 test('RFC 8785 sorts numeric keys lexically and rejects non-I-JSON', () => {

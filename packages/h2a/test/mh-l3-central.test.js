@@ -4,16 +4,16 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { startCentralMcpServer } from '../dist/runtime/mcp-central.js';
-import { captureCentralAttachment } from '../dist/runtime/mcp-central-context.js';
-import { authenticatedHttpRequest } from '../src/runtime/handover/authenticated-http.js';
-import { readState } from '../src/runtime/handover/state.js';
+import { startCentralMcpServer } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central';
+import { captureCentralAttachment } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central-context';
+import { authenticatedHttpRequest } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/authenticated-http';
+import { readState } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/state';
 import { descriptor } from './helpers/mh-l3-network.js';
 import http from 'node:http';
 import { syncBuiltinESMExports } from 'node:module';
 import { PassThrough } from 'node:stream';
 import { createInterface } from 'node:readline';
-import { bridgeCentralMcpStdio } from '../dist/runtime/mcp-central-client.js';
+import { bridgeCentralMcpStdio } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central-client';
 
 test('real central should keep one activation past its lease and resume with fencing and idempotent attempts', async t => {
   // Expire exactly the old lease. CI scheduling between the subsequent HTTP

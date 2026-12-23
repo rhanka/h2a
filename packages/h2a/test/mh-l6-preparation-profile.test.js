@@ -5,7 +5,7 @@ import cp from 'node:child_process';
 import { syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { preparePublishedImage } from '../src/runtime/upgrade/published-payload.js';
+import { preparePublishedImage } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/upgrade/published-payload';
 
 test('diagnostic: measure actual closed payload copy and durable sync costs', async t => {
   const root = fs.mkdtempSync(join(tmpdir(), 'mh-l6-preparation-profile-'));

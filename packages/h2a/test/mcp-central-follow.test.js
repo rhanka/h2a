@@ -9,12 +9,12 @@ import { PassThrough } from 'node:stream';
 import test from 'node:test';
 import { prepareCentralMcpForLaunch } from '../../h2a-runtime/dist/central-mcp.js';
 import { setH2aConfig } from '../../h2a-runtime/dist/config.js';
-import { bridgeCentralMcpStdio } from '../dist/runtime/mcp-central-client.js';
-import { centralMcpClientEndpoint } from '../dist/runtime/mcp-central-discovery.js';
-import { currentIdentity, prepareAuthority } from '../src/runtime/handover/admission.js';
-import { createAuthenticatedServer } from '../src/runtime/handover/authenticated-http.js';
-import { ConnectionAuthentication } from '../src/runtime/handover/authentication.js';
-import { recordGenerationEnd } from '../src/runtime/handover/generation-end.js';
+import { bridgeCentralMcpStdio } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central-client';
+import { centralMcpClientEndpoint } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central-discovery';
+import { currentIdentity, prepareAuthority } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/admission';
+import { createAuthenticatedServer } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/authenticated-http';
+import { ConnectionAuthentication } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/authentication';
+import { recordGenerationEnd } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/generation-end';
 import { marker } from './helpers/mh-l0-fixtures.js';
 import { descriptor, json } from './helpers/mh-l3-network.js';
 

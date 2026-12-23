@@ -5,14 +5,14 @@ import { tmpdir } from 'node:os';
 import { once } from 'node:events';
 import { createInterface } from 'node:readline';
 import { PassThrough } from 'node:stream';
-import { prepareAuthority, currentIdentity } from '../../src/runtime/handover/admission.js';
-import { publishState } from '../../src/runtime/handover/state.js';
-import { createAuthenticatedServer } from '../../src/runtime/handover/authenticated-http.js';
-import { ConnectionAuthentication } from '../../src/runtime/handover/authentication.js';
+import { prepareAuthority, currentIdentity } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/admission';
+import { publishState } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/state';
+import { createAuthenticatedServer } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/authenticated-http';
+import { ConnectionAuthentication } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/authentication';
 import { marker } from './mh-l0-fixtures.js';
-import { bridgeCentralMcpStdio } from '../../dist/runtime/mcp-central-client.js';
-import { describeCatalogue } from '../../src/runtime/handover/catalogue.js';
-import { H2A_CLI_MCP_TOOL_DESCRIPTORS } from '../../dist/runtime/mcp/tools.js';
+import { bridgeCentralMcpStdio } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central-client';
+import { describeCatalogue } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/catalogue';
+import { H2A_CLI_MCP_TOOL_DESCRIPTORS } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/tools';
 
 export const descriptor = describeCatalogue(JSON.parse(JSON.stringify(H2A_CLI_MCP_TOOL_DESCRIPTORS)));
 export const json = (value, session) => new Response(JSON.stringify(value), { headers: {

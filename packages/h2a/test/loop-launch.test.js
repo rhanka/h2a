@@ -12,13 +12,13 @@ import {
   planLaunchTarget,
   priorLaunchByAgent,
   priorRelaunchAttemptsByAgent
-} from "../dist/runtime/loop/engine/adapters.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/loop/engine/adapters";
 import {
   createObjectiveLoop,
   listLoopEvents,
   validateLoopLaunchSpec
-} from "../dist/runtime/loop/index.js";
-import { executePlan } from "../dist/runtime/loop/engine/execute.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/loop/index";
+import { executePlan } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/loop/engine/execute";
 import { durableTestDir } from "./durable-test-dir.js";
 
 function workspace() {

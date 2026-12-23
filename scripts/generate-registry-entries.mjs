@@ -24,7 +24,9 @@ const CHECK = process.argv.includes("--check");
 
 const pkg = (dir) => JSON.parse(readFileSync(join(ROOT, dir, "package.json"), "utf8"));
 
-const h2aTools = (await import(join(ROOT, "packages/h2a/dist/runtime/mcp/tools.js"))).H2A_CLI_MCP_TOOL_DESCRIPTORS;
+// The Track descriptors are a host seam: register it before tools.js evaluates.
+await import(join(ROOT, "packages/h2a/dist/cm-injections-early.js"));
+const h2aTools = (await import(join(ROOT, "node_modules/@sentropic/cluster-mesh/dist/workstation/local/h2a/runtime/mcp/tools.js"))).H2A_CLI_MCP_TOOL_DESCRIPTORS;
 const trackTools = (await import(join(ROOT, "packages/track/dist/mcp/serve.js"))).TRACK_READ_TOOL_DESCRIPTORS;
 
 const coordinationTools = h2aTools.filter((t) => !t.name.startsWith("track_"));

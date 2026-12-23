@@ -19,18 +19,18 @@ import test from "node:test";
 import {
   createMcpRunExecutor,
   createMcpServer,
-} from "../dist/runtime/mcp/server.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/server";
 import {
   executeH2aRunWithAsyncSpawn,
   executeH2aRunWithSpawn,
   validateH2aRunRequest,
-} from "../dist/runtime/mcp/agent-launch.js";
-import { createLocalStore } from "../dist/runtime/local-files/index.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/agent-launch";
+import { createLocalStore } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/index";
 import {
   agySettingsPath,
   h2aTrustApprovalsPath,
   h2aTrustAuditPath,
-} from "../dist/runtime/onboarding-core.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/onboarding-core";
 import {
   checkProfileTrustPreflightSync,
   trustPreflightArgs,
@@ -65,7 +65,7 @@ function loadRuntimePreflight() {
 }
 
 function loadOnboardingCore() {
-  return import("../dist/runtime/onboarding-core.js");
+  return import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/onboarding-core");
 }
 
 function git(cwd, args) {

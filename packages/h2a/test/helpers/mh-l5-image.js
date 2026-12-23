@@ -3,8 +3,8 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { once } from 'node:events';
 import { buildPackagingPrototype } from '../../../../scripts/mh-l1-package-prototype.mjs';
-import { digest } from '../../src/runtime/handover/wire.js';
-import { publishState } from '../../src/runtime/handover/state.js';
+import { digest } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/wire';
+import { publishState } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/state';
 
 export async function managedImage() {
   const dir = fs.mkdtempSync(join(tmpdir(), 'mh-l5-image-'));

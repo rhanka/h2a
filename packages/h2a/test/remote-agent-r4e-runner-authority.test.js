@@ -5,7 +5,7 @@ import {
   askRunnerAuthority,
   denyAllRunnerAuthority,
   revokeSessionShare
-} from "../dist/runtime/remote-agent/index.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/index";
 
 // R4-e (BRIEF r4 §8, §10): the native effect boundary asks a runner-authority
 // check in the same synchronous turn as the dispatch. Until lane B wires the

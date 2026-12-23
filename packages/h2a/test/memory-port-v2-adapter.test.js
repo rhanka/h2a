@@ -15,7 +15,7 @@ import {
   mapCaptureAcknowledgement,
   mapAdmissionOutcome,
   mapLifecycleReceipt
-} from "../dist/runtime/memory/port-v2-adapter.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/memory/port-v2-adapter";
 
 // A stub V2GapResolvers: canned, deterministic values for every injected gap.
 const R = {

@@ -6,12 +6,12 @@ import { join } from "node:path";
 import test from "node:test";
 
 import { conductorFor, createLocalStore, writePresence } from "../dist/index.js";
-import { deletePresence } from "../dist/runtime/local-files/presence.js";
-import { captureLegacyClaimCutoff } from "../dist/runtime/governance/index.js";
-import { reconcileDeadConductorClaim } from "../dist/runtime/governance/reconcile.js";
-import { observeProcess } from "../dist/runtime/handover/admission.js";
-import { readProcessFrame } from "../dist/runtime/handover/proc-identity.js";
-import { durableWorkspaceId, resolveLocalRepoBinding } from "../dist/runtime/identity/workspace-id.js";
+import { deletePresence } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/presence";
+import { captureLegacyClaimCutoff } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/governance/index";
+import { reconcileDeadConductorClaim } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/governance/reconcile";
+import { observeProcess } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/admission";
+import { readProcessFrame } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/proc-identity";
+import { durableWorkspaceId, resolveLocalRepoBinding } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/identity/workspace-id";
 import { qualificationRoot } from "./helpers/qual-env.js";
 import { fixtureCommit } from "./helpers/claim-history.js";
 

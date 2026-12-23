@@ -22,7 +22,7 @@ import {
   setShareOptIn,
   validateRemoteUpEndpoints,
   withShareGateDecision
-} from "../dist/runtime/remote-agent/index.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/index";
 
 // H2A-RA r4 (BRIEF §3 "Startup rules"): `up` refuses a configuration it cannot
 // serve under, before it claims the runner slot — an unusable share mode, a

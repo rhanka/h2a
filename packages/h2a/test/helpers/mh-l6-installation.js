@@ -1,10 +1,10 @@
 import fs from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { prefixLayout } from '../../src/runtime/handover/authority.js';
-import { createManifest } from '../../src/runtime/handover/image.js';
-import { digest } from '../../src/runtime/handover/wire.js';
-import { publishState } from '../../src/runtime/handover/state.js';
+import { prefixLayout } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/authority';
+import { createManifest } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/image';
+import { digest } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/wire';
+import { publishState } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/state';
 
 // Small executable controller images for persistence tests, never a packaging proof.
 export function installationFixture() {

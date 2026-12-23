@@ -4,8 +4,8 @@ import { fork } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { listRecipientHints, rememberRecipient } from '../dist/runtime/local-files/recipient-hints.js';
-import { SessionRegistry } from '../dist/runtime/mcp/sessions.js';
+import { listRecipientHints, rememberRecipient } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/recipient-hints';
+import { SessionRegistry } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/sessions';
 
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 function setup(t, count) {

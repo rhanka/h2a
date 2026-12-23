@@ -14,9 +14,9 @@ import {
   setShareOptIn,
   localBootDeadline,
   writeCatalogueIdsIndex
-} from "../dist/runtime/remote-agent/index.js";
-import { withShareGateDecision } from "../dist/runtime/remote-agent/index.js";
-import { readBootMs } from "../dist/runtime/remote-agent/runner-authority-store.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/index";
+import { withShareGateDecision } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/index";
+import { readBootMs } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/runner-authority-store";
 
 // REVUE PR #691, P1-2:
 //

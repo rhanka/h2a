@@ -51,7 +51,7 @@ import * as liveRegistrationModule from "./live-registration.js";
 // Data-pure core DTOs are mirrored (not imported) by the runtime per the
 // core/runtime boundary; this cross-check pins the two derivations together
 // so they cannot drift while the neutral engram contract is still moving.
-import * as coreLiveContracts from "../../../h2a/src/runtime/live/contracts.js";
+import * as coreLiveContracts from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/live/contracts";
 
 // ---------------------------------------------------------------------------
 // Temp-only fixtures
@@ -1062,18 +1062,29 @@ describe("gateway-host live registration L6a realignment", () => {
     expect(coreLiveContracts.EXPLICIT_LIVE_CAPABILITY).toBe("live");
     expect(coreLiveContracts.INITIAL_DECLARATION_REVISION).toBe(1);
     expect(coreLiveContracts.INITIAL_BINDING_REVISION).toBe(1);
-    expect(coreLiveContracts.validateWorkspaceDeclaration).toBe(
-      engramContracts.validateWorkspaceDeclaration,
+    // The core surface ships in cluster-mesh: follow its single re-export to the
+    // instance it vendors, then pin that file to the copy h2a carries.
+    const coreUrl = import.meta.resolve(
+      "@sentropic/cluster-mesh/workstation/local/h2a/runtime/live/contracts",
     );
-    expect(coreLiveContracts.validateCloneIdentity).toBe(engramContracts.validateCloneIdentity);
-    expect(coreLiveContracts.validateWorktreeIdentity).toBe(
-      engramContracts.validateWorktreeIdentity,
-    );
-    expect(coreLiveContracts.validateDeclarationRevocation).toBe(
-      engramContracts.validateDeclarationRevocation,
-    );
-    expect(coreLiveContracts.validatePrivatePurgeRequest).toBe(
-      engramContracts.validatePrivatePurgeRequest,
+    const sources = [...readFileSync(new URL(coreUrl), "utf8").matchAll(/ from "([^"]+)"/g)];
+    expect(sources).toHaveLength(1);
+    const vendoredUrl = new URL(sources[0]![1]!, coreUrl);
+    const vendored = await import(/* @vite-ignore */ vendoredUrl.href);
+    for (const name of [
+      "validateWorkspaceDeclaration",
+      "validateCloneIdentity",
+      "validateWorktreeIdentity",
+      "validateDeclarationRevocation",
+      "validatePrivatePurgeRequest",
+    ] as const) {
+      expect(typeof coreLiveContracts[name]).toBe("function");
+      expect(coreLiveContracts[name], name).toBe(vendored[name]);
+    }
+    const code = (url: URL) =>
+      readFileSync(url, "utf8").replace(/^\/\/# sourceMappingURL=.*$/m, "").trimEnd();
+    expect(code(vendoredUrl)).toBe(
+      code(new URL("../../../h2a/src/vendor/engram-live/contracts.js", import.meta.url)),
     );
     expect(coreLiveContracts.isLocalLiveTenant("local:test-owner")).toBe(true);
     for (const bad of ["", "local:", "sentropic:abc", "ws:deadbeef", "local:a\0b", undefined, 42]) {

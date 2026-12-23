@@ -8,9 +8,9 @@ import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import test from 'node:test';
 import { listPresence, runMcpStdio, writePresence, deletePresence } from '../dist/index.js';
-import { listRecipientHints, rememberRecipient } from '../dist/runtime/local-files/recipient-hints.js';
-import { resolveLocalWorkspace } from '../dist/runtime/identity/workspace-id.js';
-import { SessionRegistry } from '../dist/runtime/mcp/sessions.js';
+import { listRecipientHints, rememberRecipient } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/recipient-hints';
+import { resolveLocalWorkspace } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/identity/workspace-id';
+import { SessionRegistry } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/sessions';
 
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 function rootFor(t) {

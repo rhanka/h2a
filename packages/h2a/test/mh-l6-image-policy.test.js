@@ -6,12 +6,12 @@ import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import Module from 'node:module';
-import { UpgradeStore } from '../dist/runtime/upgrade/h4-store.js';
+import { UpgradeStore } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/upgrade/h4-store';
 import { installationFixture } from './helpers/mh-l6-installation.js';
-import { createManifest } from '../src/runtime/handover/image.js';
-import { digest } from '../src/runtime/handover/wire.js';
+import { createManifest } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/image';
+import { digest } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/wire';
 import { buildNativePrototype } from '../../../scripts/mh-l0-native-prototype.mjs';
-const { installImagePolicy } = await import('../src/runtime/upgrade/image-policy.js').catch(e => {
+const { installImagePolicy } = await import('@sentropic/cluster-mesh/workstation/local/h2a/runtime/upgrade/image-policy').catch(e => {
   if (e.code !== 'ERR_MODULE_NOT_FOUND') throw e; return {};
 });
 const test = (name, fn) => { if (!process.env.MH_L6_CASE || name === process.env.MH_L6_CASE) nodeTest(name, fn); };

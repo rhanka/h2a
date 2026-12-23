@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, chmodSync, symlinkSync, writeFileSync, lstatSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { readState, publishState, replaceState } from '../src/runtime/handover/state.js';
+import { readState, publishState, replaceState } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/state';
 import { marker } from './helpers/mh-l0-fixtures.js';
 
 test('U05 foundation: exclusive durable publication and inode/epoch compare preserve current marker', () => {

@@ -6,11 +6,11 @@ import { join } from "node:path";
 import { performance } from "node:perf_hooks";
 import { pathToFileURL } from "node:url";
 import { appendJournalEntry, createJournalEntry, createLocalStore, signCanonical } from "../dist/index.js";
-import { consentPairId } from "../dist/runtime/drive/consent.js";
-import { resolveLiveIdentityAsync } from "../dist/runtime/identity/live.js";
-import { preparePossession } from "../dist/runtime/identity/possession.js";
-import { observeLocks, withLockSync } from "../dist/runtime/local-files/locks.js";
-import { negotiationJournalFile } from "../dist/runtime/local-files/paths.js";
+import { consentPairId } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/drive/consent";
+import { resolveLiveIdentityAsync } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/identity/live";
+import { preparePossession } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/identity/possession";
+import { observeLocks, withLockSync } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/locks";
+import { negotiationJournalFile } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/paths";
 
 function makeKey() {
   const k = generateKeyPairSync("ed25519");

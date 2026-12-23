@@ -18,8 +18,8 @@ import { join } from "node:path";
 import test from "node:test";
 
 import { createMcpServer } from "../dist/index.js";
-import { dispatchHostedTool } from "../dist/runtime/mcp-http/hosted-mcp-server.js";
-import { encodeFrame } from "../dist/runtime/mcp/frame-budget.js";
+import { dispatchHostedTool } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-http/hosted-mcp-server";
+import { encodeFrame } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/frame-budget";
 
 function syntheticRoot(count) {
   const root = mkdtempSync(join(tmpdir(), "h2a-sdk-"));

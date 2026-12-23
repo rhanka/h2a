@@ -8,12 +8,12 @@ import {
   claudeQualificationManifest,
   qualifiedClaudeInitialize,
   qualifiedHostInitialize
-} from "../dist/runtime/mcp-central-qualification.js";
-import { shouldUseCentralMcp } from "../dist/runtime/mcp-central-policy.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central-qualification";
+import { shouldUseCentralMcp } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central-policy";
 import {
   captureCentralAttachment,
   parseCentralAttachment
-} from "../dist/runtime/mcp-central-context.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central-context";
 
 const NODE_MAJOR = Number(process.versions.node.split(".")[0]);
 // Canonical lowercase host ids (claim-central inc 3): the capitalized "Muse"

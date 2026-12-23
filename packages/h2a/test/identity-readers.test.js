@@ -5,8 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-import { defaultProviderSessionReaders } from "../dist/runtime/identity/readers.js";
-import { resolveHostConfigRoot } from "../dist/runtime/host-config-root.js";
+import { defaultProviderSessionReaders } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/identity/readers";
+import { resolveHostConfigRoot } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/host-config-root";
 
 function fixture(t, header, tailBytes = 0) {
   const directory = fs.mkdtempSync(join(tmpdir(), "h2a-identity-reader-"));

@@ -247,7 +247,7 @@ test("stale warning is detected via real unmanaged npm -g layout (reusing DriftS
     writeFileSync(fakeEntry, "// fictitious entry\n", "utf8");
     writeFileSync(join(fakePkgDir, "package.json"), JSON.stringify({ name: "@sentropic/h2a", version: "0.98.99" }), "utf8");
 
-    const { readInstalledVersionStatus, evaluateFocusStaleWarning } = await import("../dist/runtime/mcp/focus-renderer-identity.js");
+    const { readInstalledVersionStatus, evaluateFocusStaleWarning } = await import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/focus-renderer-identity");
     const status = readInstalledVersionStatus(undefined, fakeEntry, "0.98.13-rc.9");
     assert.equal(status.servedVersion, "0.98.13-rc.9");
     assert.equal(status.installedVersion, "0.98.99");
@@ -282,7 +282,7 @@ test("stale warning is detected via real unmanaged npm -g layout (reusing DriftS
 
 test("central MCP protocol server surfaces focus-renderer-stale prominently in CallToolResult content", async () => {
   await withWorkspaceAsync(async ({ workspaceRoot, storeRoot }) => {
-    const { formatCentralToolResult } = await import("../dist/runtime/mcp-central.js");
+    const { formatCentralToolResult } = await import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central");
     const raw = {
       ok: true,
       documentType: "decision",

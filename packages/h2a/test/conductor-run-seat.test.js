@@ -6,16 +6,16 @@ import { dirname, join } from "node:path";
 import test from "node:test";
 
 import { conductorFor, createLocalStore, listConductorClaims, writePresence } from "../dist/index.js";
-import { captureLegacyClaimCutoff, grantConductorSeat } from "../dist/runtime/governance/index.js";
-import { reconcileDeadConductorClaim } from "../dist/runtime/governance/reconcile.js";
-import { resolveConductorGrantor, resolveSeatWorkspace, transferConductorSeat } from "../dist/runtime/governance/seat-conductor.js";
-import { seatConductorForRun } from "../dist/runtime/governance/seat-conductor-run.js";
-import { observeProcess } from "../dist/runtime/handover/admission.js";
-import { readProcessFrame } from "../dist/runtime/handover/proc-identity.js";
-import { identityKeyPaths } from "../dist/runtime/identity/live.js";
-import { operatorKeyId } from "../dist/runtime/identity/operator-grant.js";
-import { resolveLocalRepoBinding } from "../dist/runtime/identity/workspace-id.js";
-import { readTrustMachineId } from "../dist/runtime/onboarding-core.js";
+import { captureLegacyClaimCutoff, grantConductorSeat } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/governance/index";
+import { reconcileDeadConductorClaim } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/governance/reconcile";
+import { resolveConductorGrantor, resolveSeatWorkspace, transferConductorSeat } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/governance/seat-conductor";
+import { seatConductorForRun } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/governance/seat-conductor-run";
+import { observeProcess } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/admission";
+import { readProcessFrame } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/proc-identity";
+import { identityKeyPaths } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/identity/live";
+import { operatorKeyId } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/identity/operator-grant";
+import { resolveLocalRepoBinding } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/identity/workspace-id";
+import { readTrustMachineId } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/onboarding-core";
 import { qualificationRoot } from "./helpers/qual-env.js";
 import { fixtureCommit } from "./helpers/claim-history.js";
 

@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { dirname, join } from 'node:path';
-import type { AutoUpgradeResult } from '../runtime/upgrade/index.js';
+import type { AutoUpgradeResult } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/upgrade/index';
 import { snapshot } from './native-files.js';
 import { h2aPackageRoot } from './vibe-equipment.js';
 import { NATIVE_HOSTS } from './native-paths.js';

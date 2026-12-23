@@ -1,13 +1,13 @@
 import nodeTest from 'node:test';
 const test = (name, fn) => { if (!process.env.MH_L3_CASE || process.env.MH_L3_CASE === name) nodeTest(name, fn); };
 import assert from 'node:assert/strict';
-import { EvidenceAcceptances, recordShimAcceptance, shimAcceptanceRecorded } from '../src/runtime/handover/evidence.js';
+import { EvidenceAcceptances, recordShimAcceptance, shimAcceptanceRecorded } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/evidence';
 import { evidenceFixture } from './helpers/mh-l3-evidence.js';
 import { liveFixture } from './helpers/mh-l2-live.js';
-import { shimEvidenceOptions } from '../src/runtime/handover/shim-evidence.js';
-import { describeCatalogue } from '../src/runtime/handover/catalogue.js';
-import { readState, replaceState } from '../src/runtime/handover/state.js';
-import { sign } from '../src/runtime/handover/wire.js';
+import { shimEvidenceOptions } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/shim-evidence';
+import { describeCatalogue } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/catalogue';
+import { readState, replaceState } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/state';
+import { sign } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/wire';
 import { join } from 'node:path';
 import fs from 'node:fs';
 import { tmpdir } from 'node:os';

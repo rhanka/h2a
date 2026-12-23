@@ -2,15 +2,15 @@ import { test as nodeTest } from 'node:test';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { installationFixture } from './helpers/mh-l6-installation.js';
-import { UpgradeStore } from '../dist/runtime/upgrade/h4-store.js';
-import { currentIdentity } from '../src/runtime/handover/admission.js';
-import { publishState, readState } from '../src/runtime/handover/state.js';
+import { UpgradeStore } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/upgrade/h4-store';
+import { currentIdentity } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/admission';
+import { publishState, readState } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/state';
 
 const test = (name, body) => {
   if (!process.env.MH_L6_CASE || process.env.MH_L6_CASE === name) nodeTest(name, body);
 };
 async function api() {
-  const module = await import('../dist/runtime/upgrade/status-report.js').catch(error => {
+  const module = await import('@sentropic/cluster-mesh/workstation/local/h2a/runtime/upgrade/status-report').catch(error => {
     if (error.code !== 'ERR_MODULE_NOT_FOUND') throw error; return {};
   });
   assert.equal(typeof module?.composeUpgradeStatus, 'function', 'upgrade status composer required');

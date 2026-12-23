@@ -5,9 +5,9 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
-import { compareSemverDesc, defaultPluginBridgeLockPath, provisionBridgeLock } from "../dist/registry/bridge-lock.js";
-import { validateRegistryEntry } from "../dist/registry/descriptors.js";
-import { registryPackageManifest } from "../dist/registry/manifest.js";
+import { compareSemverDesc, defaultPluginBridgeLockPath, provisionBridgeLock } from "@sentropic/cluster-mesh/workstation/local/h2a/registry/bridge-lock";
+import { validateRegistryEntry } from "@sentropic/cluster-mesh/workstation/local/h2a/registry/descriptors";
+import { registryPackageManifest } from "@sentropic/cluster-mesh/workstation/local/h2a/registry/manifest";
 import { trackRegistryPackageManifest } from "@sentropic/track/registry/manifest";
 import { sharedPackCandidates } from "./helpers/shared-pack-candidates.mjs";
 

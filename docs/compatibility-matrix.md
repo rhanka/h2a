@@ -13,6 +13,27 @@ This matrix tracks what is shipped for each host adapter in V1. It is intentiona
 | Hermes | 1 | Shipped | Shipped | JSON snippet only for native YAML | Shipped | `host setup --host hermes` renders one local stdio or remote URL entry but refuses `--write` to YAML; live Hermes hook/plugin E2E still awaits a real binary. |
 | OpenCode | 1 | Shipped | Shipped | JSON snippet / JSON merge; JSONC print-only | Shipped | `host setup --host opencode` renders one local stdio or remote URL entry but refuses JSONC writes; live OpenCode binary/plugin E2E still awaits a real binary. |
 
+## Node Versions
+
+| Process | Node |
+| --- | --- |
+| h2a CLIs and host bridges | 22 (workstation: 22.22.1) or 24 |
+| Sentropic mesh service (`~/.local/share/sentropic/mesh/node`) | 24.15+ (workstation: 24.18.0) |
+| h2a central started by that service | the `node` on its PATH; its own Node with `SENTROPIC_MESH_MESSAGING_NODE=service` in `~/.config/sentropic/h2a/central.env` |
+| h2a CI | 22 and 24, pinned by `PIN_NODE_22` and `PIN_NODE_24` in `ci.yml` |
+
+**Known install warning on Node 22.** `@sentropic/cluster-mesh` declares `node: >=24.15.0 <25.0.0 || >=25.9.0`, so npm
+prints `EBADENGINE Unsupported engine` for it. This is expected: the floor exists for SQLite only. It is a warning,
+not an error, unless `engine-strict` is set. Do not silence it and do not change the declared range.
+
+SQLite work belongs to the mesh service. Some h2a paths still load `node:sqlite` on Node 22, because the cluster-mesh
+root barrel imports it: `packages/h2a/test/thin-sqlite-node22.test.js` names them and fails when a new one appears.
+To check a Node 24 central with Node 22 CLIs, in a private store:
+
+```sh
+node scripts/test-sandbox.mjs -- node scripts/trial-central24-cli22.mjs
+```
+
 ## Machine-Readable Status
 
 Use the CLI when automation needs the current host matrix:

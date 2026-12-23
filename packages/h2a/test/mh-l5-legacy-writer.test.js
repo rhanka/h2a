@@ -5,8 +5,8 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { legacy } from './helpers/mh-l5-v1.js';
 import { marker, hash } from './helpers/mh-l0-fixtures.js';
-import { Participants } from '../dist/runtime/handover/participants.js';
-import { createLocalStore } from '../dist/runtime/local-files/store.js';
+import { Participants } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/participants';
+import { createLocalStore } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/store';
 
 for (const version of ['0.98.5', '0.98.6']) test(`M17 ${version} inherited writer must block freezing until death and maintained admission closure are both proved`, async () => {
   const dir = fs.mkdtempSync(join(tmpdir(), 'mh-l5-inherited-')), root = join(dir, 'store'), directory = join(dir, 'state');

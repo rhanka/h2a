@@ -1,6 +1,6 @@
 import { join, relative, resolve } from "node:path";
-import type { ConfigurableHost } from "../runtime/host-config-root.js";
-import { withLockSync } from "../runtime/local-files/locks.js";
+import type { ConfigurableHost } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/host-config-root";
+import { withLockSync } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/locks";
 import { assertOwnedDirectArtifact } from "./direct-artifact-action.js";
 import { writePrivateFileAtomically } from "./direct-artifact-write.js";
 import type { NativeArtifact } from "./native-artifacts.js";

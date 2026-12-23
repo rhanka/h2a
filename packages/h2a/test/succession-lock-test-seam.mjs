@@ -7,14 +7,16 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
-let source = readFileSync(new URL("../dist/runtime/local-files/succession-lock.js", import.meta.url), "utf8");
+let source = readFileSync(new URL("../../../node_modules/@sentropic/cluster-mesh/dist/workstation/local/h2a/runtime/local-files/succession-lock.js", import.meta.url), "utf8");
 function instrument(anchor, replacement) {
   assert.equal(source.split(anchor).length, 2, `unique test instrumentation anchor: ${anchor}`);
   source = source.replace(anchor, replacement);
 }
 instrument("export function acquirePrefixLock(prefix, options = {}) {",
   "export function acquirePrefixLock(prefix, options = {}, deps = {}) {\n    const hooks = deps.hooks ?? {};");
-instrument("const self = me();", "const self = deps.self?.() ?? me();");
+// The loop header pins the acquisition itself: other functions also call `me()`.
+instrument("const self = me();\n    for (let round = 0; round < PREFIX_LOCK_MAX_ROUNDS; round++) {",
+  "const self = deps.self?.() ?? me();\n    for (let round = 0; round < PREFIX_LOCK_MAX_ROUNDS; round++) {");
 instrument('else if (first !== "absent") {',
   'else if (first !== "absent") {\n                invoke(hooks.afterReadFirst, { prefix, lockPath, path: lockPath, round, depth: 0 });');
 instrument("const tok = newToken();\n        const pub = publishLockRecord(lockPath, makeLockRecFor(self, tok));",

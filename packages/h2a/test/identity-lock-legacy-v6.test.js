@@ -8,10 +8,10 @@ import { spawn, spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { hostname } from 'node:os';
 import { reclaimOrMint, withIdentityFence, readIdentityLock } from '../dist/index.js';
-import { reclaimOrMintAsync } from '../dist/runtime/identity/bindings.js';
+import { reclaimOrMintAsync } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/identity/bindings';
 import { proofDeps } from './helpers/identity-proof-fixture.mjs';
 import { simulatedReboot } from './helpers/legacy-proc-fixture.mjs';
-import { identitySelf } from '../dist/runtime/local-files/identity-fence.js';
+import { identitySelf } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/identity-fence';
 const key={host:'claude',providerSessionId:'legacy-incident',workspaceId:'ws'};
 function setup(){const dir=fs.mkdtempSync(join(tmpdir(),'idlock-B-'));const root=join(dir,'store');fs.mkdirSync(join(root,'identity'),{recursive:true});return{dir,root,lock:join(root,'identity','.lock')};}
 function legacy(x){const source=pathToFileURL(join(process.env.IDLOCK_LANE,'base/packages/h2a/dist/runtime/identity/bindings.js')).href;
@@ -44,9 +44,11 @@ for(const [name,options,reason] of [
  ['hidepid',{hidepid:'2'},'legacy-proc-view-unsupported'],
  ['protected overmount',{mount:'2 1 0:2 / /proc/stat rw - tmpfs tmpfs rw\n'},'legacy-proc-view-unsupported'],
  ['status EIO',{entries:[String(process.pid),'4194000'],statusError:'EIO'},'legacy-inventory-incomplete']
-])test(`B doubt: ${name} retains the exact legacy generation`,async()=>{
+])test(`B doubt: ${name} retains the exact legacy generation`,async t=>{
  const x=setup();let restore=()=>{};try{const rec=legacy(x);const before=fs.readFileSync(x.lock);restore=simulatedReboot(x.dir,{...options,...(options.innerPid?{innerPid:rec.pid}:{})});
-   await assert.rejects(()=>withIdentityFence(x.lock,()=>assert.fail('must not enter'),{timeoutMs:150,pollMs:10}),e=>{assert.equal(e.diagnostic.reasonCode,reason);assert.equal(e.diagnostic.bootClass,'unknown');return true;});assert.deepEqual(fs.readFileSync(x.lock),before);
+   // Same logical budget as the B incident cases; zero backoff keeps waits short.
+   let tick=performance.now();t.mock.method(performance,'now',()=>tick++);
+   await assert.rejects(()=>withIdentityFence(x.lock,()=>assert.fail('must not enter'),{timeoutMs:150,pollMs:10,backoffDelayMs:()=>0}),e=>{assert.equal(e.diagnostic.reasonCode,reason,`${e.diagnostic.reasonCode}: ${e.diagnostic.reason}`);assert.equal(e.diagnostic.bootClass,'unknown');return true;});assert.deepEqual(fs.readFileSync(x.lock),before);
  }finally{restore();fs.rmSync(x.dir,{recursive:true,force:true});}
 });
 for(const [caseIndex, mutation] of [
@@ -67,12 +69,15 @@ for(const [caseIndex, options] of [{mount:'2 1 0:2 / /proc/sys/fs/binfmt_misc rw
    let tick=performance.now();t.mock.method(performance,'now',()=>tick++);
    assert.equal(await withIdentityFence(x.lock,lease=>lease.recovered,{timeoutMs:1000}),true);
  }finally{restore();fs.rmSync(x.dir,{recursive:true,force:true});}});
-for(const kind of ['live','o-excl','exhausted'])test(`B6: ${kind} succession blocks legacy recovery without removing any generation`,async()=>{
+for(const kind of ['live','o-excl','exhausted'])test(`B6: ${kind} succession blocks legacy recovery without removing any generation`,async t=>{
  const x=setup();let restore=()=>{};try{legacy(x);restore=simulatedReboot(x.dir);const original=fs.readFileSync(x.lock);const generation=readIdentityLock(x.lock).holder.token;let predecessor=generation;
    const count=kind==='exhausted'?8:1;
    for(let i=0;i<count;i++){const token=String(i+1).padStart(32,'0');const pid=kind==='live'?process.pid:spawnSync(process.execPath,['-e','process.exit(0)']).pid;
      fs.writeFileSync(x.lock+'.succ.'+predecessor,JSON.stringify({recordVersion:2,protocol:'identity-binding-fence-v1',platform:'linux',publication:kind==='o-excl'?'o-excl':'link',...identitySelf(),pid,token,fenceEpoch:token,target:generation,at:Date.now()}));predecessor=token;}
-   await assert.rejects(()=>withIdentityFence(x.lock,()=>assert.fail('blocked succession'),{timeoutMs:150,pollMs:10}),e=>{assert.equal(e.diagnostic.blockerType,'SUCC',JSON.stringify(e.diagnostic));assert.equal(e.diagnostic.reasonCode,kind==='live'?'holder-live':kind==='o-excl'?'publication-o-excl':'succ-chain-exhausted');return true;});
+   // Same logical budget as the B doubt cases: it only ends the wait. The blocker
+   // under test comes from the succession chain (for `exhausted`, its depth of 8).
+   let tick=performance.now();t.mock.method(performance,'now',()=>tick++);
+   await assert.rejects(()=>withIdentityFence(x.lock,()=>assert.fail('blocked succession'),{timeoutMs:150,pollMs:10,backoffDelayMs:()=>0}),e=>{assert.equal(e.diagnostic.blockerType,'SUCC',JSON.stringify(e.diagnostic));assert.equal(e.diagnostic.reasonCode,kind==='live'?'holder-live':kind==='o-excl'?'publication-o-excl':'succ-chain-exhausted');return true;});
    assert.deepEqual(fs.readFileSync(x.lock),original);assert.equal(fs.readdirSync(join(x.root,'identity')).filter(n=>n.includes('.succ.')).length,count);
  }finally{restore();fs.rmSync(x.dir,{recursive:true,force:true});}});
 test('B5: a real live legacy writer with its lock FD closed is retained, then normal release permits acquisition',async t=>{

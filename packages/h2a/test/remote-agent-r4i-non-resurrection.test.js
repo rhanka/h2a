@@ -13,7 +13,7 @@ import {
   setShareOptIn,
   validateAgainstAllowlist,
   withShareGateDecision
-} from "../dist/runtime/remote-agent/index.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/index";
 
 // H2A-RA r4 (BRIEF §10 "Grant and authority non-resurrection"), test RA-R4-14.
 //

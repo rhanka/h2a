@@ -7,7 +7,7 @@ import {
   isShareRevision,
   parseAuthorityIds,
   serializeAuthorityIds
-} from "../dist/runtime/remote-agent/index.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/index";
 
 // H2A-RA r4 (BRIEF §4, §5, §7): the identity values that bind a remote
 // authority -- broker generation, boot, trunk, share revision and absolute

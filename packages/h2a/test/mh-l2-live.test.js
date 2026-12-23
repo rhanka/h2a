@@ -3,13 +3,13 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { ColdAdministration } from '../src/runtime/handover/administration.js';
+import { ColdAdministration } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/administration';
 import { marker, identity, hash } from './helpers/mh-l0-fixtures.js';
-import { digest } from '../src/runtime/handover/wire.js';
+import { digest } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/wire';
 import { liveFixture } from './helpers/mh-l2-live.js';
-import { readState, replaceState, publishState } from '../src/runtime/handover/state.js';
-import { withWriterMutation, withExecution, updateWriterControl } from '../src/runtime/handover/mutation.js';
-import { OwnershipRegistry, OperationLedger } from '../src/runtime/handover/ownership.js';
+import { readState, replaceState, publishState } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/state';
+import { withWriterMutation, withExecution, updateWriterControl } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/mutation';
+import { OwnershipRegistry, OperationLedger } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/ownership';
 
 // Mutation campaign selects one explicitly named oracle without registering
 // skipped tests. The campaign refuses a zero-test or skipped-test result.

@@ -37,7 +37,7 @@ import {
   formatWET2Fingerprint,
   isWireInstanceId,
   wireInstanceId
-} from "../dist/runtime/remote-agent/index.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/index";
 import * as trunkFakes from "./helpers/remote-trunk-fakes.js";
 import {
   FakeBinaryTrunkPeer,

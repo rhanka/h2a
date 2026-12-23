@@ -9,7 +9,7 @@
  */
 
 import { createHash, createPublicKey, randomBytes, verify } from "node:crypto";
-import { isRemoteControlEnabled, REMOTE_CONTROL_DISABLED_REASON } from "../../dist/runtime/remote-agent/flag.js";
+import { isRemoteControlEnabled, REMOTE_CONTROL_DISABLED_REASON } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/flag";
 import {
   CATALOGUE_DELTA_MAX_ENTRIES,
   CATALOGUE_MAX_ROWS,
@@ -19,9 +19,9 @@ import {
   TRUNK_PROTOCOL_VERSION,
   isTrunkRecord,
   verifyTrunkAuthPayload
-} from "../../dist/runtime/remote-agent/types.js";
-import { createStaticTrunkContractProvider } from "../../dist/runtime/remote-agent/trunk-contract.js";
-import { isWireInstanceId, wireInstanceId } from "../../dist/runtime/remote-agent/wire-ids.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/types";
+import { createStaticTrunkContractProvider } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/trunk-contract";
+import { isWireInstanceId, wireInstanceId } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/wire-ids";
 import { FakeTrunkEndpoint, WET2_TEXT_HASH } from "./remote-trunk-fakes.js";
 
 function toWireInstanceId(value) {

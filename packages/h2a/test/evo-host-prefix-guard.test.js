@@ -15,7 +15,7 @@ import { join } from "node:path";
 import test from "node:test";
 
 import { isHostQualifiedAddress, runCli, createLocalStore } from "../dist/index.js";
-import { handleInbox } from "../dist/runtime/mcp/handlers.js";
+import { handleInbox } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/handlers";
 
 // ---------------------------------------------------------------------------
 // Helpers

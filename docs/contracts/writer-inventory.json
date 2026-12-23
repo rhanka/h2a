@@ -260,12 +260,13 @@
         "stdio-mcp-serve"
       ],
       "primitives": [
+        "mutationLockAsync",
         "withGovernanceLock",
         "withLockSync",
         "withWriterMutation"
       ],
       "domain": "store",
-      "note": "tool handlers: governance-domain writer mutation, governance lock, registry/.lock around the claim journal"
+      "note": "tool handlers: governance-domain writer mutation, governance lock, registry/.lock around the claim journal; governance writes take the writer turn asynchronously first (withGovernanceTurn)"
     },
     {
       "file": "runtime/mcp/payload-store.ts",
@@ -494,6 +495,28 @@
         "withLeaseSync"
       ],
       "note": "PRIMITIVE DEFINITIONS: the lease-mode lock (DEC-065/066) used by the store when lockMode is lease"
+    },
+    {
+      "file": "runtime/remote-agent/runner-detached.ts",
+      "roles": [
+        "remote-control"
+      ],
+      "primitives": [
+        "withLocksAsync"
+      ],
+      "domain": "other",
+      "note": "detached runner stop: holds the locks the worker writes under while it sends the signal (remote-control exclusions lock and link-status lock); the acquisition is bounded and, if it fails, the signal is still sent without the locks (signalBetweenWrites)"
+    },
+    {
+      "file": "runtime/remote-agent/runner-lock.ts",
+      "roles": [
+        "remote-control"
+      ],
+      "primitives": [
+        "withLockSync"
+      ],
+      "domain": "other",
+      "note": "<runner lock>.reclaim: serializes the removal of a runner lock whose owner is proven dead"
     }
   ]
 }

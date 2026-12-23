@@ -2,7 +2,7 @@ import ts from 'typescript';
 import { readFileSync, realpathSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
 import { builtinModules } from 'node:module';
-import { safeRelative } from '../packages/h2a/src/runtime/handover/formats.js';
+import { safeRelative } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/formats';
 
 // Build-time literal-edge audit, not an executable closure certificate.
 // Bundles/load traces must bound indirect loaders; this is not in the shim.

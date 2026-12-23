@@ -656,8 +656,8 @@ export async function dispatchRuntime(
   const argv = deps.argv ?? process.argv;
   if (verb === "run") {
     const [{ authorizeCliVibeDelegation }, { seatConductorForRun }] = await Promise.all([
-      import("./runtime/governance/vibe-delegation.js"),
-      import("./runtime/governance/seat-conductor-run.js")
+      import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/governance/vibe-delegation"),
+      import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/governance/seat-conductor-run")
     ]);
     return dispatch(argv, authorizeCliVibeDelegation, seatConductorForRun);
   }

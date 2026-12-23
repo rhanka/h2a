@@ -3,10 +3,10 @@ const test = (name, fn) => { if (!process.env.MH_L3_CASE || process.env.MH_L3_CA
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { evidenceFixture } from './helpers/mh-l3-evidence.js';
-import { EvidenceAcceptances } from '../src/runtime/handover/evidence.js';
+import { EvidenceAcceptances } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/evidence';
 
 test('resume should fence transports, preserve one activation and quarantine unknown liveness within capacity', async () => {
-  const { AttachmentTransports } = await import('../src/runtime/handover/attachment-transports.js');
+  const { AttachmentTransports } = await import('@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/attachment-transports');
   const registry = new AttachmentTransports({ generation: 'g0', capacity: 1 });
   const context = { id: randomUUID(), shimProcessIdentity: { pid: 123 }, env: { conversation: 'one' } };
   let activations = 0;
@@ -30,7 +30,7 @@ test('resume should fence transports, preserve one activation and quarantine unk
 });
 
 test('request mappings should distinguish typed IDs, remap progress, settle once and cancel the original owner', async () => {
-  const { RequestMappings } = await import('../src/runtime/handover/request-mappings.js');
+  const { RequestMappings } = await import('@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/request-mappings');
   const mappings = new RequestMappings();
   const owner = { generation: 'g0', sessionId: 's0', attachmentId: 'a', transportEpoch: 1 };
   const one = mappings.begin({ id: 1, method: 'tools/call', params: { _meta: { progressToken: 1 } } }, owner, 100);
@@ -67,7 +67,7 @@ test('request mappings should distinguish typed IDs, remap progress, settle once
 });
 
 test('non-admission should require every binding from the authenticated response', async () => {
-  const { nonAdmissionMatches } = await import('../src/runtime/handover/request-mappings.js');
+  const { nonAdmissionMatches } = await import('@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/request-mappings');
   const entry = { requestUid: 'request', requestNonce: 'nonce', requestDigest: 'digest', owner: { marker: { generation: 'g0', publicationEpoch: { counter: 1 } } } };
   const proof = { accepted: false, execution: 'not_started', reason: 'admission_closed', requestUid: 'request', requestNonce: 'nonce',
     requestDigest: 'digest', generation: 'g0', publicationEpoch: { counter: 1 }, method: 'tools/call' };
@@ -77,7 +77,7 @@ test('non-admission should require every binding from the authenticated response
 });
 
 test('catalogue should retain its served view and reject changed tools while accepting only provenance-checked additions', async () => {
-  const { CatalogueView, describeCatalogue } = await import('../src/runtime/handover/catalogue.js');
+  const { CatalogueView, describeCatalogue } = await import('@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/catalogue');
   const tool = { name: 'read', description: 'words', behaviorVersion: 1,
     inputSchema: { type: 'object', properties: { description: { type: 'string', default: 'a' } } } };
   const descriptor = describeCatalogue([tool]);
@@ -108,7 +108,7 @@ test('catalogue should retain its served view and reject changed tools while acc
 
 
 test('catalogue pages should stay under the frame bound and refuse a cursor from another revision', async () => {
-  const { CatalogueView, describeCatalogue } = await import('../src/runtime/handover/catalogue.js');
+  const { CatalogueView, describeCatalogue } = await import('@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/catalogue');
   const tool = { name: 'one', description: 'x'.repeat(600 * 1024), inputSchema: { type: 'object' } };
   const view = new CatalogueView(describeCatalogue([tool, { ...tool, name: 'two' }]));
   const first = view.page(); assert.equal(first.tools.length, 1); assert.ok(first.nextCursor);
@@ -120,7 +120,7 @@ test('catalogue pages should stay under the frame bound and refuse a cursor from
 });
 
 test('schema instance values and properties named description or dollar-ref should remain normative', async () => {
-  const { describeCatalogue } = await import('../src/runtime/handover/catalogue.js');
+  const { describeCatalogue } = await import('@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/catalogue');
   const base = { name: 'literal', inputSchema: { type: 'object', default: { description: 'one' }, properties: { '$ref': { type: 'string' } } },
     outputSchema: { enum: [{ description: 'one' }] } };
   const input = { ...base, inputSchema: { ...base.inputSchema, default: { description: 'two' } } };

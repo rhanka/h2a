@@ -6,13 +6,13 @@ import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
-import { createLocalStore } from '../../dist/runtime/local-files/store.js';
-import { readPresence } from '../../dist/runtime/local-files/presence.js';
-import { readBlockage } from '../../dist/runtime/blockage/registry.js';
-import { establishWriterControl } from '../../dist/runtime/handover/mutation.js';
+import { createLocalStore } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/store';
+import { readPresence } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/presence';
+import { readBlockage } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/blockage/registry';
+import { establishWriterControl } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/mutation';
 import { verifyJournalChain } from '../../dist/journal.js';
-import { readState } from '../../dist/runtime/handover/state.js';
-import { createPayloadStore } from '../../dist/runtime/mcp/payload-store.js';
+import { readState } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/state';
+import { createPayloadStore } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/payload-store';
 
 function campaignDirectory() {
   const configured=process.env.H2A_TEST_M17_TMPDIR;

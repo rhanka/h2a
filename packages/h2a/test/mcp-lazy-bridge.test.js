@@ -13,11 +13,11 @@ import { createInterface } from "node:readline";
 import { PassThrough } from "node:stream";
 import test from "node:test";
 import { runCli as runTrackCli } from "@sentropic/track";
-import { startCentralMcpServer } from "../dist/runtime/mcp-central.js";
-import { bridgeCentralMcpStdio } from "../dist/runtime/mcp-central-client.js";
-import { captureCentralAttachment, isEphemeralAutoOpen } from "../dist/runtime/mcp-central-context.js";
-import { createIdentityController } from "../dist/runtime/mcp/index.js";
-import { createMcpServer } from "../dist/runtime/mcp/server.js";
+import { startCentralMcpServer } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central";
+import { bridgeCentralMcpStdio } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central-client";
+import { captureCentralAttachment, isEphemeralAutoOpen } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central-context";
+import { createIdentityController } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/index";
+import { createMcpServer } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/server";
 import { qualificationRoot, qualifiedEnvironment } from "./helpers/qual-env.js";
 
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));

@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { centralResidueReport } from "../dist/runtime/mcp-central-operator.js";
+import { centralResidueReport } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central-operator";
 
 function priorConfig(...args) {
   return JSON.stringify({ mcpServers: { h2a: { command: "h2a", args } } });

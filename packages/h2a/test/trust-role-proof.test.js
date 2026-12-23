@@ -22,20 +22,20 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { createLocalStore, createMcpServer } from "../dist/index.js";
-import { observeProcess } from "../dist/runtime/handover/admission.js";
-import { readBootId } from "../dist/runtime/handover/proc-identity.js";
-import { listConductorClaims } from "../dist/runtime/governance/claims.js";
-import { conductorFor } from "../dist/runtime/governance/conductor.js";
-import { hasCloserConductor } from "../dist/runtime/governance/vibe-delegation.js";
-import { legacyPathWorkspaceId, resolveLocalRepoBinding } from "../dist/runtime/identity/workspace-id.js";
+import { observeProcess } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/admission";
+import { readBootId } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/proc-identity";
+import { listConductorClaims } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/governance/claims";
+import { conductorFor } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/governance/conductor";
+import { hasCloserConductor } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/governance/vibe-delegation";
+import { legacyPathWorkspaceId, resolveLocalRepoBinding } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/identity/workspace-id";
 import {
   listPresence,
   readPresence,
   writePresenceSuperseding,
-} from "../dist/runtime/local-files/presence.js";
-import { handleConductorClaim } from "../dist/runtime/mcp/handlers.js";
-import { SessionRegistry } from "../dist/runtime/mcp/sessions.js";
-import { verifyConductorRoleProofSync } from "../dist/runtime/trust/role-proof.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/presence";
+import { handleConductorClaim } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/handlers";
+import { SessionRegistry } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/sessions";
+import { verifyConductorRoleProofSync } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/trust/role-proof";
 
 const MACHINE = "0123456789abcdef0123456789abcdef";
 const INSTANCE = "claude:conductor:aaaaaaaaaaaa";

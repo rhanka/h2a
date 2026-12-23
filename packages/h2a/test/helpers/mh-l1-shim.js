@@ -72,6 +72,26 @@ function linkModuleClosure(directory, packageRoot, modules) {
   if (existsSync(nested)) place(nested, target);
   place(modules, target);
 }
+const QUALIFICATION_MODULE = 'mcp-central-qualification.js';
+function writeQualification(from, to, manifest) {
+  const bytes = readFileSync(from, 'utf8');
+  assert.ok(bytes.includes('clients: Object.freeze([])'), 'only shipped empty qualification data may be replaced');
+  writeFileSync(to, bytes.replace('clients: Object.freeze([])', `clients: Object.freeze(${JSON.stringify(manifest.clients)})`));
+}
+/** The qualification data ships inside cluster-mesh. A symlinked module would
+ * resolve back to the real install, so the fixture closure gets a physical
+ * copy of that one package, placed before the links (which never overwrite). */
+function copyQualifiedClusterMesh(directory, packageRoot, modules, manifest) {
+  const name = join('@sentropic', 'cluster-mesh');
+  const source = [join(packageRoot, 'node_modules', name), join(modules, name)].find(path => existsSync(path));
+  assert.ok(source, '@sentropic/cluster-mesh must be installed for the fixture shim');
+  const target = join(directory, 'node_modules', name);
+  mkdirSync(dirname(target), { recursive: true, mode: 0o700 });
+  cpSync(source, target, { recursive: true, dereference: true, filter: path => !path.endsWith('.map') });
+  privatizeTree(target);
+  const module = join('dist', 'workstation', 'local', 'h2a', 'runtime', QUALIFICATION_MODULE);
+  writeQualification(join(source, module), join(target, module), manifest);
+}
 export function qualifiedShim(directory, manifest = fixtureQualification) {
   const basePath = fileURLToPath(new URL('../../dist/', import.meta.url));
   const packageRoot = join(basePath, '..');
@@ -90,11 +110,7 @@ export function qualifiedShim(directory, manifest = fixtureQualification) {
       if (entry.isDirectory()) { copyTree(from); continue; }
       if (!entry.isFile()) continue;
       mkdirSync(dirname(to), { recursive: true, mode: 0o700 });
-      if (from.endsWith('/mcp-central-qualification.js')) {
-        const bytes = readFileSync(from, 'utf8');
-        assert.ok(bytes.includes('clients: Object.freeze([])'), 'only shipped empty qualification data may be replaced');
-        writeFileSync(to, bytes.replace('clients: Object.freeze([])', `clients: Object.freeze(${JSON.stringify(manifest.clients)})`));
-      } else copyFileSync(from, to);
+      copyFileSync(from, to);
     }
   };
   copyTree(basePath);
@@ -105,6 +121,7 @@ export function qualifiedShim(directory, manifest = fixtureQualification) {
     privatizeTree(join(directory, 'fixtures'));
     copyFileSync(join(packageRoot, 'package.json'), join(directory, 'package.json'));
   } else writeFileSync(join(directory, 'package.json'), JSON.stringify({ type: 'module' }));
+  copyQualifiedClusterMesh(directory, packageRoot, modules, manifest);
   linkModuleClosure(directory, packageRoot, modules);
   return join(compiled, 'bin.js');
 }

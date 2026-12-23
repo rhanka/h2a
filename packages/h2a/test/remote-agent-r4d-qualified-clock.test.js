@@ -8,7 +8,7 @@ import {
   checkQualifiedClock,
   localBootDeadline,
   readQualifiedClockSample
-} from "../dist/runtime/remote-agent/index.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/index";
 
 // H2A-RA r4 (BRIEF §7 "Suspend-aware clock and deadlines"), test RA-R4-08.
 //

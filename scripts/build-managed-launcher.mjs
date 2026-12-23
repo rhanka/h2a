@@ -4,13 +4,13 @@ import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 export async function buildManagedLauncher() {
   const directory = fileURLToPath(new URL('../', import.meta.url));
-  const preload = await build({ absWorkingDir: directory, entryPoints: ['packages/h2a/src/runtime/upgrade/image-preloader.js'],
+  const preload = await build({ absWorkingDir: directory, entryPoints: ['node_modules/@sentropic/cluster-mesh/dist/workstation/local/h2a/runtime/upgrade/image-preloader.js'],
     bundle: true, platform: 'node', format: 'esm', target: 'node22', write: false, metafile: true, logLevel: 'silent' });
   const loaderImports = Object.values(preload.metafile.outputs).flatMap(o => o.imports).filter(i => i.external).map(i => i.path);
   if (loaderImports.some(path => !path.startsWith('node:'))) throw new Error('loader_external_dependency');
   const loaderCode = preload.outputFiles[0].text;
   const loaderDigest = 'sha256:' + createHash('sha256').update(loaderCode).digest('hex');
-  const result = await build({ absWorkingDir: directory, entryPoints: ['packages/h2a/src/runtime/upgrade/managed-launcher.js'],
+  const result = await build({ absWorkingDir: directory, entryPoints: ['node_modules/@sentropic/cluster-mesh/dist/workstation/local/h2a/runtime/upgrade/managed-launcher.js'],
     define: { __H2A_IMAGE_LOADER_DIGEST__: JSON.stringify(loaderDigest) },
     bundle: true, platform: 'node', format: 'esm', target: 'node22', write: false, metafile: true, logLevel: 'silent' });
   const imports = Object.values(result.metafile.outputs).flatMap(o => o.imports).filter(i => i.external).map(i => i.path);

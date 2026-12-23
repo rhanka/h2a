@@ -12,8 +12,8 @@ import {
   UI_RENDER_RESOURCE_URI,
   utf8ByteLength
 } from "../dist/index.js";
-import { buildShellHtml } from "../dist/runtime/mcp/ui-render/resources.js";
-import { buildResourceHostConfig, serializeHostConfigScript } from "../dist/runtime/mcp/ui-render/watermark.js";
+import { buildShellHtml } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/ui-render/resources";
+import { buildResourceHostConfig, serializeHostConfigScript } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/ui-render/watermark";
 import { gzipOfflineResource, OFFLINE_GZIP } from "../../../scripts/ui-render-offline-gzip.mjs";
 
 /**

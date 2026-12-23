@@ -198,7 +198,7 @@ let text='';process.stdin.on('data',bytes=>{for(const c of bytes.toString().repl
     // Run the fixture CLI through the async executor without requiring a host systemd session.
     const source = `import {runMcpStdio} from ${JSON.stringify(pathToFileURL(join(repo, "packages/h2a/dist/index.js")).href)};
       import {spawn} from "node:child_process";
-      import {executeH2aRunWithAsyncSpawn} from ${JSON.stringify(pathToFileURL(join(repo, "packages/h2a/dist/runtime/mcp/agent-launch.js")).href)};
+      import {executeH2aRunWithAsyncSpawn} from ${JSON.stringify(pathToFileURL(join(repo, "node_modules/@sentropic/cluster-mesh/dist/workstation/local/h2a/runtime/mcp/agent-launch.js")).href)};
       await runMcpStdio({
         runExecutor: request => executeH2aRunWithAsyncSpawn(request, (...args) => spawn(...args)),
         root:${JSON.stringify(env.H2A_ROOT)},workspaceRoot:${JSON.stringify(workspace)},stdin:process.stdin,stdout:process.stdout,stderr:process.stderr});`;

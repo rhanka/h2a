@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { readPublishedPayload } from '../packages/h2a/src/runtime/upgrade/published-payload.js';
+import { readPublishedPayload } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/upgrade/published-payload';
 
 // This gate accepts the closed staged tree, never a raw workspace publication.
 // The manifest hashes the shrinkwrap and every dependency's metadata as code.

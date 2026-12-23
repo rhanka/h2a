@@ -6,10 +6,10 @@ import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
 
-import { ConnectionAuthentication } from '../dist/runtime/handover/authentication.js';
-import { authenticatedHttpRequest, createAuthenticatedServer } from '../dist/runtime/handover/authenticated-http.js';
-import { readLockQueueSnapshot, resolveMutationFlock, writerDirectory } from '../dist/runtime/handover/mutation.js';
-import { startCentralMcpServer } from '../dist/runtime/mcp-central.js';
+import { ConnectionAuthentication } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/authentication';
+import { authenticatedHttpRequest, createAuthenticatedServer } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/authenticated-http';
+import { readLockQueueSnapshot, resolveMutationFlock, writerDirectory } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/mutation';
+import { startCentralMcpServer } from '@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central';
 import { marker as fixtureMarker } from './helpers/mh-l0-fixtures.js';
 import { holdWriterLock } from './helpers/writer-lock-churn.mjs';
 

@@ -22,11 +22,11 @@ import { PassThrough } from "node:stream";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { createMcpServer, runMcpStdio } from "../dist/runtime/mcp/index.js";
-import * as diagnosticLog from "../dist/runtime/mcp/diagnostic-log.js";
-import { createDiagnosticWriter, wrapDiagnosticStream } from "../dist/runtime/mcp/diagnostic-log.js";
-import { createMcpTrace, setActiveMcpTrace, TRACE_LINE_PREFIX } from "../dist/runtime/mcp/phase-trace.js";
-import { paneIsReady } from "../dist/runtime/onboarding-core.js";
+import { createMcpServer, runMcpStdio } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/index";
+import * as diagnosticLog from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/diagnostic-log";
+import { createDiagnosticWriter, wrapDiagnosticStream } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/diagnostic-log";
+import { createMcpTrace, setActiveMcpTrace, TRACE_LINE_PREFIX } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/phase-trace";
+import { paneIsReady } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/onboarding-core";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const WORKTREE_TMP = join(HERE, "..", "..", "..", "tmp");
@@ -418,7 +418,7 @@ test("wrapper_wake_trace_survives_inherited_tty_without_payload", async (t) => {
 
 test("wake trace is server opt-in only and rotates a single private generation", async t => {
   const { trace, file } = traceVolume(t);
-  const { createWakeTrace } = await import("../dist/runtime/mcp/wake-trace.js");
+  const { createWakeTrace } = await import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/wake-trace");
   const row = { instance: "agent:fictitious", sessionId: "sess:fictitious" };
   const env = { H2A_NATIVE_TARGET_SESSION: "h2a-fictitious", H2A_WAKE_TRACE_DIR: process.env.H2A_WAKE_TRACE_DIR };
   delete process.env.H2A_WAKE_TRACE_DIR;
@@ -444,7 +444,7 @@ test("wake trace is server opt-in only and rotates a single private generation",
 
 test("wake trace rejects temporary, checkout, linked and non-private destinations", async t => {
   const { dir, trace, file, volume } = traceVolume(t);
-  const { createWakeTrace } = await import("../dist/runtime/mcp/wake-trace.js");
+  const { createWakeTrace } = await import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/wake-trace");
   const emit = (path = join(volume, "trace")) => {
     process.env.H2A_WAKE_TRACE_DIR = path;
     createWakeTrace({}, false, { instance: "muse:fictitious", sessionId: "sess:fictitious" })?.("route");

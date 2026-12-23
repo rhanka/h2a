@@ -3,6 +3,7 @@ import { readFileSync, readdirSync, existsSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { resolve, join } from 'node:path';
 import { lab } from './launch-perf-safety.mjs';
+import { MOVED_ROOT } from './moved-source.mjs';
 
 const read = file => JSON.parse(readFileSync(file, 'utf8'));
 const round = value => Math.round(value * 1000) / 1000;
@@ -52,7 +53,7 @@ function profiles(name) {
     const counts = new Map();
     for (let i = 0; i < profile.samples.length; i++)
       counts.set(profile.samples[i], (counts.get(profile.samples[i]) ?? 0) + (profile.timeDeltas[i] ?? 0));
-    return profile.nodes.filter(node => node.callFrame.url.includes('/packages/h2a/') || node.callFrame.url.includes('/packages/h2a-runtime/'))
+    return profile.nodes.filter(node => ['/packages/h2a/', '/packages/h2a-runtime/', `/${MOVED_ROOT}/`].some(part => node.callFrame.url.includes(part)))
       .map(node => ({ file, function: node.callFrame.functionName, url: node.callFrame.url.replace('file://' + resolve('.') + '/', ''),
         line: node.callFrame.lineNumber + 1, selfMs: round((counts.get(node.id) ?? 0) / 1000) }))
       .filter(node => node.selfMs > 0).sort((a, b) => b.selfMs - a.selfMs).slice(0, 12);
@@ -60,8 +61,8 @@ function profiles(name) {
 }
 const evidence = { baselineRef: readFileSync(join(lab, 'baseline-build/baseline-ref.txt'), 'utf8').trim(),
   nodeVersion: process.version, candidateSourceSha256: Object.fromEntries([
-    'packages/h2a/src/runtime/local-files/launch-index.ts', 'packages/h2a/src/runtime/local-files/store.ts',
-    'packages/h2a/src/runtime/identity/bindings.ts', 'packages/h2a/src/runtime/identity/migration.ts',
+    `${MOVED_ROOT}/runtime/local-files/launch-index.js`, `${MOVED_ROOT}/runtime/local-files/store.js`,
+    `${MOVED_ROOT}/runtime/identity/bindings.js`, `${MOVED_ROOT}/runtime/identity/migration.js`,
     'packages/h2a/src/cli.ts', 'packages/h2a/src/cli-contract.ts',
     'packages/h2a-runtime/src/native-host.ts', 'packages/h2a-runtime/src/tmux.ts'
   ].map(path => [path, createHash('sha256').update(readFileSync(path)).digest('hex')])),

@@ -14,11 +14,11 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { PassThrough } from "node:stream";
 import test from "node:test";
-import { SUPPORTED_CENTRAL_HOSTS } from "../dist/runtime/mcp-central-qualification.js";
-import { diagnoseBridgeCentralAttachment } from "../dist/runtime/mcp-central-policy.js";
-import { captureCentralAttachment, parseCentralAttachment } from "../dist/runtime/mcp-central-context.js";
-import { startCentralMcpServer } from "../dist/runtime/mcp-central.js";
-import { bridgeCentralMcpStdio } from "../dist/runtime/mcp-central-client.js";
+import { SUPPORTED_CENTRAL_HOSTS } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central-qualification";
+import { diagnoseBridgeCentralAttachment } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central-policy";
+import { captureCentralAttachment, parseCentralAttachment } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central-context";
+import { startCentralMcpServer } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central";
+import { bridgeCentralMcpStdio } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central-client";
 import { qualificationRoot, qualifiedEnvironment } from "./helpers/qual-env.js";
 
 const UUID = {

@@ -13,15 +13,13 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import test from "node:test";
-import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { MCP_UPGRADE_WORKER_SOURCE } from "../dist/index.js";
 
-const HERE = dirname(fileURLToPath(import.meta.url));
-// Engine used by the compatibility export: dist/runtime/upgrade/index.js.
-const MODULE_URL = pathToFileURL(join(HERE, "..", "dist", "runtime", "upgrade", "index.js")).href;
+// Engine used by the compatibility export; it lives in cluster-mesh.
+const MODULE_URL = import.meta.resolve("@sentropic/cluster-mesh/workstation/local/h2a/runtime/upgrade/index");
 
 // Launch the real compatibility export in its historical eval context.
 function runWorker(moduleUrl, mode, root) {

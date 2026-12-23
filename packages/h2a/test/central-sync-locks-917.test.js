@@ -22,11 +22,11 @@ import {
   readLockQueueSnapshot,
   resolveMutationFlock,
   writerDirectory
-} from "../dist/runtime/handover/mutation.js";
-import { withLock } from "../dist/runtime/local-files/locks.js";
-import { outboxDir } from "../dist/runtime/local-files/paths.js";
-import { runMcpStdio } from "../dist/runtime/mcp/stdio.js";
-import { createPayloadStore } from "../dist/runtime/mcp/payload-store.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/mutation";
+import { withLock } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/locks";
+import { outboxDir } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/paths";
+import { runMcpStdio } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/stdio";
+import { createPayloadStore } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/payload-store";
 
 // #917 RC-2: no synchronous lock wait (spawnSync flock / Atomics.wait) may
 // stall the central event loop on the notification/response framing,

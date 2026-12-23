@@ -13,7 +13,7 @@ const TRACK_ENTRY = readJson("packages/track/registry/entries.v1.json").entries[
 const TRACK_MANIFEST = readJson("packages/track/registry/manifest.track.json");
 
 async function loadLib() {
-  return import("../dist/registry/host-bootstrap.js");
+  return import("@sentropic/cluster-mesh/workstation/local/h2a/registry/host-bootstrap");
 }
 
 function withTempDir(fn) {
@@ -82,7 +82,7 @@ test("R5 bootstrap: qualified host-visible tool ids are continuous", async () =>
 });
 
 test("R5 bootstrap: legacy wire surface equals the registry plan at same selection", async () => {
-  const registryLib = await import("../dist/registry/registry.js");
+  const registryLib = await import("@sentropic/cluster-mesh/workstation/local/h2a/registry/registry");
   const registry = registryLib.createRegistry();
   const handlers = new Map(H2A_MANIFEST.tools.map((t) => [t.name, () => ({})]));
   registry.register({ descriptor: structuredClone(H2A_ENTRY), manifest: structuredClone(H2A_MANIFEST), handlers });
@@ -100,7 +100,7 @@ test("R5 bootstrap: legacy wire surface equals the registry plan at same selecti
     compatibility: { hostFeatures: ["stdio", "streamable-http"], protocolVersions: ["2025-06-18"] }
   });
   assert.equal(candidate.ok, true);
-  const { H2A_CLI_MCP_TOOL_DESCRIPTORS } = await import("../dist/runtime/mcp/tools.js");
+  const { H2A_CLI_MCP_TOOL_DESCRIPTORS } = await import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/tools");
   assert.deepEqual(candidate.plan.orderedCapabilities, H2A_CLI_MCP_TOOL_DESCRIPTORS.map((t) => t.name));
 });
 
@@ -299,7 +299,7 @@ test("R5 LOT-4 F-06: install refuses an unknown host with unsupported_host, conf
 });
 
 test("R5 LOT-4 F-10: provisioned lock lands next to the host config", async () => {
-  const bridgeLock = await import("../dist/registry/bridge-lock.js");
+  const bridgeLock = await import("@sentropic/cluster-mesh/workstation/local/h2a/registry/bridge-lock");
   const { installBridgeEntry } = await loadLib();
   await withTempDir((dir) => {
     const configDir = join(dir, "config");
@@ -391,7 +391,7 @@ test("R5 LOT-4 F-05b: post-publication receipt failure rolls back to pre-install
 });
 
 test("R5 LOT-4 F-05b: pre-existing receipt and lock are restored to prior bytes", async () => {
-  const bridgeLock = await import("../dist/registry/bridge-lock.js");
+  const bridgeLock = await import("@sentropic/cluster-mesh/workstation/local/h2a/registry/bridge-lock");
   const { installBridgeEntry } = await loadLib();
   await withTempDir((dir) => {
     const config = join(dir, "mcp.json");

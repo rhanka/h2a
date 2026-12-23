@@ -1,5 +1,5 @@
-// Vendored copy of packages/h2a/src/runtime/onboarding-core.ts.
-// Keep identical to canonical core copy (verified by onboarding-vendor-sync.test.ts).
+// Vendored copy of runtime/onboarding-core in @sentropic/cluster-mesh/workstation/local/h2a.
+// Keep identical to the canonical cluster-mesh copy (verified by onboarding-vendor-sync.test.ts).
 
 
 import { AsyncLocalStorage } from "node:async_hooks";

@@ -8,11 +8,11 @@ import { join } from "node:path";
 import test from "node:test";
 import { Worker } from "node:worker_threads";
 import { appendConductorClaim, conductorFor, createLocalStore, listConductorClaims, reassertHeldConductorClaim, runCli, writePresence } from "../dist/index.js";
-import { deletePresence } from "../dist/runtime/local-files/presence.js";
-import { observeProcess } from "../dist/runtime/handover/admission.js";
-import { establishWriterControl, updateWriterControl } from "../dist/runtime/handover/mutation.js";
-import { durableWorkspaceId } from "../dist/runtime/identity/workspace-id.js";
-import { handleConductor, handleConductorAsync, handleConductorClaim, handleConductorRelease } from "../dist/runtime/mcp/handlers.js";
+import { deletePresence } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/presence";
+import { observeProcess } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/admission";
+import { establishWriterControl, updateWriterControl } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/handover/mutation";
+import { durableWorkspaceId } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/identity/workspace-id";
+import { handleConductor, handleConductorAsync, handleConductorClaim, handleConductorRelease } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/handlers";
 
 const first = "claude:pine:aaaaaaaaaaaa", second = "muse:oak:bbbbbbbbbbbb";
 const at = "2026-01-01T00:00:00.000Z";
@@ -61,7 +61,7 @@ test("unmanagedClaimRaceHasOneWinner", async t => {
         parentPort.once("message", () => parentPort.postMessage(handleConductorClaim(...workerData.args)));
         parentPort.postMessage("ready");
       });
-    `, { eval: true, workerData: { args, url: new URL("../dist/runtime/mcp/handlers.js", import.meta.url).href } });
+    `, { eval: true, workerData: { args, url: new URL("../../../node_modules/@sentropic/cluster-mesh/dist/workstation/local/h2a/runtime/mcp/handlers.js", import.meta.url).href } });
     t.after(() => worker.terminate());
     return { worker, ready: once(worker, "message") };
   });
@@ -157,7 +157,7 @@ test("managed admission and journal revisions fence decisions", t => {
 
 test("attended release rechecks both participants and reserves the vacancy", async t => {
   const { runtimeFixture, source, muse, scope } = await import("./helpers/agent-switch.js");
-  const { switchAgent } = await import("../dist/runtime/agent-switch.js");
+  const { switchAgent } = await import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/agent-switch");
   const f = fixture(t), exchange = runtimeFixture();
   const store = createLocalStore({ root: f.root });
   for (const s of exchange.sessions) {
@@ -228,7 +228,7 @@ test("a replacement session cannot exercise or duplicate the standing assignment
 });
 
 test("contested governance and registry locks leave the journal untouched", async t => {
-  const { withLockSync } = await import("../dist/runtime/local-files/locks.js");
+  const { withLockSync } = await import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/locks");
   const f = fixture(t);
   f.live(first);
   for (const dir of ["governance", "registry"]) {

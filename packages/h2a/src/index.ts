@@ -1,9 +1,13 @@
+import "./cm-injections.js";
+// startCentralMcpServer needs the synchronous runMcpServe registration of cli.ts.
+import "./cli.js";
+
 export {
   createClusterMeshMessaging,
   loadClusterMeshMessaging,
   type H2aClusterMeshConnection,
   type H2aClusterMeshMessaging
-} from "./runtime/cluster-mesh-messaging.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/cluster-mesh-messaging";
 
 export {
   H2A_SEND_MAX_MESSAGE_BYTES,
@@ -17,7 +21,7 @@ export {
   type H2ASendSigner,
   type SendLocalMessageInput,
   type SendLocalMessageResult
-} from "./runtime/send.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/send";
 
 export {
   H2A_ABC_MODEL_CAPABILITIES,
@@ -42,7 +46,7 @@ export {
   established,
   isEstablished,
   secretRef
-} from "./runtime/mcp-registry/broker.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-registry/broker";
 export type {
   AgentVisibleRegistryTool,
   AgentVisibleRegistryArguments,
@@ -66,7 +70,7 @@ export type {
   RegistryUpstreamAdapter,
   ReviewedRegistryServer,
   SecretRef
-} from "./runtime/mcp-registry/broker.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-registry/broker";
 export {
   H2A_MULTI_HUMAN_MODE_IDS,
   H2A_MULTI_HUMAN_MODES,
@@ -615,7 +619,7 @@ export {
   type CentralMcpPingResult,
   type StartCentralMcpServerOptions,
   type StartedCentralMcpServer
-} from "./runtime/mcp-central.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central";
 
 export {
   H2A_STORE_SCHEMA_FILE,
@@ -667,7 +671,7 @@ export {
   type SanitizeRenameEntry,
   type WithLeaseOptions,
   type WithLockOptions
-} from "./runtime/local-files/index.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/index";
 
 export {
   H2A_CLI_MCP_TOOL_DESCRIPTORS,
@@ -791,7 +795,7 @@ export {
   type UiRenderTools,
   type UiRenderValidator,
   type UiResourceHostConfig
-} from "./runtime/mcp/index.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/index";
 
 export {
   VIBE_MCP_NAMING_VERSION,
@@ -810,13 +814,13 @@ export {
   renderK8sSidecar,
   type K8sSidecarFragment,
   type K8sSidecarOptions
-} from "./runtime/deploy/k8s-sidecar.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/deploy/k8s-sidecar";
 
 export {
   renderK8sTenant,
   type K8sTenantManifest,
   type K8sTenantOptions
-} from "./runtime/deploy/k8s-tenant.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/deploy/k8s-tenant";
 
 export {
   H2A_DEFAULT_LOOP_POLICY,
@@ -851,14 +855,14 @@ export {
   type H2ALoopStatus,
   type H2ALoopTrackRef,
   type H2AObjectiveLoop
-} from "./runtime/loop/index.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/loop/index";
 
 export {
   acquireLoopExecutorLease,
   loopExecutorLockPath,
   DEFAULT_LOOP_EXECUTOR_LEASE_MS,
   type LoopExecutorLease
-} from "./runtime/loop/executor-lease.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/loop/executor-lease";
 
 export {
   runLoopSupervisor,
@@ -873,7 +877,7 @@ export {
   type LoopSupervisorOptions,
   type SupervisorBeatSummary,
   type ExecutorHeartbeat
-} from "./runtime/loop/supervisor.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/loop/supervisor";
 
 export {
   recordStop,
@@ -921,7 +925,7 @@ export {
   type DeciderRuntime,
   type SubagentDeciderOptions,
   type H2ADrumbeatDecisionRecord
-} from "./runtime/drumbeat/index.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/drumbeat/index";
 
 export {
   raiseBlockage,
@@ -937,7 +941,7 @@ export {
   type BlockageNotifier,
   type BlockagePeer,
   type NotifierRuntime
-} from "./runtime/blockage/index.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/blockage/index";
 
 export {
   acceptDriveInstruction,
@@ -985,15 +989,15 @@ export {
   type RemoteDriveServerOptions,
   type VerifyDriveOnReceiveOptions,
   type VerifySignedDriveInstructionOptions
-} from "./runtime/drive/index.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/drive/index";
 
-export { createInboxWakeHandler, type InboxWakeHandlerDeps } from "./runtime/drive/inbox-wake.js";
-export type { H2aClusterMeshOuterDeps } from "./runtime/drive/cluster-mesh-outer.js";
+export { createInboxWakeHandler, type InboxWakeHandlerDeps } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/drive/inbox-wake";
+export type { H2aClusterMeshOuterDeps } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/drive/cluster-mesh-outer";
 
 export async function createH2aClusterMeshOuter(
-  input: import("./runtime/drive/cluster-mesh-outer.js").H2aClusterMeshOuterDeps
+  input: import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/drive/cluster-mesh-outer").H2aClusterMeshOuterDeps
 ) {
-  const outer = await import("./runtime/drive/cluster-mesh-outer.js");
+  const outer = await import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/drive/cluster-mesh-outer");
   return outer.createH2aClusterMeshOuter(input);
 }
 export {
@@ -1006,7 +1010,7 @@ export {
   type H2aTargetState,
   type ProbeAliveness,
   type ResolveActuationTarget
-} from "./runtime/drive/pty-actuator.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/drive/pty-actuator";
 export type {
   ActuationRequest,
   ActuationResult,
@@ -1018,14 +1022,14 @@ export type {
   SignedInstruction,
   TargetLiveness
 } from "@sentropic/cluster-mesh";
-export { agentVersion, readInstalledSkillVersion } from "./runtime/version/agent-version.js";
+export { agentVersion, readInstalledSkillVersion } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/version/agent-version";
 
 export {
   breakLockAsOperator,
   type BreakLockAsOperatorOptions,
   type OperatorBreakReason,
   type OperatorBreakResult
-} from "./runtime/local-files/succession-lock.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/succession-lock";
 
 export {
   IDENTITY_BINDING_FENCE_PROTOCOL,
@@ -1053,7 +1057,7 @@ export {
   type IdentityLockRead,
   type PreviousBootChainRecovery,
   type TailNeutralized
-} from "./runtime/local-files/identity-fence.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/identity-fence";
 
 export {
   recordEscalation,
@@ -1063,7 +1067,7 @@ export {
   type H2AEscalationRecord,
   type H2AEscalationReason,
   type RecordEscalationInput
-} from "./runtime/escalation/index.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/escalation/index";
 
 export {
   resolveProviderSession,
@@ -1097,14 +1101,14 @@ export {
   type ReclaimOrMintDeps,
   type ReclaimOrMintResult,
   type HostNameReaders
-} from "./runtime/identity/index.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/identity/index";
 
 export {
   computeDurableWorkspaceId,
   durableWorkspaceId,
   resolveLocalRepoBinding,
   type LocalRepoBinding
-} from "./runtime/identity/workspace-id.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/identity/workspace-id";
 
 export {
   isNewerVersion,
@@ -1140,7 +1144,7 @@ export {
   type AutoUpgradeOptions,
   type UpgradeThrottle,
   type UpgradeDiagnosticsRecord
-} from "./runtime/upgrade/index.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/upgrade/index";
 
 export { cmdKeepalive, cmdUpgrade, cmdOrg, cmdCoach, keepaliveOnce, cmdConductorLaunch, cmdPresenceReap, cmdWakeRequest, MCP_UPGRADE_WORKER_SOURCE } from "./cli.js";
 
@@ -1167,7 +1171,7 @@ export {
   type StalledItem,
   type SpawnRequestEvent,
   type SpawnAllowedOpts
-} from "./runtime/governance/index.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/governance/index";
 
 export {
   resolveSysmlElement,
@@ -1182,7 +1186,7 @@ export {
   type VerifyEnvelopeSysmlResult,
   type H2ASysmlQueryScope,
   type H2ASysmlQueryDetail
-} from "./runtime/sysml/index.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/sysml/index";
 
 export {
   acceptRemoteEnvelope,
@@ -1197,20 +1201,20 @@ export {
   type RemoteServerOptions,
   type SendRemoteOptions,
   type SendRemoteResult
-} from "./runtime/remote/index.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote/index";
 
-export * from "./runtime/mcp-http/index.js";
+export * from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-http/index";
 
-export * from "./runtime/mirror/index.js";
+export * from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mirror/index";
 
-export * from "./runtime/feed/index.js";
+export * from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/feed/index";
 
 // Part B of the same ratified contract: the agent side of the principal↔agent
 // enrollment ceremony. Proof of key control only — the binding record, the
 // challenge endpoint and every authorization decision stay sentropic's.
-export * from "./runtime/enrollment/index.js";
+export * from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/enrollment/index";
 
-export * from "./runtime/reporting/index.js";
+export * from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/reporting/index";
 
 // NOTE: the LH-00 remote-agent area is deliberately NOT re-exported here.
 // Its trunk/catalogue/terminal types are provisional fixtures (DB-01 replaces
@@ -1243,4 +1247,4 @@ export const H2A_CLI_ADAPTER = {
   mcpToolNames: H2A_CLI_MCP_TOOL_NAMES
 } as const;
 
-export { ensureCentralForRoot } from "./runtime/mcp-central-start.js";
+export { ensureCentralForRoot } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp-central-start";

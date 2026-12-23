@@ -153,13 +153,18 @@ test('M17 producer seals only a successful same-run report after owned-process a
     'scripts/cleanse-contract-ledger.mjs', 'scripts/test-execution-evidence.mjs',
     '.github/workflows/ci.yml', '.github/workflows/node-qualification.yml',
     'packages/h2a/test/helpers/native-isolation.js', 'packages/h2a/test/helpers/native-isolation-core.js',
-    ...['image', 'wire', 'formats', 'schemas'].map(name => `packages/h2a/src/runtime/handover/${name}.js`)];
+    'packages/h2a/test/helpers/cm-injections-preload.js'];
   const run = (command, args, env = process.env) => spawnSync(command, args, { cwd: root, env, encoding: 'utf8', timeout: 30000 });
   const git = (...args) => { const result = run('git', args); assert.equal(result.status, 0, result.stdout + result.stderr); return result.stdout.trim(); };
   try {
     for (const file of copied) { fs.mkdirSync(join(root, file, '..'), { recursive: true }); fs.copyFileSync(join(source, file), join(root, file)); }
     for (const file of ['package-lock.json', 'packages/h2a/test/helpers/mh-l5-campaign.js', 'packages/h2a/test/helpers/mh-l5-writer.mjs']) fs.copyFileSync(join(source, file), join(root, file));
     fs.writeFileSync(join(root, 'package.json'), '{"type":"module"}\n');
+    // The isolation guard imports the handover modules from cluster-mesh. The
+    // fixture suite uses no other seam: the preload finds an empty host module.
+    fs.mkdirSync(join(root, 'packages/h2a/dist'), { recursive: true }); fs.writeFileSync(join(root, 'packages/h2a/dist/cm-injections.js'), 'export {};\n');
+    fs.mkdirSync(join(root, 'node_modules/@sentropic'), { recursive: true });
+    fs.symlinkSync(join(source, 'node_modules/@sentropic/cluster-mesh'), join(root, 'node_modules/@sentropic/cluster-mesh'), 'dir');
     fs.writeFileSync(join(root, M17_FILE), `import test from 'node:test';import {spawn} from 'node:child_process';\nimport {once} from 'node:events';\ntest(${JSON.stringify(M17_TITLE)},async()=>{\nawait Promise.all(Array.from({length:8},()=>{const c=spawn(process.execPath,['-e','process.exit(0)'],{env:process.env,stdio:'ignore'});return once(c,'close');}));\nconsole.log(${JSON.stringify(JSON.stringify(proof().backend))});\n});\n`);
     git('init', '--quiet'); git('config', 'user.name', 'M17 contract fixture'); git('config', 'user.email', 'm17-fixture@example.invalid');
     git('add', '.'); git('-c', 'core.hooksPath=/dev/null', 'commit', '--quiet', '-m', 'test: create the private M17 producer contract fixture');
