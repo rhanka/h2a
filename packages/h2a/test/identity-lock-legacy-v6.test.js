@@ -69,12 +69,15 @@ for(const [caseIndex, options] of [{mount:'2 1 0:2 / /proc/sys/fs/binfmt_misc rw
    let tick=performance.now();t.mock.method(performance,'now',()=>tick++);
    assert.equal(await withIdentityFence(x.lock,lease=>lease.recovered,{timeoutMs:1000}),true);
  }finally{restore();fs.rmSync(x.dir,{recursive:true,force:true});}});
-for(const kind of ['live','o-excl','exhausted'])test(`B6: ${kind} succession blocks legacy recovery without removing any generation`,async()=>{
+for(const kind of ['live','o-excl','exhausted'])test(`B6: ${kind} succession blocks legacy recovery without removing any generation`,async t=>{
  const x=setup();let restore=()=>{};try{legacy(x);restore=simulatedReboot(x.dir);const original=fs.readFileSync(x.lock);const generation=readIdentityLock(x.lock).holder.token;let predecessor=generation;
    const count=kind==='exhausted'?8:1;
    for(let i=0;i<count;i++){const token=String(i+1).padStart(32,'0');const pid=kind==='live'?process.pid:spawnSync(process.execPath,['-e','process.exit(0)']).pid;
      fs.writeFileSync(x.lock+'.succ.'+predecessor,JSON.stringify({recordVersion:2,protocol:'identity-binding-fence-v1',platform:'linux',publication:kind==='o-excl'?'o-excl':'link',...identitySelf(),pid,token,fenceEpoch:token,target:generation,at:Date.now()}));predecessor=token;}
-   await assert.rejects(()=>withIdentityFence(x.lock,()=>assert.fail('blocked succession'),{timeoutMs:150,pollMs:10}),e=>{assert.equal(e.diagnostic.blockerType,'SUCC',JSON.stringify(e.diagnostic));assert.equal(e.diagnostic.reasonCode,kind==='live'?'holder-live':kind==='o-excl'?'publication-o-excl':'succ-chain-exhausted');return true;});
+   // Same logical budget as the B doubt cases: it only ends the wait. The blocker
+   // under test comes from the succession chain (for `exhausted`, its depth of 8).
+   let tick=performance.now();t.mock.method(performance,'now',()=>tick++);
+   await assert.rejects(()=>withIdentityFence(x.lock,()=>assert.fail('blocked succession'),{timeoutMs:150,pollMs:10,backoffDelayMs:()=>0}),e=>{assert.equal(e.diagnostic.blockerType,'SUCC',JSON.stringify(e.diagnostic));assert.equal(e.diagnostic.reasonCode,kind==='live'?'holder-live':kind==='o-excl'?'publication-o-excl':'succ-chain-exhausted');return true;});
    assert.deepEqual(fs.readFileSync(x.lock),original);assert.equal(fs.readdirSync(join(x.root,'identity')).filter(n=>n.includes('.succ.')).length,count);
  }finally{restore();fs.rmSync(x.dir,{recursive:true,force:true});}});
 test('B5: a real live legacy writer with its lock FD closed is retained, then normal release permits acquisition',async t=>{
