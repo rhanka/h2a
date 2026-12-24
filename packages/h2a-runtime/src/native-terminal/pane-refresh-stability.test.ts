@@ -1,7 +1,8 @@
 /**
  * The pane refresh keeps what is on screen and reads each store file once:
  * - no portfolio loses its counter or its hydrated title during a refresh;
- * - unchanged inbox, registry, presence and transcript files are not re-read.
+ * - unchanged inbox, registry, presence and transcript files are not re-read;
+ * - a file removed between its listing and its read is absent, not a degradation.
  */
 import { EventEmitter } from "node:events";
 import { mkdirSync, mkdtempSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs";
@@ -9,7 +10,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-const reads = vi.hoisted(() => ({ paths: [] as string[], fds: new Map<number, string>() }));
+const reads = vi.hoisted(() => ({
+  paths: [] as string[],
+  fds: new Map<number, string>(),
+  /** Runs once a directory is listed, before any of its files is read. */
+  afterListing: undefined as ((dir: string) => void) | undefined,
+}));
 
 vi.mock("node:fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs")>();
@@ -28,6 +34,11 @@ vi.mock("node:fs", async (importOriginal) => {
       reads.paths.push(String(args[0]));
       return actual.readFileSync(...args);
     }) as typeof actual.readFileSync,
+    readdirSync: ((...args: unknown[]) => {
+      const names = (actual.readdirSync as (...a: unknown[]) => unknown)(...args);
+      reads.afterListing?.(String(args[0]));
+      return names;
+    }) as typeof actual.readdirSync,
   };
 });
 vi.mock("node:fs/promises", async (importOriginal) => {
@@ -38,6 +49,11 @@ vi.mock("node:fs/promises", async (importOriginal) => {
       reads.paths.push(String(args[0]));
       return actual.open(...args);
     }) as typeof actual.open,
+    readdir: (async (...args: unknown[]) => {
+      const names = await (actual.readdir as (...a: unknown[]) => Promise<unknown>)(...args);
+      reads.afterListing?.(String(args[0]));
+      return names;
+    }) as typeof actual.readdir,
   };
 });
 
@@ -49,6 +65,7 @@ import { runStation } from "./station.js";
 
 const dirs: string[] = [];
 afterEach(() => {
+  reads.afterListing = undefined;
   while (dirs.length > 0) rmSync(dirs.pop()!, { recursive: true, force: true });
 });
 
@@ -95,6 +112,18 @@ function store(groups: number, transcripts: number) {
   put(join(h2aRoot, "inbox", "host__peer"), "env__2.json", { ...escalation("env:2", "x"), type: "message" });
   put(join(h2aRoot, "presence"), "one.json", { instance: "host:fixture", heartbeatAt: new Date().toISOString() });
   return { home, config, registryPath, h2aRoot };
+}
+
+function snapshotOf(s: ReturnType<typeof store>) {
+  return buildLiveRightPanelSnapshot({
+    currentSessionId: "", home: s.home, config: s.config, registryPath: s.registryPath, h2aRoot: s.h2aRoot, env: {},
+    collectNative: async () => ({ complete: true, sessions: [], hosts: [] }),
+    listTmux: async () => ({ known: true, sessions: [] }),
+    unmanagedProbe: { listProcesses: () => [], readUid: () => undefined, readCwd: () => undefined },
+    trackSources: [],
+    // A new scan cache each time: an expired scan walks the transcripts again.
+    scanCache: new TranscriptScanCache(),
+  });
 }
 
 describe("pane refresh", () => {
@@ -145,15 +174,7 @@ describe("pane refresh", () => {
 
   it("reads unchanged inbox, registry, presence and transcripts once, and sees a new envelope", async () => {
     const s = store(2, 5);
-    const load = () => buildLiveRightPanelSnapshot({
-      currentSessionId: "", home: s.home, config: s.config, registryPath: s.registryPath, h2aRoot: s.h2aRoot, env: {},
-      collectNative: async () => ({ complete: true, sessions: [], hosts: [] }),
-      listTmux: async () => ({ known: true, sessions: [] }),
-      unmanagedProbe: { listProcesses: () => [], readUid: () => undefined, readCwd: () => undefined },
-      trackSources: [],
-      // A new scan cache each time: an expired scan walks the transcripts again.
-      scanCache: new TranscriptScanCache(),
-    });
+    const load = () => snapshotOf(s);
     const storeReads = () => reads.paths.filter((path) => path.startsWith(s.home)).map((path) => path.slice(s.home.length + 1));
 
     reads.paths.length = 0;
@@ -179,6 +200,35 @@ describe("pane refresh", () => {
     // Consumed: the row leaves.
     rmSync(join(inbox, "env__1.json"));
     expect((await load()).decisions.map((d) => d.title)).toEqual(["Prune the vine?"]);
+  });
+
+  it.each([
+    ["an inbox envelope", ["inbox", "host__owner"], "env__9.json", escalation("env:9", "Gone?")],
+    ["a presence file", ["presence"], "two.json", { instance: "host:gone", heartbeatAt: new Date().toISOString() }],
+  ])("treats %s removed between listing and reading as absent", async (_label, sub, name, value) => {
+    const s = store(1, 1);
+    const dir = join(s.h2aRoot, ...sub);
+    const path = put(dir, name, value);
+    let removed = 0;
+    reads.afterListing = (listed) => {
+      if (listed !== dir || removed > 0) return;
+      removed += 1;
+      rmSync(path);
+    };
+    const snapshot = await snapshotOf(s);
+    expect(removed).toBe(1);
+    expect(snapshot.degraded).toBe(false);
+    expect(snapshot.decisions.map((d) => d.title)).toEqual(["Water the hedge?"]);
+  });
+
+  it.each([
+    ["inbox envelope", ["inbox", "host__owner"]],
+    ["presence file", ["presence"]],
+  ])("still reports an unreadable %s as a degradation", async (_label, sub) => {
+    const s = store(1, 1);
+    // Listed as a file, but reading it fails with EISDIR.
+    mkdirSync(join(s.h2aRoot, ...sub, "broken.json"));
+    expect((await snapshotOf(s)).degraded).toBe(true);
   });
 
   it("writes nothing to the terminal when a refresh changes nothing", () => {

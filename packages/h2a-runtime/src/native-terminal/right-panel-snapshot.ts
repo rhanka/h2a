@@ -1016,6 +1016,16 @@ function pathStamp(path: string): { stamp: string; mtimeMs: number } | undefined
   }
 }
 
+/** True when a listed file was removed before its read: it is absent, not unreadable. */
+function hasVanished(path: string): boolean {
+  try {
+    lstatSync(path);
+    return false;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ENOENT";
+  }
+}
+
 /** Last value derived from each file, kept for as long as the file is unchanged. */
 class FileValueCache<T> {
   readonly #values = new Map<string, { stamp: string; value: T }>();
@@ -1239,10 +1249,11 @@ async function readPresenceWorkRecords(
               await handle.close();
             }
           } catch {
-            return undefined;
+            return hasVanished(join(presenceDir, file)) ? null : undefined;
           }
         }));
         for (const text of batch) {
+          if (text === null) continue;
           if (text === undefined) {
             degraded = true;
             continue;
@@ -2977,12 +2988,13 @@ async function readH2aMessageQuestions(
           const path = join(dirPath, file);
           const stamp = pathStamp(path)?.stamp ?? "";
           const hit = known?.files.get(file);
-          facts.files.set(
-            file,
-            hit !== undefined && stamp !== "" && hit.stamp === stamp
-              ? hit
-              : { stamp, fact: inboxFileFact(readBoundedUtf8(path), recipientDir) },
-          );
+          if (hit !== undefined && stamp !== "" && hit.stamp === stamp) {
+            facts.files.set(file, hit);
+            continue;
+          }
+          const text = readBoundedUtf8(path);
+          if (text === undefined && hasVanished(path)) continue;
+          facts.files.set(file, { stamp, fact: inboxFileFact(text, recipientDir) });
         }
       }
       keptDirs.set(recipientDir, facts);
