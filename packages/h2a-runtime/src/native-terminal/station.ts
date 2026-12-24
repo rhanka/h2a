@@ -6154,7 +6154,7 @@ class Station {
     const messages = document !== undefined ? [document] : undefined;
     this.#transcript = new UnmanagedTranscriptView(
       id,
-      messages ? { refresh: () => ({ messages, reason: "" }) } : target ? new UnmanagedTranscript(target, {
+      messages ? { refresh: () => ({ messages, positions: [0], reason: "" }) } : target ? new UnmanagedTranscript(target, {
         home: options?.home ?? homedir(),
         env: options?.env ?? this.#options.panel?.env ?? process.env,
         peers: this.#rawSnapshot?.workspaces.flatMap((workspace) => workspace.sessions.flatMap((row) => row.unmanagedProcess ? [row.unmanagedProcess] : [])) ?? [],

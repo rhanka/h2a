@@ -45,14 +45,6 @@ function rowOf(rows: readonly Row[], { message, at }: Place): number {
   return rows[row]?.message === message ? row : row + 1;
 }
 
-/** Messages dropped at the head between two reads. The last one may have been completed in place. */
-function dropped(before: readonly string[], after: readonly string[]): number {
-  for (let count = 0; count < before.length; count += 1) {
-    if (before.slice(count, -1).every((message, index) => message === after[index])) return count;
-  }
-  return before.length;
-}
-
 /**
  * Local screen only. The transcript view owns no transport or input queue.
  * A transcript reads as a terminal: it sits at the bottom and follows new
@@ -66,6 +58,7 @@ export class UnmanagedTranscriptView {
   /** Where the reader stopped; undefined at the end of a transcript or the start of a document. */
   #anchor: Place | undefined;
   #messages: readonly string[] = [];
+  #positions: readonly number[] = [];
   #lines: Row[] = [];
   #rendered = "";
   #version = 0;
@@ -96,18 +89,26 @@ export class UnmanagedTranscriptView {
     if (this.#disposed || area.cols <= 0 || area.rows <= 0) return;
     const result = this.reader?.refresh(now);
     const messages = result?.messages ?? [];
+    const positions = result?.positions ?? [];
     if (messages !== this.#messages || area.cols !== this.#area?.cols) {
       if (this.#anchor && messages !== this.#messages) {
-        const message = this.#anchor.message - dropped(this.#messages, messages);
-        this.#anchor = message < 0 ? { message: 0, at: -1 } : { message, at: this.#anchor.at };
+        // The same message, or the first one kept after it.
+        const position = this.#positions[this.#anchor.message] ?? 0;
+        const next = positions.findIndex((candidate) => candidate >= position);
+        const message = next < 0 ? messages.length : next;
+        this.#anchor = { message, at: positions[message] === position ? this.#anchor.at : -1 };
       }
       this.#lines = wrap(messages, area.cols);
       this.#messages = messages;
+      this.#positions = positions;
     }
     const page = Math.max(1, area.rows - 2);
     const end = Math.max(0, this.#lines.length - page);
-    this.#top = Math.min(end, this.#anchor ? rowOf(this.#lines, this.#anchor) : this.document ? 0 : end);
+    const wanted = this.#anchor ? rowOf(this.#lines, this.#anchor) : this.document ? 0 : end;
+    this.#top = Math.min(end, wanted);
+    // At the end a transcript follows; a document holds the row it was moved to.
     if (!this.document && this.#top === end) this.#anchor = undefined;
+    else if (wanted > end) this.#anchor = this.#lines[this.#top];
     const reason = result?.reason || this.fallback;
     const body = this.#lines.length
       ? this.#lines.slice(this.#top, this.#top + page).map((row) => row.text)
