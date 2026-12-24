@@ -95,16 +95,15 @@ describe("unmanaged transcript sources", () => {
     if (tool === "agy") write(join(home, ".gemini/tmp/grove/.project_root"), cwd);
     write(data.path, jsonl(...data.header, data.toolCall, data.newest));
     const initial = reader.refresh(1_000);
-    expect(initial.messages[0]).toBe("Assistant · Orchard checked");
-    expect(initial.messages.at(-1)).toBe("User · Check the orchard");
-    expect(initial.messages.some((entry) => entry.includes("Tool · inspect"))).toBe(true);
+    // Oldest first, as in the file.
+    expect(initial.messages).toEqual(["User · Check the orchard", expect.stringContaining("Tool · inspect"), "Assistant · Orchard checked"]);
     expect(initial.messages.join("\n")).not.toContain("private tool argument");
     expect(reader.refresh(1_100).messages).toBe(initial.messages);
     const later = JSON.stringify(data.later);
     appendFileSync(data.path, later.slice(0, -2));
     expect(reader.refresh(1_200).messages).toEqual(initial.messages);
     appendFileSync(data.path, later.slice(-2) + "\n");
-    expect(reader.refresh(1_300).messages[0]).toBe("Assistant · Water due");
+    expect(reader.refresh(1_300).messages).toEqual([...initial.messages, "Assistant · Water due"]);
   });
 
   it("only opens a Claude child transcript with the exact parent ID, agent ID and cwd", () => {
@@ -204,9 +203,9 @@ describe("unmanaged transcript sources", () => {
       };
       add.run(0, 14, step(19, 2, "Check the orchard"));
       add.run(1, 21, Buffer.from("private tool arguments"));
-      expect(reader.refresh(0).messages).toEqual(["Tool · run_command", "User · Check the orchard"]);
+      expect(reader.refresh(0).messages).toEqual(["User · Check the orchard", "Tool · run_command"]);
       add.run(2, 15, step(20, 1, "The cedar is healthy"));
-      expect(reader.refresh(250).messages).toEqual(["Assistant · The cedar is healthy", "Tool · run_command", "User · Check the orchard"]);
+      expect(reader.refresh(250).messages).toEqual(["User · Check the orchard", "Tool · run_command", "Assistant · The cedar is healthy"]);
     } finally { db.close(); }
   });
 
@@ -252,10 +251,10 @@ describe("unmanaged transcript sources", () => {
     write(join(base, "fdinfo", "1"), "flags:\t0100001\n");
     expect(reader.refresh(1_000).messages).toEqual(["Initial update"]);
     appendFileSync(output, "Second update\n");
-    expect(reader.refresh(1_300).messages).toEqual(["Second update", "Initial update"]);
+    expect(reader.refresh(1_300).messages).toEqual(["Initial update", "Second update"]);
     rmSync(join(base, "fd", "1"));
     symlinkSync("/dev/null", join(base, "fd", "1"));
-    expect(reader.refresh(1_600).messages).toEqual(["Second update", "Initial update"]);
+    expect(reader.refresh(1_600).messages).toEqual(["Initial update", "Second update"]);
   });
 
   it("rejects files outside the transcript store even through a symlinked parent", () => {
