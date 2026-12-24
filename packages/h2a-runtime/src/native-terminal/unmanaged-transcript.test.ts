@@ -272,7 +272,10 @@ describe("unmanaged transcript sources", () => {
       add.run(2, 15, step(20, 1, "The cedar is healthy"));
       expect(reader.refresh(250).messages).toEqual(["User · Check the orchard", "Tool · run_command", "Assistant · The cedar is healthy"]);
       // Past the limit, a message keeps its position: the step index.
+      // One transaction: a commit per row can exceed the test timeout on a slow disk.
+      db.exec("BEGIN");
       for (let idx = 3; idx < 250; idx += 1) add.run(idx, 21, null);
+      db.exec("COMMIT");
       const { messages, positions } = reader.refresh(500);
       expect([messages.length, positions.length, positions[0], positions.at(-1)]).toEqual([240, 240, 10, 249]);
     } finally { db.close(); }
