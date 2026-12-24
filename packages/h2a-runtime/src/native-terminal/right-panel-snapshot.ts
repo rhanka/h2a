@@ -60,6 +60,7 @@ import {
   isManagedLocalKind,
   loadRegistry,
   ownerStoppedRestartIdentity,
+  resolveRegistryPath,
   type RawRow,
   type RegistryEntry,
 } from "../registry.js";
@@ -985,6 +986,73 @@ function readBoundedUtf8(filePath: string, maxBytes = BOUNDED_READ_MAX_BYTES): s
   }
 }
 
+/** Longest uninterrupted slice of a store sweep before pending input is served. */
+const STORE_SWEEP_SLICE_MS = 8;
+/** A directory changed this recently may still change within one mtime tick. */
+const STORE_DIR_SETTLED_MS = 2_000;
+/** Bound on trusting a directory mtime alone: its files are re-checked (stat) this often. */
+const STORE_DIR_RECHECK_MS = 30_000;
+
+/** Yields to the event loop whenever the current slice of a sweep is spent. */
+function sweepYielder(): () => Promise<void> {
+  let sliceStart = performance.now();
+  return async () => {
+    if (performance.now() - sliceStart < STORE_SWEEP_SLICE_MS) return;
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    sliceStart = performance.now();
+  };
+}
+
+/** Identity of a file or directory state; undefined when it cannot be read. */
+function pathStamp(path: string): { stamp: string; mtimeMs: number } | undefined {
+  try {
+    const st = statSync(path, { bigint: true });
+    return {
+      stamp: `${st.dev}:${st.ino}:${st.size}:${st.mtimeNs}:${st.ctimeNs}`,
+      mtimeMs: Number(st.mtimeNs / 1_000_000n),
+    };
+  } catch {
+    return undefined;
+  }
+}
+
+/** Last value derived from each file, kept for as long as the file is unchanged. */
+class FileValueCache<T> {
+  readonly #values = new Map<string, { stamp: string; value: T }>();
+  read(path: string, load: () => T): T {
+    const before = pathStamp(path);
+    const cached = this.#values.get(path);
+    if (before !== undefined && cached?.stamp === before.stamp) return cached.value;
+    const value = load();
+    // Keep only what was read from one settled state of the file.
+    if (
+      before !== undefined &&
+      Date.now() - before.mtimeMs >= STORE_DIR_SETTLED_MS &&
+      pathStamp(path)?.stamp === before.stamp
+    ) {
+      this.#values.set(path, { stamp: before.stamp, value });
+    } else {
+      this.#values.delete(path);
+    }
+    return value;
+  }
+}
+
+const registryReadCache = new FileValueCache<ReturnType<typeof loadRegistry>>();
+const instanceRolesCache = new FileValueCache<Map<string, string>>();
+const mcpAttestationsCache = new FileValueCache<ReturnType<typeof readMcpAttestationsFromStore>>();
+
+/** The registry parsed once per file state (the snapshot only reads it). */
+function loadRegistryCached(path: string = resolveRegistryPath()): ReturnType<typeof loadRegistry> {
+  return registryReadCache.read(path, () => loadRegistry(path));
+}
+
+function readMcpAttestationsCached(h2aRoot: string | undefined): ReturnType<typeof readMcpAttestationsFromStore> {
+  if (!h2aRoot) return readMcpAttestationsFromStore(h2aRoot);
+  return mcpAttestationsCache.read(join(h2aRoot, "registry", "mcp-delegations.jsonl"), () =>
+    readMcpAttestationsFromStore(h2aRoot));
+}
+
 /**
  * Test seam: the presence reader is the single place that decides whether a
  * presence row belongs to THIS boot. Exported so a unit test can drive it with
@@ -1049,10 +1117,14 @@ function readPortfoliosConductorConvIdsCached(home: string): Set<string> {
   return result;
 }
 
-function readInstanceRolesFromStore(h2aRoot: string | undefined): Map<string, string> {
-  const map = new Map<string, string>();
-  if (!h2aRoot) return map;
+function readInstanceRolesFromStore(h2aRoot: string | undefined): ReadonlyMap<string, string> {
+  if (!h2aRoot) return new Map();
   const instancesPath = join(h2aRoot, "registry", "instances.jsonl");
+  return instanceRolesCache.read(instancesPath, () => parseInstanceRoles(instancesPath));
+}
+
+function parseInstanceRoles(instancesPath: string): Map<string, string> {
+  const map = new Map<string, string>();
   const text = readBoundedUtf8(instancesPath);
   if (text === undefined) return map;
   for (const line of text.split("\n")) {
@@ -1112,6 +1184,9 @@ export function projectWorkspaceAssignments(group: LayoutGroup | undefined): Pic
   return workspaceAssignments.length > 0 ? { workspaceAssignments } : {};
 }
 
+/** Presence texts by directory, each kept while its file is unchanged. */
+const presenceTextCache = new Map<string, Map<string, { stamp: string; text: string | undefined }>>();
+
 async function readPresenceWorkRecords(
   h2aRoot: string | undefined,
   nowMs: number,
@@ -1139,14 +1214,27 @@ async function readPresenceWorkRecords(
       // Bound outstanding reads while yielding for input and detach during a
       // sweep of the shared store, which can contain thousands of stale rows.
       const batchSize = 32;
+      const known = presenceTextCache.get(presenceDir);
+      const kept = new Map<string, { stamp: string; text: string | undefined }>();
+      const yieldIfSpent = sweepYielder();
       for (let offset = 0; offset < files.length && !signal?.aborted; offset += batchSize) {
+        await yieldIfSpent();
         const batch = await Promise.all(files.slice(offset, offset + batchSize).map(async (file) => {
+          // Heartbeats replace their file: an unchanged stamp is an unchanged row.
+          const stamp = pathStamp(join(presenceDir, file))?.stamp;
+          const hit = known?.get(file);
+          if (stamp !== undefined && hit?.stamp === stamp) {
+            kept.set(file, hit);
+            return hit.text;
+          }
           try {
             const handle = await open(join(presenceDir, file), "r");
             try {
               const buffer = Buffer.allocUnsafe(BOUNDED_READ_MAX_BYTES + 1);
               const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
-              return bytesRead <= BOUNDED_READ_MAX_BYTES ? buffer.toString("utf8", 0, bytesRead) : undefined;
+              const text = bytesRead <= BOUNDED_READ_MAX_BYTES ? buffer.toString("utf8", 0, bytesRead) : undefined;
+              if (stamp !== undefined) kept.set(file, { stamp, text });
+              return text;
             } finally {
               await handle.close();
             }
@@ -1242,6 +1330,7 @@ async function readPresenceWorkRecords(
           }
         }
       }
+      if (!signal?.aborted) presenceTextCache.set(presenceDir, kept);
     } catch {
       degraded = true;
     }
@@ -2748,21 +2837,94 @@ function extractH2aQuestionText(body: Record<string, unknown>): string {
   return "(h2a question)";
 }
 
+type InboxQuestion = Readonly<{
+  id: string;
+  title: string;
+  createdAt: string;
+  actorInstance?: string | undefined;
+  scope?: string | undefined;
+}>;
+/** What one envelope file contributes: nothing, a question, or an unreadable mark. */
+type InboxFileFact = Readonly<{ degraded?: true; question?: InboxQuestion }>;
+type InboxDirFacts = {
+  stamp: string;
+  settled: boolean;
+  checkedAt: number;
+  files: Map<string, { stamp: string; fact: InboxFileFact }>;
+};
+/** Facts of each inbox root, by recipient directory. */
+const inboxFactsCache = new Map<string, Map<string, InboxDirFacts>>();
+
+function inboxFileFact(text: string | undefined, recipientDir: string): InboxFileFact {
+  if (text === undefined) return { degraded: true };
+  try {
+    const env = JSON.parse(text) as {
+      protocol?: unknown;
+      id?: unknown;
+      type?: unknown;
+      actor?: { instance?: unknown; role?: unknown; scope?: unknown };
+      target?: { instance?: unknown; role?: unknown; scope?: unknown };
+      body?: unknown;
+      createdAt?: unknown;
+    };
+    if (
+      env.protocol !== "sentropic.h2a" ||
+      typeof env.id !== "string" ||
+      env.id.length === 0 ||
+      typeof env.type !== "string" ||
+      !env.body ||
+      typeof env.body !== "object" ||
+      Array.isArray(env.body) ||
+      typeof env.createdAt !== "string" ||
+      !Number.isFinite(Date.parse(env.createdAt))
+    ) {
+      return { degraded: true };
+    }
+    const body = env.body as Record<string, unknown>;
+    const isEscalate = env.type === "escalate";
+    const isQuestionBody =
+      body.kind === "question" ||
+      body.type === "question" ||
+      env.type === "question";
+    const addressedToOwner =
+      OWNER_INBOX_DIR_RE.test(recipientDir) ||
+      env.target?.role === "PRINCIPAL" ||
+      (typeof env.target?.instance === "string" &&
+        OWNER_INSTANCE_RE.test(env.target.instance));
+    if (!isEscalate && !(isQuestionBody && addressedToOwner)) return {};
+    return {
+      question: {
+        id: env.id,
+        title: extractH2aQuestionText(body),
+        createdAt: env.createdAt,
+        ...(typeof env.actor?.instance === "string" ? { actorInstance: env.actor.instance } : {}),
+        ...(typeof env.actor?.scope === "string" && env.actor.scope.trim()
+          ? { scope: env.actor.scope.trim() }
+          : {}),
+      },
+    };
+  } catch {
+    return { degraded: true };
+  }
+}
+
 /**
  * Read-only scan of `<h2aRoot>/inbox/` for h2a-message question sources
  * (`PANEL §4.3`, `PANEL:451`, `14-L1.md` Étape 3):
  * - Admits `escalate` envelopes and owner-addressed `question` envelopes.
  * - Zero writes, bounded 64 KiB reads, deduplicated by envelope id.
  * - Matches `actor.instance` to a unique live session without guessing.
+ * - Reads each envelope once: envelopes are published by rename and removed by
+ *   unlink, so an unchanged directory holds unchanged envelopes.
  */
-function readH2aMessageQuestions(
+async function readH2aMessageQuestions(
   h2aRoot: string | undefined,
   liveCandidates: readonly {
     readonly id: string;
     readonly project: string;
     readonly instances: readonly string[];
   }[],
-): { questions: RightPanelDecision[]; degraded: boolean } {
+): Promise<{ questions: RightPanelDecision[]; degraded: boolean }> {
   if (!h2aRoot || !existsSync(h2aRoot)) {
     return { questions: [], degraded: false };
   }
@@ -2773,6 +2935,9 @@ function readH2aMessageQuestions(
   const seenIds = new Set<string>();
   const questions: RightPanelDecision[] = [];
   let degraded = false;
+  const knownDirs = inboxFactsCache.get(inboxRoot);
+  const keptDirs = new Map<string, InboxDirFacts>();
+  const yieldIfSpent = sweepYielder();
 
   try {
     const dirEntries = readdirSync(inboxRoot, { withFileTypes: true });
@@ -2780,96 +2945,78 @@ function readH2aMessageQuestions(
       if (!entry.isDirectory()) continue;
       const recipientDir = entry.name;
       const dirPath = join(inboxRoot, recipientDir);
-      let files: string[];
-      try {
-        files = readdirSync(dirPath);
-      } catch {
-        degraded = true;
-        continue;
-      }
-      for (const file of files) {
-        if (!file.endsWith(".json")) continue;
-        const text = readBoundedUtf8(join(dirPath, file));
-        if (text === undefined) {
+      await yieldIfSpent();
+      const known = knownDirs?.get(recipientDir);
+      const dirStamp = pathStamp(dirPath);
+      const nowMs = Date.now();
+      let facts: InboxDirFacts;
+      if (
+        known !== undefined &&
+        known.settled &&
+        known.stamp === dirStamp?.stamp &&
+        nowMs - known.checkedAt < STORE_DIR_RECHECK_MS
+      ) {
+        facts = known;
+      } else {
+        let files: string[];
+        try {
+          files = readdirSync(dirPath);
+        } catch {
           degraded = true;
           continue;
         }
-        try {
-          const env = JSON.parse(text) as {
-            protocol?: unknown;
-            id?: unknown;
-            type?: unknown;
-            actor?: { instance?: unknown; role?: unknown; scope?: unknown };
-            target?: { instance?: unknown; role?: unknown; scope?: unknown };
-            body?: unknown;
-            createdAt?: unknown;
-          };
-          if (
-            env.protocol !== "sentropic.h2a" ||
-            typeof env.id !== "string" ||
-            env.id.length === 0 ||
-            typeof env.type !== "string" ||
-            !env.body ||
-            typeof env.body !== "object" ||
-            Array.isArray(env.body) ||
-            typeof env.createdAt !== "string" ||
-            !Number.isFinite(Date.parse(env.createdAt))
-          ) {
-            degraded = true;
-            continue;
-          }
-          if (seenIds.has(env.id)) continue;
-
-          const body = env.body as Record<string, unknown>;
-          const isEscalate = env.type === "escalate";
-          const isQuestionBody =
-            body.kind === "question" ||
-            body.type === "question" ||
-            env.type === "question";
-          const addressedToOwner =
-            OWNER_INBOX_DIR_RE.test(recipientDir) ||
-            env.target?.role === "PRINCIPAL" ||
-            (typeof env.target?.instance === "string" &&
-              OWNER_INSTANCE_RE.test(env.target.instance));
-
-          if (!isEscalate && !(isQuestionBody && addressedToOwner)) {
-            continue;
-          }
-
-          seenIds.add(env.id);
-          const title = extractH2aQuestionText(body);
-          const actorInstance =
-            typeof env.actor?.instance === "string" ? env.actor.instance : undefined;
-          let sessionId: string | undefined;
-          let workspace: string | undefined =
-            typeof env.actor?.scope === "string" && env.actor.scope.trim()
-              ? env.actor.scope.trim()
-              : undefined;
-          if (actorInstance) {
-            const matches = liveCandidates.filter(
-              (c) => c.id === actorInstance || c.instances.includes(actorInstance),
-            );
-            if (matches.length === 1) {
-              sessionId = matches[0]!.id;
-              workspace = matches[0]!.project;
-            }
-          }
-          questions.push({
-            id: env.id,
-            title,
-            kind: "question",
-            outcome: "pending",
-            source: "h2a-message",
-            createdAt: env.createdAt,
-            ...(sessionId ? { sessionId } : {}),
-            ...(workspace ? { workspace } : {}),
-            revisionKey: `h2a-msg:${env.id}:${env.createdAt}:${title}`,
-          });
-        } catch {
-          degraded = true;
+        facts = {
+          stamp: dirStamp?.stamp ?? "",
+          settled: dirStamp !== undefined && nowMs - dirStamp.mtimeMs >= STORE_DIR_SETTLED_MS,
+          checkedAt: nowMs,
+          files: new Map(),
+        };
+        for (const file of files) {
+          if (!file.endsWith(".json")) continue;
+          await yieldIfSpent();
+          const path = join(dirPath, file);
+          const stamp = pathStamp(path)?.stamp ?? "";
+          const hit = known?.files.get(file);
+          facts.files.set(
+            file,
+            hit !== undefined && stamp !== "" && hit.stamp === stamp
+              ? hit
+              : { stamp, fact: inboxFileFact(readBoundedUtf8(path), recipientDir) },
+          );
         }
       }
+      keptDirs.set(recipientDir, facts);
+      for (const { fact } of facts.files.values()) {
+        if (fact.degraded) degraded = true;
+        const question = fact.question;
+        if (question === undefined || seenIds.has(question.id)) continue;
+        seenIds.add(question.id);
+        let sessionId: string | undefined;
+        let workspace = question.scope;
+        const actorInstance = question.actorInstance;
+        if (actorInstance) {
+          const matches = liveCandidates.filter(
+            (c) => c.id === actorInstance || c.instances.includes(actorInstance),
+          );
+          if (matches.length === 1) {
+            sessionId = matches[0]!.id;
+            workspace = matches[0]!.project;
+          }
+        }
+        questions.push({
+          id: question.id,
+          title: question.title,
+          kind: "question",
+          outcome: "pending",
+          source: "h2a-message",
+          createdAt: question.createdAt,
+          ...(sessionId ? { sessionId } : {}),
+          ...(workspace ? { workspace } : {}),
+          revisionKey: `h2a-msg:${question.id}:${question.createdAt}:${question.title}`,
+        });
+      }
     }
+    inboxFactsCache.set(inboxRoot, keptDirs);
   } catch {
     degraded = true;
   }
@@ -3537,6 +3684,8 @@ export function resolveUnpinnedLiveSession(args: {
   configuredProjects?: ReadonlySet<string>;
   nativeInventory: NativeInventory<NativeInventoryClient>;
   tmuxView: HostViewSnapshot["tmux"];
+  /** Boot id already read by the caller (absent: read for this row). */
+  currentBootId?: string | undefined;
 }): { id: string; project: string; controlled: boolean } | undefined {
   const { entry } = args;
   if (!isManagedLocalKind(entry.kind)) return undefined;
@@ -3545,7 +3694,8 @@ export function resolveUnpinnedLiveSession(args: {
     entry.delegatorInstance !== undefined ||
     entry.delegatorTmuxSession !== undefined ||
     entry.parent !== undefined ||
-    entry.role === "job" || entry.endedAt !== undefined || isEntryStoppedByOwner(entry)
+    entry.role === "job" || entry.endedAt !== undefined ||
+    isEntryStoppedByOwner(entry, { currentBootId: args.currentBootId })
   ) {
     return undefined;
   }
@@ -3667,7 +3817,7 @@ export async function buildLiveRightPanelSnapshot(
     groups: sortLayoutGroups(rawLayoutCfg.groups),
   };
 
-  const registryRead = loadRegistry(opts.registryPath);
+  const registryRead = loadRegistryCached(opts.registryPath);
   if (registryRead.state === "unknown") {
     degraded = true;
   }
@@ -3893,6 +4043,7 @@ export async function buildLiveRightPanelSnapshot(
             configuredProjects: consultGroupedProjects,
             nativeInventory,
             tmuxView,
+            currentBootId,
           });
           if (!live || unpinnedSeen.has(live.id)) continue;
           unpinnedSeen.add(live.id);
@@ -3975,7 +4126,7 @@ export async function buildLiveRightPanelSnapshot(
 
         // L2 in consultation (`--lazy`) mode: read-only incremental sub-agent
         // projection off the input thread for live conductors (0 launches).
-        const consultMcpAttestations = readMcpAttestationsFromStore(h2aRootConsult);
+        const consultMcpAttestations = readMcpAttestationsCached(h2aRootConsult);
         const consultSubagentProjection = await readSubagentRegistryProjection(
           h2aRootConsult,
           opts.subagentProjector,
@@ -4132,7 +4283,7 @@ export async function buildLiveRightPanelSnapshot(
         };
 
         const consultTrackCache = opts.trackCache ?? new TrackJournalCache({ env });
-        const consultH2aQuestions = readH2aMessageQuestions(
+        const consultH2aQuestions = await readH2aMessageQuestions(
           h2aRootConsult,
           consultCandidates,
         );
@@ -4482,6 +4633,7 @@ export async function buildLiveRightPanelSnapshot(
       evidence,
       liveView,
       registryUnreadable,
+      currentBootId,
     ).filter(isRestorableDiscoveredSession);
 
     const h2aRoot = resolvePanelH2aRoot(home, opts.h2aRoot ?? env.H2A_ROOT);
@@ -4648,6 +4800,7 @@ export async function buildLiveRightPanelSnapshot(
         configuredProjects: stationConfiguredProjects,
         nativeInventory,
         tmuxView,
+        currentBootId,
       });
       if (!live || seenSessionIds.has(live.id)) continue;
       seenSessionIds.add(live.id);
@@ -4808,11 +4961,11 @@ export async function buildLiveRightPanelSnapshot(
         : await readTrackBatch(trackSources);
 
     // h2a-message question sources (`PANEL §4.3`, `PANEL:451`, L1 Étape 3).
-    const h2aQuestions = readH2aMessageQuestions(h2aRoot, liveCandidates);
+    const h2aQuestions = await readH2aMessageQuestions(h2aRoot, liveCandidates);
     if (h2aQuestions.degraded) degraded = true;
 
     // F9-provenanced delegated executions and L2 sub-agents per live parent session.
-    const mcpAttestations = readMcpAttestationsFromStore(h2aRoot);
+    const mcpAttestations = readMcpAttestationsCached(h2aRoot);
     const subagentProjection = await readSubagentRegistryProjection(
       h2aRoot,
       opts.subagentProjector,
@@ -5274,15 +5427,10 @@ export async function buildLiveRightPanelSnapshot(
 
     const maxAgeMs = layoutCfg.maxAgeHours * 3600 * 1000;
     if (progressive === undefined) {
+      // The transcript walk yields: it never holds back a keystroke.
       const scanned =
         opts.scanCache !== undefined
-          ? opts.scanCache.read(
-              nowMs,
-              maxAgeMs,
-              home,
-              opts.scanReader ?? discoverSessions,
-              partition,
-            )
+          ? await opts.scanCache.readAsync(nowMs, maxAgeMs, home, opts.scanReader, partition)
           : [];
       const restorableResult = computeRestorable(scanned);
       const snap = assemblePassSnapshot(initialTrackResults, restorableResult, undefined);
@@ -5542,6 +5690,11 @@ export class RightPanelSnapshotRefresher {
 
   getSnapshot(): RightPanelSnapshot {
     return this.#snapshot;
+  }
+
+  /** Hold a snapshot shown outside a load (progressive hydration) as the current one. */
+  adopt(snapshot: RightPanelSnapshot): void {
+    if (!this.#disposed) this.#snapshot = snapshot;
   }
 
   /** Record all currently-known pending decisions as seen when the panel opens. */

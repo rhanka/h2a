@@ -170,7 +170,7 @@ export function discoverSessions(
         // worktree is not collapsed into its repository root by the lossy
         // slash→dash directory encoding. Old transcripts retain the prior
         // direct-child fallback when no cwd is available.
-        const meta = firstLineJson(file);
+        const meta = transcriptHead(file, st);
         const transcriptCwd = meta?.cwd ?? meta?.payload?.cwd;
         const cwd =
           typeof transcriptCwd === "string" && transcriptCwd.startsWith(`${src}/`)
@@ -200,7 +200,7 @@ export function discoverSessions(
       if (!base.startsWith("rollout-") || !base.endsWith(".jsonl")) continue;
       const st = safeStat(file);
       if (!st || st.mtimeMs < cutoff) continue;
-      const meta = firstLineJson(file);
+      const meta = transcriptHead(file, st);
       const cwd: string | undefined = meta?.payload?.cwd;
       const id: string | undefined = meta?.payload?.id;
       if (!cwd || !id || !cwd.startsWith(`${src}/`)) continue;
@@ -261,7 +261,7 @@ export async function discoverSessionsAsync(
         const file = join(dir, f);
         const st = safeStat(file);
         if (!st || st.mtimeMs < cutoff) continue;
-        const meta = firstLineJson(file);
+        const meta = transcriptHead(file, st);
         const transcriptCwd = meta?.cwd ?? meta?.payload?.cwd;
         const cwd =
           typeof transcriptCwd === "string" && transcriptCwd.startsWith(`${src}/`)
@@ -291,7 +291,7 @@ export async function discoverSessionsAsync(
       await maybeYield();
       const st = safeStat(file);
       if (!st || st.mtimeMs < cutoff) continue;
-      const meta = firstLineJson(file);
+      const meta = transcriptHead(file, st);
       const cwd: string | undefined = meta?.payload?.cwd;
       const id: string | undefined = meta?.payload?.id;
       if (!cwd || !id || !cwd.startsWith(`${src}/`)) continue;
@@ -382,7 +382,7 @@ export async function discoverSessionsForProjectsAsync(
         const file = join(dir, f);
         const st = safeStat(file);
         if (!st || st.mtimeMs < cutoff) continue;
-        const meta = firstLineJson(file);
+        const meta = transcriptHead(file, st);
         const transcriptCwd = meta?.cwd ?? meta?.payload?.cwd;
         const cwd =
           typeof transcriptCwd === "string" && transcriptCwd.startsWith(`${src}/`)
@@ -502,6 +502,8 @@ export function registrySessions(
   evidence: LegacySessionEvidence = legacySessionEvidence(home),
   liveView?: ManagedLiveLookup,
   unreadable: readonly RawRow[] = [],
+  // Read once here: without it every row re-reads the kernel boot id.
+  currentBootId: string | undefined = readBootId(),
 ): DiscoveredSession[] {
   return registrySessionsPure(
     home,
@@ -510,15 +512,35 @@ export function registrySessions(
     evidence,
     liveView,
     unreadable,
+    currentBootId,
   ).sessions;
 }
 
-function safeStat(p: string): { mtimeMs: number } | undefined {
+function safeStat(p: string): { mtimeMs: number; size: number } | undefined {
   try {
     return statSync(p);
   } catch {
     return undefined;
   }
+}
+
+type TranscriptHead = { cwd?: any; payload?: { cwd?: any; id?: any } } | undefined;
+const transcriptHeads = new Map<string, { size: number; mtimeMs: number; head: TranscriptHead }>();
+const TRANSCRIPT_HEADS_MAX = 32_768;
+
+/** Working directory and id of a transcript's first line, read once per file state. */
+function transcriptHead(file: string, st: { mtimeMs: number; size: number }): TranscriptHead {
+  const cached = transcriptHeads.get(file);
+  if (cached !== undefined && cached.size === st.size && cached.mtimeMs === st.mtimeMs) {
+    return cached.head;
+  }
+  const meta = firstLineJson(file);
+  const head: TranscriptHead = meta
+    ? { cwd: meta.cwd, payload: { cwd: meta.payload?.cwd, id: meta.payload?.id } }
+    : undefined;
+  if (transcriptHeads.size >= TRANSCRIPT_HEADS_MAX) transcriptHeads.clear();
+  transcriptHeads.set(file, { size: st.size, mtimeMs: st.mtimeMs, head });
+  return head;
 }
 
 function firstLineJson(file: string): any {
