@@ -6165,6 +6165,7 @@ class Station {
       messages ? (fr ? "PgDn / molette bas : suite · Échap : retour" : "PgDn / wheel down: next · Esc: back")
         : fr ? "PgUp / molette haut : anciens · Échap : retour" : "PgUp / wheel up: older · Esc: back",
       (frame) => { if (!this.#ended) this.#stdout.write(frame); },
+      messages !== undefined,
     );
     this.#redecorate();
     this.#refreshTranscript(true);
@@ -6185,8 +6186,7 @@ class Station {
   #scrollTranscript(lines: number): void {
     if (!this.#transcript) return;
     this.#clearSessionSelection();
-    // A document reads top-down: the wheel and the page keys are not reversed as for a transcript.
-    this.#transcript.scroll(this.#transcript.id.startsWith("markdown:") ? -lines : lines);
+    this.#transcript.scroll(lines);
     this.#refreshTranscript(true);
   }
 

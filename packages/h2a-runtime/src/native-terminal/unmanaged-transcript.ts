@@ -662,6 +662,7 @@ export class UnmanagedTranscript {
 
   constructor(readonly target: TranscriptTarget, readonly options: TranscriptEnvironment) {}
 
+  /** Messages in conversation order: oldest first. */
   refresh(now: number): { messages: readonly string[]; reason: string } {
     const processRow = "process" in this.target ? this.target.process : undefined;
     const valid = () => !processRow || currentProcess(processRow, this.options.proc ?? "/proc");
@@ -682,7 +683,7 @@ export class UnmanagedTranscript {
       if (next && valid()) {
         if (next !== this.#tail) {
           this.#tail = next;
-          if (next.messages.length) this.#last = [...next.messages].reverse();
+          if (next.messages.length) this.#last = next.messages;
         }
         return { messages: this.#last, reason: next.messages.length ? "" : "no readable messages yet" };
       }
@@ -718,7 +719,7 @@ export class UnmanagedTranscript {
       }
       const retained = [...this.#agySteps].slice(-MAX_MESSAGES);
       this.#agySteps = new Map(retained);
-      if (retained.length) this.#last = retained.reverse().map(([, message]) => message);
+      if (retained.length) this.#last = retained.map(([, message]) => message);
       this.#agyStamp = result.stamp;
     }
     return { messages: this.#last, reason: this.#agySteps.size ? "" : "no readable messages yet" };
