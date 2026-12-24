@@ -9,10 +9,13 @@ const entries = (from: number, to: number) => Array.from({ length: to - from }, 
 /** The view, and the outer terminal it paints. */
 async function open(initial: readonly string[], document = false) {
   let messages = initial;
+  let first = 0;
   let cols = 20;
   let rows = ROWS;
   let frames = "";
-  const view = new UnmanagedTranscriptView("fixture", { refresh: () => ({ messages, reason: "" }) },
+  const view = new UnmanagedTranscriptView("fixture", {
+    refresh: () => ({ messages, positions: messages.map((_, index) => first + index), reason: "" }),
+  },
     "none", "banner", "footer", (frame) => { frames += frame; }, document);
   const Ctor = await loadHeadlessTerminal();
   const outer = new Ctor({ cols: 40, rows: 20, scrollback: 0, allowProposedApi: true });
@@ -31,7 +34,8 @@ async function open(initial: readonly string[], document = false) {
   };
   return {
     view, screen,
-    set: (next: readonly string[]) => { messages = next; },
+    /** `dropped`: messages gone from the head since the start. */
+    set: (next: readonly string[], dropped = 0) => { messages = next; first = dropped; },
     resize: (nextCols: number, nextRows = rows) => { cols = nextCols; rows = nextRows; },
   };
 }
@@ -47,7 +51,7 @@ describe("read-only transcript view", () => {
     expect(await screen()).toEqual(["", "entry 7", "", "entry 8", "", "entry 9"]);
     set(entries(0, 11));
     expect((await screen()).at(-1)).toBe("entry 10");
-    set(entries(2, 12));
+    set(entries(2, 12), 2);
     expect((await screen()).at(-1)).toBe("entry 11");
   });
 
@@ -76,11 +80,27 @@ describe("read-only transcript view", () => {
     expect(before).toEqual(["", "c", "", "Tool · Bash", "", "d"]);
     set([...same, "Tool · Bash", "f"]);
     expect(await screen()).toEqual(before);
-    set([...same.slice(3), "Tool · Bash", "f", "g"]);
+    set([...same.slice(3), "Tool · Bash", "f", "g"], 3);
     expect(await screen()).toEqual(before);
     // The last message completed in place moves nothing above it.
-    set([...same.slice(3), "Tool · Bash", "f", "g, completed", "h"]);
+    set([...same.slice(3), "Tool · Bash", "f", "g, completed", "h"], 3);
     expect(await screen()).toEqual(before);
+  });
+
+  it("keeps its place among equal messages, whatever was dropped", async () => {
+    const calls = (count: number) => Array<string>(count).fill("Tool · Bash");
+    const { view, screen, set } = await open(calls(20));
+    await screen();
+    view.scroll(20); // first row: the blank one above message 7
+    await screen();
+    set(calls(20), 4);
+    await screen();
+    set([...calls(18), "entry 22", "entry 23"], 4);
+    await screen();
+    view.scroll(-20); // ten messages down: 17, 18, 19
+    expect(await screen()).toEqual(["", "Tool · Bash", "", "Tool · Bash", "", "Tool · Bash"]);
+    view.scroll(-6); // 20, 21, then the first new text
+    expect(await screen()).toEqual(["", "Tool · Bash", "", "Tool · Bash", "", "entry 22"]);
   });
 
   it("goes to the oldest retained row once the rows on screen are dropped", async () => {
@@ -88,7 +108,7 @@ describe("read-only transcript view", () => {
     await screen();
     view.scroll(1_000);
     await screen();
-    set(entries(5, 15));
+    set(entries(5, 15), 5);
     expect((await screen())[0]).toBe("entry 5");
   });
 
@@ -112,6 +132,22 @@ describe("read-only transcript view", () => {
     expect(await screen()).toEqual(["", "entry 8", "", "entry 9"]);
     resize(30, 10);
     expect((await screen()).at(-1)).toBe("entry 9");
+  });
+
+  it("keeps the rows of a document that a greater height moved, across a later change of width", async () => {
+    const lines = Array.from({ length: 14 }, (_, i) => `line ${i}`);
+    const { view, screen, resize } = await open([lines.join("\n")], true);
+    await screen();
+    view.scroll(-100);
+    expect(await screen()).toEqual(lines.slice(8));
+    resize(20, 14);
+    expect(await screen()).toEqual(lines.slice(2));
+    resize(30, 8);
+    expect(await screen()).toEqual(lines.slice(2, 8));
+    resize(20, 18);
+    expect((await screen()).slice(0, 14)).toEqual(lines);
+    resize(30, 8);
+    expect(await screen()).toEqual(lines.slice(0, 6));
   });
 
   it("keeps a document at its top, and scrolls it the same way", async () => {
