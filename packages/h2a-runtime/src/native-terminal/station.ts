@@ -986,8 +986,11 @@ class Station {
   readonly #cliQuestions = new CliQuestionWatcher();
   /** Generation counter for progressive lazy portfolio hydration. */
   #hydrationGen = 0;
-  /** Becomes true after the first full lazy hydration pass completes. */
-  #hydratedOnce = false;
+  /**
+   * True once the progressive first load started. Every later load is complete
+   * before it is shown, so a refresh never takes back a counter or a title.
+   */
+  #progressiveLoadStarted = false;
   /** Read-only lazy consultation mode (`--lazy` with configured `layout.groups`). */
   #consultationMode = false;
   /** Last seen `config.json` identity (mtime + size): a change forces one reload. */
@@ -1766,6 +1769,7 @@ class Station {
     const loadSeq = ++this.#snapshotSeq;
     const panel = this.#options.panel;
     let snapshot: RightPanelSnapshot;
+    let hydrated: (() => RightPanelSnapshot | undefined) | undefined;
     if (panel?.loadSnapshot) {
       snapshot = await panel.loadSnapshot({
         currentSessionId: this.#displayed?.id,
@@ -1776,12 +1780,14 @@ class Station {
       const env = panel?.snapshotOptions?.env ?? panel?.env;
       const effectiveConfig = this.#effectiveSnapshotConfig();
       const useProgressive =
-        !this.#hydratedOnce &&
+        !this.#progressiveLoadStarted &&
         (panel?.progressive === true ||
           (panel?.progressive !== false &&
             panel?.snapshotOptions?.trackSources === undefined &&
             panel?.snapshotOptions?.scanReader === undefined));
-      const gen = ++this.#hydrationGen;
+      if (useProgressive) this.#progressiveLoadStarted = true;
+      const gen = this.#hydrationGen;
+      let latestPartial: RightPanelSnapshot | undefined;
       snapshot = await buildLiveRightPanelSnapshot({
         ...panel?.snapshotOptions,
         ...(effectiveConfig !== undefined ? { config: effectiveConfig } : {}),
@@ -1818,10 +1824,9 @@ class Station {
                 },
                 onPortfolioHydrated: (partial) => {
                   if (this.#ended !== undefined || gen !== this.#hydrationGen) return;
-                  if (partial.workspaces.every((w) => w.loaded !== false)) {
-                    this.#hydratedOnce = true;
-                  }
-                  this.#applySnapshot(this.#applyPortfolioOverridesToSnapshot(partial, loadSeq));
+                  latestPartial = this.#applyPortfolioOverridesToSnapshot(partial, loadSeq);
+                  this.#refresher.adopt(latestPartial);
+                  this.#applySnapshot(latestPartial);
                 },
               },
             }
@@ -1832,8 +1837,11 @@ class Station {
         // One inventory feeds the panel rows, the owners and the guard checks.
         collectNative: () => this.#collectInventory(),
       });
-      if (!useProgressive || snapshot.workspaces.every((w) => w.loaded !== false)) {
-        this.#hydratedOnce = true;
+      if (useProgressive) {
+        hydrated = () => latestPartial;
+      } else {
+        // Complete: it supersedes a first hydration still running.
+        this.#hydrationGen += 1;
       }
     }
     if (this.#portfolioOverrides.size > 0) {
@@ -1846,7 +1854,9 @@ class Station {
         this.#externalActivePinned.delete(convId);
       }
     }
-    return snapshot;
+    // Portfolios hydrated during the reads above are already on screen: the
+    // first pass must not replace them with its own, less complete, view.
+    return hydrated?.() ?? snapshot;
   }
 
   /** Ask every host that offers the INJ port for the lines it knows about. */

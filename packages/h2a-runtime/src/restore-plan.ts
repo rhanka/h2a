@@ -37,6 +37,7 @@ import type { SessionClass } from "./session-class.js";
 import {
   localSessionName,
   managedSessionCandidates,
+  parseManagedSessionName,
   slugify,
   type LocalSession,
 } from "./tmux.js";
@@ -632,7 +633,29 @@ export function registrySessionsPure(
   const out: DiscoveredSession[] = [];
   const refusals: RestoreSessionClassification[] = [];
   const probes = managedHostProbes(liveView);
-  const registryReadForResolve = { state: "ok" as const, entries: [...entries], unreadable };
+  // Rows that can answer a host name, by the three identities
+  // `resolveManagedHost` matches on. It still applies its own rules to them:
+  // this only spares a walk of the whole registry for every row.
+  const rowsByIdentity = new Map<string, number[]>();
+  entries.forEach((entry, index) => {
+    if (!isManagedLocalKind(entry.kind) || entry.endedAt !== undefined) return;
+    for (const identity of new Set([entry.id, entry.label, entry.tmuxSession])) {
+      if (identity === undefined) continue;
+      const rows = rowsByIdentity.get(identity);
+      if (rows === undefined) rowsByIdentity.set(identity, [index]);
+      else rows.push(index);
+    }
+  });
+  const registryReadFor = (target: string) => {
+    const slug = parseManagedSessionName(target)?.slug;
+    const identities = [target, ...managedSessionCandidates(target), ...(slug !== undefined ? [slug] : [])];
+    const rows = new Set(identities.flatMap((identity) => rowsByIdentity.get(identity) ?? []));
+    return {
+      state: "ok" as const,
+      entries: [...rows].sort((a, b) => a - b).map((index) => entries[index]!),
+      unreadable,
+    };
+  };
   const stopOpts = currentBootId === undefined ? {} : { currentBootId };
 
   // Collect owner-stopped exact conversation identities across all rows (`ARCH.md §1 L3.1`).
@@ -869,9 +892,10 @@ export function registrySessionsPure(
     }
 
     if (isManagedLocalKind(e.kind)) {
+      const hostName = e.tmuxSession ?? localSessionName(e.id);
       const hostRes = resolveManagedHost(
-        e.tmuxSession ?? localSessionName(e.id),
-        registryReadForResolve,
+        hostName,
+        registryReadFor(hostName),
         probes,
       );
       if (hostRes.state === "unknown") {

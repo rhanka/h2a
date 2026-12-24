@@ -2550,6 +2550,8 @@ export class RightPanelController {
   readonly #laneIdentifiers = new Map<string, string>();
   /** Last painted geometry, used to clear freed columns on shrink/collapse/hide. */
   #lastPaintedGeometry: PanelGeometry | undefined;
+  /** Last painted panel frame: a refresh that changes nothing writes nothing. */
+  #lastPaintedFrame: string | undefined;
   #resizeHitSpans: ResizeHitSpan[] = [];
   #foldHitMap = new Map<number, { startCol: number; endCol: number; action: RightPanelAction }>();
   /**
@@ -3077,7 +3079,7 @@ export class RightPanelController {
       this.activeTabIndex = 0;
     }
     this.#clampSelection();
-    this.paint();
+    this.#paintFrame(true);
     this.#onSelectionChange?.();
   }
 
@@ -4051,6 +4053,10 @@ export class RightPanelController {
   }
 
   paint(): void {
+    this.#paintFrame(false);
+  }
+
+  #paintFrame(onlyIfChanged: boolean): void {
     const totalCols = this.#stdout.columns ?? 0;
     const totalRows = this.#stdout.rows ?? 0;
     const geom = this.geometry(totalCols, this.#stdout.rows);
@@ -4070,6 +4076,7 @@ export class RightPanelController {
         }
       }
       this.#lastPaintedGeometry = undefined;
+      this.#lastPaintedFrame = undefined;
       return;
     }
     const width = geom.reservedCols;
@@ -4107,6 +4114,8 @@ export class RightPanelController {
       if (separatorCol !== undefined) out += `\x1b[${columns.contentWidth}X`;
       out += `${lines[row - 1] ?? blank}\x1b[0m`;
     }
+    if (onlyIfChanged && prev !== undefined && out === this.#lastPaintedFrame) return;
+    this.#lastPaintedFrame = out;
     out += this.#restoreChildState?.() ?? "";
     this.#lastPaintedGeometry = geom;
     this.#stdout.write(out);
