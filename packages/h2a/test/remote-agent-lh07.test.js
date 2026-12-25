@@ -2292,6 +2292,7 @@ test("R11 inc-6 gate 6: drop after one page leaves revision untouched and reconn
       env: TEST_ENV,
       enrolment: { meshId: MESH, endpoint: ENDPOINT, tenantId: TENANT, enrolmentRef: "enr-drop1", nodeId: key.nodeId },
       nodeKeyOptions: { configDir: dirs.configDir },
+      authorityStore: { configDir: dirs.configDir, env: TEST_ENV, readBootMs: () => clock.now() },
       connector: peer.createConnector("drop1"),
       contract: peer.contract,
       clock,
@@ -2309,9 +2310,14 @@ test("R11 inc-6 gate 6: drop after one page leaves revision untouched and reconn
     const scope = `${MESH}|${TENANT}|enr-drop1|${key.nodeId}`;
     assert.equal(reg.entries[scope]?.stateRevision ?? 0, 0);
 
-    clock.advance(1_000);
-    const conn2 = peer.allConnections()[1];
-    assert.ok(conn2);
+    // Silence during a sync proves nothing: the site may hold the link for 47 s.
+    const auths = () => peer.allConnections().flatMap((c) => c.decodedClientRecords.filter((r) => r.t === "auth")).length;
+    clock.advance(46_999);
+    assert.equal(auths(), 1, "no authentication before the window ends");
+    assert.equal(client.getAuthority(), null);
+    clock.advance(1);
+    assert.equal(auths(), 2);
+    assert.notEqual(peer.liveConnections()[0], conn1);
     assert.equal(client.getState(), "syncing");
     client.stop();
   } finally {
@@ -2331,6 +2337,7 @@ test("R11 inc-6 gate 7: drop after state.applied before state.active does not ac
       env: TEST_ENV,
       enrolment: { meshId: MESH, endpoint: ENDPOINT, tenantId: TENANT, enrolmentRef: "enr-drop-app", nodeId: key.nodeId },
       nodeKeyOptions: { configDir: dirs.configDir },
+      authorityStore: { configDir: dirs.configDir, env: TEST_ENV, readBootMs: () => clock.now() },
       connector: peer.createConnector("drop-app"),
       contract: peer.contract,
       clock,
@@ -2345,9 +2352,14 @@ test("R11 inc-6 gate 7: drop after state.applied before state.active does not ac
     assert.equal(client.getState(), "syncing");
     assert.equal(client.getAuthority(), null);
     peer.dropConnection(conn1, "drop-before-active");
-    clock.advance(1_000);
-    const conn2 = peer.allConnections()[1];
-    assert.ok(conn2);
+    // Silence during a sync proves nothing: the site may hold the link for 47 s.
+    const auths = () => peer.allConnections().flatMap((c) => c.decodedClientRecords.filter((r) => r.t === "auth")).length;
+    clock.advance(46_999);
+    assert.equal(auths(), 1, "no authentication before the window ends");
+    assert.equal(client.getAuthority(), null);
+    clock.advance(1);
+    assert.equal(auths(), 2);
+    assert.notEqual(peer.liveConnections()[0], conn1);
     assert.equal(client.getState(), "syncing");
     assert.equal(client.getAuthority(), null);
     client.stop();
@@ -2763,18 +2775,26 @@ test("R11 inc-6 gate 15: 15s sync-timeout closes, waits out the 47 s window and 
     clock.advance(1);
     assert.equal(auths(), 2);
 
-    // Confirmed closes from here: the backoff continues at 2 s then 4 s, not 1 s
-    const drop = () => peer.dropConnection(peer.allConnections().at(-1), "confirmed");
-    drop();
+    // Explicit refusals from here: the backoff continues at 2 s then 4 s, not 1 s
+    const refuse = () => peer.sendRecord(peer.allConnections().at(-1), { t: "err", ch: 0, code: "broker-superseded", retryable: true });
+    refuse();
     clock.advance(1_999);
     assert.equal(auths(), 2);
     clock.advance(1);
     assert.equal(auths(), 3);
-    drop();
+    refuse();
     clock.advance(3_999);
     assert.equal(auths(), 3);
     clock.advance(1);
     assert.equal(auths(), 4);
+
+    // A close alone, even a clean one, is silence again: the full window applies.
+    peer.dropConnection(peer.allConnections().at(-1), "ws-close-1000");
+    clock.advance(46_999);
+    assert.equal(auths(), 4);
+    assert.equal(client.getAuthority(), null);
+    clock.advance(1);
+    assert.equal(auths(), 5);
     client.stop();
   } finally {
     cleanup(dirs);
