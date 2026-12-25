@@ -1606,6 +1606,8 @@ export type RightPanelHandleInputOptions = Readonly<{
   bracketedPasteEnabled?: boolean;
   kittyKeyboardEnabled?: boolean;
   statusBarActive?: boolean;
+  /** The session zone shows a local view (history): its mouse is never the session's. */
+  localMain?: boolean;
   /** True when a cell of the session zone (0-based) holds a link (pane link fix). */
   sessionLinkAt?: (row: number, col: number) => boolean;
 }>;
@@ -6016,11 +6018,13 @@ export class RightPanelController {
     forwardedMouse?: RightPanelForwardedMouse;
   } {
     const effectiveMode: MouseTrackingMode | null =
-      opts.cliMouseMode !== undefined
-        ? opts.cliMouseMode
-        : opts.cliMouseEnabled
-          ? 1000
-          : null;
+      opts.localMain === true
+        ? null
+        : opts.cliMouseMode !== undefined
+          ? opts.cliMouseMode
+          : opts.cliMouseEnabled
+            ? 1000
+            : null;
     const effectiveEncoding: MouseEncoding = opts.cliMouseEncoding ?? "sgr";
     const statusBarActive =
       opts.statusBarActive !== undefined

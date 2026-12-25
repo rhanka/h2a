@@ -4,7 +4,7 @@
  * the session area. Nothing here reaches the session: these frames are
  * painted locally, the session never receives a byte from them.
  */
-import { plainRow } from "@sentropic/cluster-mesh/workstation/terminal";
+import { findUrls, plainRow } from "@sentropic/cluster-mesh/workstation/terminal";
 
 const SYNC_BEGIN = "\x1b[?2026h";
 const SYNC_END = "\x1b[?2026l";
@@ -18,8 +18,10 @@ export type HistoryViewportCommand =
   | Readonly<{ kind: "top" }>
   | Readonly<{ kind: "close" }>
   | Readonly<{ kind: "pour" }>
-  /** A mouse event that is not a wheel notch: the panel decides. */
-  | Readonly<{ kind: "mouse"; raw: string; x: number; y: number; release: boolean }>
+  /** A mouse event that is not a wheel notch: the station decides. */
+  | Readonly<{ kind: "mouse"; raw: string; button: number; x: number; y: number; release: boolean }>
+  /** A focus report of the outer terminal: the viewport stays as it is. */
+  | Readonly<{ kind: "focus"; raw: string }>
   /** Anything else: the viewport closes and the bytes go their usual way. */
   | Readonly<{ kind: "other"; raw: string }>;
 
@@ -65,9 +67,14 @@ export function parseHistoryViewportInput(chunk: string): HistoryViewportCommand
       if ((button & 64) !== 0 && (button & 32) === 0) {
         out.push({ kind: "scroll", lines: (button & 1) === 0 ? -HISTORY_WHEEL_LINES : HISTORY_WHEEL_LINES });
       } else {
-        out.push({ kind: "mouse", raw: mouse[0], x, y, release });
+        out.push({ kind: "mouse", raw: mouse[0], button, x, y, release });
       }
       rest = rest.slice(mouse[0].length);
+      continue;
+    }
+    if (rest.startsWith("\x1b[I") || rest.startsWith("\x1b[O")) {
+      out.push({ kind: "focus", raw: rest.slice(0, 3) });
+      rest = rest.slice(3);
       continue;
     }
     const key = KEYS.find(([bytes]) => rest.startsWith(bytes));
@@ -88,6 +95,46 @@ export function opensHistoryViewport(chunk: string, shiftOnly: boolean): boolean
   return !shiftOnly && chunk === "\x1b[5~";
 }
 
+// Same characters as the URLs `findUrls` reads.
+const URL_CHARS = "[^\\s<>\"'`\\x00-\\x1f\\x7f-\\x9f─-▟]";
+const URL_AT_END = new RegExp(`\\b(?:https?|file)://${URL_CHARS}*$`, "iu");
+const URL_CHAR_FIRST = new RegExp(`^${URL_CHARS}`, "u");
+
+/**
+ * Rows that continue a plain URL cut by the width of the row above. History
+ * pages do not say which rows were wrapped: a URL that reaches the last column
+ * is taken as continued by the next row.
+ */
+export function urlContinuationRows(lines: ReadonlyArray<string | undefined>, cols: number): boolean[] {
+  let above = "";
+  return lines.map((line) => {
+    const row = line === undefined ? "" : plainRow(line);
+    const continued = URL_AT_END.test(above) && URL_CHAR_FIRST.test(row);
+    above = displayWidth(row) >= cols ? (continued ? above : "") + row : "";
+    return continued;
+  });
+}
+
+/** `url`, read in the view, with the end that the bottom of the view hides. */
+export function completeCutUrl(
+  url: string,
+  view: ReadonlyArray<string | undefined>,
+  below: ReadonlyArray<string | undefined>,
+  cols: number,
+): string {
+  const lines = [...view, ...below];
+  const continued = urlContinuationRows(lines, cols);
+  if (continued[view.length] !== true) return url;
+  let from = view.length - 1;
+  while (continued[from] === true) from -= 1;
+  let to = view.length + 1;
+  while (continued[to] === true) to += 1;
+  const text = (end: number): string => lines.slice(from, end).map((line) => plainRow(line ?? "")).join("");
+  const cut = findUrls(text(view.length)).at(-1);
+  if (cut?.url !== url) return url;
+  return findUrls(text(to)).find((match) => match.start === cut.start)?.url ?? url;
+}
+
 export type HistoryViewportLabels = Readonly<{
   /** "History {from}–{to} of {total} · …", already formatted. */
   footer: string;
@@ -97,7 +144,8 @@ export type HistoryViewportLabels = Readonly<{
 /**
  * One frame of the viewport: `viewRows` lines of the combined history and
  * screen, then the footer on the last row. Rows are overwritten in place,
- * inside synchronized output.
+ * inside synchronized output. A row that continues a URL is not positioned:
+ * it wraps, so the URL stays one link.
  */
 export function historyViewportFrame(options: {
   lines: ReadonlyArray<string | undefined>;
@@ -107,10 +155,11 @@ export function historyViewportFrame(options: {
   loading: string;
 }): string {
   const viewRows = Math.max(1, options.rows - 1);
-  let out = `${SYNC_BEGIN}\x1b[0m`;
+  const continued = urlContinuationRows(options.lines, options.cols);
+  let out = `${SYNC_BEGIN}\x1b[0m\x1b[?7h`;
   for (let r = 0; r < viewRows; r += 1) {
     const line = options.lines[r];
-    out += `\x1b[${r + 1};1H${line ?? `\x1b[2m${clip(options.loading, options.cols)}\x1b[0m\x1b[K`}`;
+    out += `${continued[r] === true ? "" : `\x1b[${r + 1};1H`}${line ?? `\x1b[2m${clip(options.loading, options.cols)}\x1b[0m\x1b[K`}`;
   }
   out += `\x1b[${options.rows};1H\x1b[0;7m${pad(options.footer, options.cols)}\x1b[0m${SYNC_END}`;
   return out;

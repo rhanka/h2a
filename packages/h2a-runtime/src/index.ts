@@ -294,8 +294,8 @@ import { humanOutputText } from "./human-output.js";
 export type { PaneSwitch } from "./portfolio-pin-writer.js";
 import { writePortfolioPin } from "./portfolio-pin-writer.js";
 import { resolvePinnedLaunchEntries } from "./resume-launch-options.js";
-import { executeStrictOwnerStopLaunch, resolveStrictOwnerStopResume, type StrictOwnerStopResumeOptions }
-  from "./owner-stop-resume.js";
+import { executeStrictOwnerStopLaunch, ownerStopKeptNotice, resolveStrictOwnerStopResume,
+  settleOwnerStopOfLiveSession, type StrictOwnerStopResumeOptions } from "./owner-stop-resume.js";
 import {
   defaultListClaudeSessions,
   defaultListProcProcesses,
@@ -316,6 +316,7 @@ import {
   enroll,
   enrollFromRun,
   finalizeOwnerStopIntent,
+  isConversationStoppedByOwner,
   isExactConversationId,
   isLive,
   listJobs,
@@ -6333,6 +6334,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
               { sessionClass: "background", resumeId: convId, refuseExisting: true, beforeCreate }) });
           if (!launched.ok) return failStrict(launched.code, launched.message);
           const { started } = launched;
+          process.stderr.write(ownerStopKeptNotice(se.id));
           emitJson({ ok: true, state: "resumed", id: se.id, managedName: started.name, convId, opId, revision });
           return;
         }
@@ -6567,6 +6569,17 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
             `[h2a] --tmux ignored for ${displaySlug}: an existing session keeps its recorded host (--tmux only applies to a brand-new session).\n`,
           );
         }
+        const sessionClass = deriveSessionClass({
+          background: opts.attach !== true,
+          humanTerminal:
+            opts.attach === true &&
+            process.stdin.isTTY === true &&
+            process.stdout.isTTY === true,
+          inheritedClass: sessionClassFromEnv(process.env[SESSION_CLASS_ENV]),
+        });
+        const settleOwnerStop = (kind: "local-native" | "local-tmux", managedName: string): void =>
+          settleOwnerStopOfLiveSession({ slug: displaySlug, managedName, kind, sessionClass, entries: registryRead.entries,
+            registryPath: resolveRegistryPath(), write: (text) => process.stderr.write(text) });
         // A live NATIVE session can be an EMPTY PTY: the pty host outlives its
         // agent and keeps a bare login shell alive, so "running" is not "an
         // agent is running". Adoption is only correct when the host proves an
@@ -6587,6 +6600,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
           }
           // Reconnecting preserves the running agent's class and restore policy.
           // A background row can be absent from the human resume lookup.
+          settleOwnerStop(liveActTarget.kind, liveActTarget.name);
           if (opts.attach) {
             process.exitCode = attachNativeSession(liveActTarget.name);
           } else {
@@ -6614,6 +6628,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
             process.stderr.write(
               `[h2a] switching to existing session ${displaySlug}\n`,
             );
+            settleOwnerStop(liveActTarget.kind, liveActTarget.name);
             // This gate is tmux-scoped (see condition); the attach targets
             // the RESOLVED exact name (F1).
             process.exitCode = attachLocalSession(liveActTarget.name);
@@ -6792,6 +6807,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
             process.stderr.write(
               `[h2a] switching to existing session ${displaySlug}\n`,
             );
+            settleOwnerStop(liveActTarget.kind, liveActTarget.name);
             // This gate is tmux-scoped (see condition); the attach targets
             // the RESOLVED exact name (F1).
             process.exitCode = attachLocalSession(liveActTarget.name);
@@ -6936,14 +6952,6 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
           process.exitCode = 1;
           return;
         }
-        const sessionClass = deriveSessionClass({
-          background: opts.attach !== true,
-          humanTerminal:
-            opts.attach === true &&
-            process.stdin.isTTY === true &&
-            process.stdout.isTTY === true,
-          inheritedClass: sessionClassFromEnv(process.env[SESSION_CLASS_ENV]),
-        });
         // #1135 (D2 kept): a detached resume of a recorded-human row is
         // downgraded to background; say so before the repo silently loses
         // its claimable conductor.
@@ -7054,6 +7062,11 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
         process.stderr.write(
           `[h2a] resumed local session ${resumeSlug} (${profile} resume${entry.convId ? ` ${entry.convId}` : ""} in ${entry.cwd})\n`,
         );
+        // A background enrollment keeps the stop posture read before the launch.
+        if (sessionClass !== "human" && isConversationStoppedByOwner(registryRead.entries,
+          { managedName: name, id: resumeSlug, ...(entry.convId ? { convId: entry.convId } : {}) }).stoppedByOwner) {
+          process.stderr.write(ownerStopKeptNotice(resumeSlug));
+        }
         if (gateway) {
           process.stderr.write(`[h2a] gateway active: ${gateway}\n`);
         }

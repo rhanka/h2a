@@ -7152,6 +7152,31 @@ describe("unmanaged agent transcript", () => {
   });
 });
 
+describe("owner stop — the card of a stopped row", () => {
+  it("gives the resume command that can release the stop (--attach) and activates nothing", async () => {
+    const h: Harness = new Harness({ columns: 140, panelWidth: 44, panel: {
+      loadSnapshot: ({ currentSessionId }) => buildRightPanelSnapshot({
+        currentSessionId: currentSessionId ?? "",
+        groups: [{ title: "core", sessions: [
+          { id: "h2a-api", label: "api", status: "running", mtimeMs: 2 },
+          { id: "h2a-conductor", label: "conductor", status: "running", mtimeMs: 1, stoppedByOwner: true },
+        ] }],
+        decisions: [],
+      }),
+    } });
+    h.step(
+      h.waitUntil((x) => x.displayed().includes("h2a-api") && plain(x.stdout.text()).includes("conductor"), "stopped row"),
+      (x) => x.stdin.type(clickPanel(x, "conductor")),
+      (x) => { if (x.of("card").length === 0) x.stdin.type(clickPanel(x, "conductor")); },
+      h.waitUntil((x) => x.of("card").length > 0, "card"),
+      (x) => expect(x.of("card").at(-1)?.text).toContain("h2a resume conductor --attach"),
+    );
+    expect(await h.run()).toBe(0);
+    expect(h.displayed()).toEqual(["h2a-api"]);
+    expect(h.execCalls).toEqual([]);
+  });
+});
+
 describe("V1 — the station runs the action of a decision row", () => {
   /** Two live rows and one decision row, fed by an injected snapshot; the first steps click that row. */
   const decisionStation = (
@@ -7659,6 +7684,154 @@ describe("pane copy fix: the session zone gestures, end to end in the station", 
     await h.run();
     expect(links).toEqual(["opened", "opened"]);
     // No keystroke, no mouse report ever reached the session.
+    expect(api.writes).toEqual([]);
+  });
+
+  /** The history view, one screen up: 80 numbered lines, two links after the 35th. */
+  const inHistory = (setup = ""): { h: Harness; api: FakeSession; actions: () => string[]; open: Step[] } => {
+    const h = new Harness({
+      tty: true,
+      columns: 120,
+      rows: 30,
+      statusBar: (stdout, id) =>
+        createNativeStatusBar(id, stdout as unknown as NodeJS.WriteStream, () => 0, { enabled: false }),
+    });
+    const api = h.fleet.session("h2a-api");
+    const url = `https://example.org/${"segment/".repeat(10)}fin?x=1`;
+    let lines = "";
+    for (let i = 1; i <= 35; i += 1) lines += `gel ligne ${String(i).padStart(3, "0")}\r\n`;
+    lines += `voir ${url}\r\nPR \x1b]8;id=pr;https://example.com/pull/42\x1b\\#42\x1b]8;;\x1b\\ ok\r\n`;
+    for (let i = 36; i <= 80; i += 1) lines += `gel ligne ${String(i).padStart(3, "0")}\r\n`;
+    return {
+      h,
+      api,
+      actions: () => h.of("history").map((event) => event.action),
+      open: [
+        () => api.emit(`${setup}${lines}api> `),
+        tick,
+        tick,
+        (x) => x.stdin.type(SGRM(64, X0 + 5, 5)),
+        h.waitUntil((x) => plain(x.stdout.text()).includes("of 85"), "history view"),
+        // Further up: only history lines are shown, no row of the screen.
+        (x) => x.stdin.type(SGRM(64, X0 + 5, 5).repeat(9)),
+        tick,
+        tick,
+      ],
+    };
+  };
+  /** Outer row (1-based) where the frozen view shows `text`, from the last full frame. */
+  const frozenRow = (h: Harness, text: string): number => {
+    const frames = h.stdout.text().split("\x1b[?2026h").filter((frame) => frame.includes("History · lines"));
+    const at = frames.at(-1)!.indexOf(text);
+    if (at < 0) throw new Error(`not in the frozen view: ${text}`);
+    const moves = [...frames.at(-1)!.slice(0, at).matchAll(/\x1b\[(\d+);\d+H/g)];
+    return Number(moves.at(-1)![1]);
+  };
+
+  it("keeps the history view on a focus report, a press and a drag, and copies the frozen lines", async () => {
+    const { h, api, actions, open } = inHistory();
+    let row = 0;
+    h.step(
+      ...open,
+      (x) => {
+        expect(actions()).toEqual(["open"]);
+        x.stdin.type("\x1b[O");
+        x.stdin.type("\x1b[I");
+      },
+      tick,
+      (x) => {
+        expect(actions()).toEqual(["open"]);
+        row = frozenRow(x, "gel ligne 045");
+        // Live output behind the view neither moves nor changes what is copied.
+        api.emit("sortie en direct\r\n".repeat(20));
+        x.stdin.type(SGRM(0, X0 + 4, row));
+      },
+      tick,
+      (x) => {
+        expect(actions()).toEqual(["open"]);
+        x.stdin.type(SGRM(32, X0 + 6, row + 1));
+      },
+      tick,
+      (x) => x.stdin.type(SGRM(0, X0 + 12, row + 1, true)),
+      tick,
+      (x) => {
+        expect(h.copied).toEqual(["ligne 045\ngel ligne 046"]);
+        // The other buttons act on nothing and keep the view too.
+        x.stdin.type(SGRM(1, X0 + 5, 5) + SGRM(1, X0 + 5, 5, true) + SGRM(2, X0 + 5, 5) + SGRM(2, X0 + 5, 5, true));
+      },
+      tick,
+      () => expect(actions()).toEqual(["open"]),
+    );
+    await h.run();
+    expect(h.copied).toHaveLength(1);
+    expect(api.writes.join("").replace(/\x1b\[[IO]/g, "")).toBe("");
+  });
+
+  it("opens a Ctrl+clicked link of the history view: a URL cut by the width, then OSC 8", async () => {
+    const { h, api, actions, open } = inHistory();
+    const url = `https://example.org/${"segment/".repeat(10)}fin?x=1`;
+    let row = 0;
+    h.step(
+      ...open,
+      (x) => {
+        row = frozenRow(x, "voir https://example.org/");
+        x.stdin.type(SGRM(0, X0 + 10, row) + SGRM(0, X0 + 10, row, true));
+      },
+      tick,
+      (x) => {
+        expect(x.opened).toEqual([]);
+        x.stdin.type(SGRM(16, X0 + 10, row) + SGRM(16, X0 + 10, row, true));
+        x.stdin.type(SGRM(16, X0 + 2, row + 1) + SGRM(16, X0 + 2, row + 1, true));
+        x.stdin.type(SGRM(16, X0 + 4, row + 2) + SGRM(16, X0 + 4, row + 2, true));
+      },
+      tick,
+      (x) => {
+        expect(x.opened).toEqual([url, url, "https://example.com/pull/42"]);
+        expect(actions()).toEqual(["open"]);
+      },
+    );
+    await h.run();
+    expect(api.writes).toEqual([]);
+  });
+
+  it.each([
+    ["a click on the footer", SGRM(0, X0 + 5, 30) + SGRM(0, X0 + 5, 30, true)],
+    ["End", "\x1b[F"],
+    ["Esc", "\x1b"],
+    ["the wheel down", SGRM(65, X0 + 5, 5).repeat(11)],
+  ])("returns to the live screen on %s", async (_name, input) => {
+    const { h, api, actions, open } = inHistory();
+    h.step(
+      ...open,
+      (x) => {
+        expect(actions()).toEqual(["open"]);
+        x.stdin.type(input);
+      },
+      tick,
+      () => expect(actions()).toEqual(["open", "close"]),
+    );
+    await h.run();
+    expect(api.writes).toEqual([]);
+  });
+
+  it("keeps the mouse of the history view local when the session reads the mouse", async () => {
+    const { h, api, actions, open } = inHistory("\x1b[?1002h\x1b[?1006h");
+    let row = 0;
+    // PgUp opens the view: the wheel belongs to such a session.
+    open[3] = (x) => x.stdin.type("\x1b[5~");
+    h.step(
+      ...open,
+      (x) => {
+        row = frozenRow(x, "gel ligne 020");
+        x.stdin.type(SGRM(0, X0, row) + SGRM(32, X0 + 5, row) + SGRM(0, X0 + 12, row, true));
+      },
+      tick,
+      () => {
+        expect(h.copied).toEqual(["gel ligne 020"]);
+        expect(actions()).toEqual(["open"]);
+      },
+    );
+    await h.run();
     expect(api.writes).toEqual([]);
   });
 });
