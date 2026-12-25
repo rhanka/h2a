@@ -2,7 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { loadH2aRuntime } from "@sentropic/cluster-mesh/workstation/local/h2a";
 import { readMoved } from "../../../scripts/moved-source.mjs";
 
 // P5: h2a délègue les verbes remote à @sentropic/h2a-runtime en LAZY (import dynamique).
@@ -44,9 +45,27 @@ const SEAM_IMPORT = /import \{[^}]*\bloadH2aRuntime\b[^}]*\} from "(?:\.\.\/)+in
 
 test("RÈGLE D'OR: cm-injections.ts fournit le runtime par import dynamique, jamais statique", () => {
   const injections = readFileSync(join(ROOT, "packages/h2a/src/cm-injections.ts"), "utf8");
-  assert.match(injections, /registerH2aRuntimeLoader\(async \(\) => \(await import\("@sentropic\/h2a-runtime"\)\)/);
+  assert.match(injections, /registerH2aRuntimeLoader\(async \(\) => \(\{\s*\.\.\.\(await import\("@sentropic\/h2a-runtime"\)\)/);
   // `import type` est effacé à la compilation.
   assert.doesNotMatch(injections, /^import\s+(?!type\b)[^;]*from\s*["']@sentropic\/h2a-runtime["']/m);
+});
+
+test("cm-injections.ts lit le registre des sessions hors du thread principal", async () => {
+  const dir = mkdtempSync(join(process.env.TMPDIR, "registry-reader-"));
+  try {
+    const path = join(dir, "registry.json");
+    const at = "2026-01-01T00:00:00.000Z";
+    const row = { id: "s1", tool: "claude", kind: "local-native", cwd: dir, enrolledAt: at, lastSeenAt: at, source: "run" };
+    writeFileSync(path, JSON.stringify({ entries: [row, { id: "illisible" }] }));
+    const runtime = await loadH2aRuntime();
+    const read = await runtime.readTempAuditRegistryAsync(path, new AbortController().signal);
+    assert.deepEqual(read, { state: "ok", entries: [row], unreadable: [{ id: "illisible" }] });
+    assert.deepEqual(read, runtime.readTempAuditRegistry(path), "même décodage que la lecture synchrone");
+    assert.equal((await loadH2aRuntime()).readTempAuditRegistryAsync, runtime.readTempAuditRegistryAsync, "un seul lecteur par processus");
+    await assert.rejects(runtime.readTempAuditRegistryAsync(path, AbortSignal.abort(new Error("stop"))), /stop/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("RÈGLE D'OR loop: decision.ts/tick.ts sans import runtime ; seul adapters.ts (lazy)", () => {
