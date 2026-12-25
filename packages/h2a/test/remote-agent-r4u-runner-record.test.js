@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { hostname } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
 
@@ -13,10 +14,10 @@ import {
   remoteRunnerRecordPath,
   remoteRunnerSocketPath,
   writeRemoteRunnerRecord,
-  cooperateRemoteRunnerSlot,
-  isRemoteRunnerSlotLive
+  isRemoteRunnerSlotLive,
+  runnerMayBeRunning
 } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/runner-control";
-import { RUNNER_LOCK_FILENAME, readRunnerLockOwner, resolveRunnerLockPath } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/runner-lock";
+import { RUNNER_LOCK_FILENAME, acquireRunnerLock, readRunnerLockOwner, resolveRunnerLockPath } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/runner-lock";
 
 // RULING H2A-RA §2.2 (addendum Q1): "drop `flock` and `remote-runner.lock`.
 // Keep `runner-lock.ts` (`.runner.lock`) as sole slot [...] and keep
@@ -207,44 +208,55 @@ test("r4u: the runner host is named for the record's operator message", () => {
   assert.ok(remoteRunnerHost().length > 0);
 });
 
-test("r4u: cooperate() runs the side effect only when the caller owns the slot", () => {
+// cluster-mesh 0.52.0 removed `cooperateRemoteRunnerSlot`: a callback that only
+// read the slot never proved ownership. The side effect now runs inside the
+// exclusive claim, so the claim itself is what is tested here.
+test("r4u: the side effect runs only for the caller that claims the slot", () => {
   const fx = fixture();
   try {
     const options = { configDir: fx.configDir, env: fx.env };
     const lockPath = resolveRunnerLockPath(options);
-    // 3a comes BEFORE 3c, so the live worker that will claim `.runner.lock`
-    // does not exist yet. The slot is therefore written here, in the exact
-    // record layout `runner-lock.ts` publishes, so the predicate under test is
-    // the real `readRunnerLockOwner()` rather than a mocked one.
-    const live = {
-      pid: process.pid,
-      hostname: "fixture-host",
-      startedAt: new Date().toISOString(),
-      token: "live-token"
-    };
-    writeFileSync(lockPath, `${JSON.stringify(live)}\n`, { mode: 0o600 });
-
     const ran = [];
-    const refused = cooperateRemoteRunnerSlot(options, () => ran.push("refused-path"));
+    const claim = (label) => acquireRunnerLock({ ...options, waitMs: 0, onClaim: () => ran.push(label) });
+
+    // No slot at all: the claim wins and the side effect runs once.
+    assert.equal(runnerMayBeRunning(options), false, "no slot and no record");
+    const first = claim("first");
+    assert.equal(first.ok, true);
+    assert.deepEqual(ran, ["first"]);
+    assert.equal(isRemoteRunnerSlotLive(options), true);
+    assert.equal(runnerMayBeRunning(options), true);
+
+    // A live owner: refused, nothing runs, and the owner's record is untouched.
+    const published = readFileSync(lockPath);
+    const refused = claim("refused-path");
     assert.equal(refused.ok, false);
     assert.equal(refused.reason, "runner-lock-held");
     assert.match(refused.message, /runner-lock-held/);
-    assert.deepEqual(ran, [], "a refused verb must not touch existing state");
+    assert.equal(refused.holder.token, first.handle.owner.token);
+    assert.deepEqual(ran, ["first"], "a refused verb must not touch existing state");
+    assert.deepEqual(readFileSync(lockPath), published, "a refused claim must not rewrite the owner's record");
+    assert.equal(first.handle.held(), true);
+    first.handle.release();
+    assert.equal(existsSync(lockPath), false);
 
-    // A SIGKILLed runner leaves a record whose pid is dead. That is NOT a live
-    // owner: nothing can release a lock on its behalf, so the verb proceeds
-    // (addendum Q1: liveness, not a second lock file).
-    const deadPid = 0x7ffffff0;
-    writeFileSync(lockPath, `${JSON.stringify({ ...live, pid: deadPid })}\n`, { mode: 0o600 });
+    // A SIGKILLed runner leaves a record whose pid is dead on this host. That is
+    // NOT a live owner: nothing can release a lock on its behalf, so the claim
+    // proceeds (addendum Q1: liveness, not a second lock file).
+    const dead = { pid: 0x7ffffff0, hostname: hostname(), startedAt: new Date().toISOString(), token: "dead-token" };
+    writeFileSync(lockPath, `${JSON.stringify(dead)}\n`, { mode: 0o600 });
     assert.equal(isRemoteRunnerSlotLive(options), false, "a dead owner is not live");
-    const proceeded = cooperateRemoteRunnerSlot(options, () => ran.push("proceeded-path"));
+    assert.equal(runnerMayBeRunning(options), false, "a dead owner does not block a confirmed stop");
+    const proceeded = claim("proceeded-path");
     assert.equal(proceeded.ok, true);
-    assert.deepEqual(ran, ["proceeded-path"]);
+    assert.deepEqual(ran, ["first", "proceeded-path"]);
+    proceeded.handle.release();
 
-    // No slot at all is the same answer as a dead one: proceed.
-    rmSync(lockPath, { force: true });
-    assert.equal(isRemoteRunnerSlotLive(options), false);
-    assert.equal(cooperateRemoteRunnerSlot(options, () => undefined).ok, true);
+    // The same record from another host cannot be proven dead: still refused.
+    writeFileSync(lockPath, `${JSON.stringify({ ...dead, hostname: "another-host" })}\n`, { mode: 0o600 });
+    assert.equal(runnerMayBeRunning(options), true, "an uncertain owner blocks a confirmed stop");
+    assert.equal(claim("uncertain-path").reason, "runner-lock-held");
+    assert.deepEqual(ran, ["first", "proceeded-path"]);
   } finally {
     fx.dispose();
   }
