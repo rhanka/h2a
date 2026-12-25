@@ -109,9 +109,9 @@ test("R4-h kill: an unwritable root stays fail-closed and answers no success bye
     assert.equal(result.bye, undefined, "no success bye without a confirmed durable flag");
     // Fail-closed: the reason is stated, never a claimed success.
     assert.equal(result.reason, "durable-flag-unconfirmed");
-    // The shares are untouched: a failed kill neither claims nor performs a
-    // deny it cannot fence with a durable flag.
-    assert.equal(readShareAllowlistEntries(fx.options), 1);
+    // The shares are withdrawn anyway: access ends now, and the error above says
+    // that the kill will not survive a restart.
+    assert.equal(readShareAllowlistEntries(fx.options), 0);
   } finally {
     rmSync(fx.base, { recursive: true, force: true });
   }
