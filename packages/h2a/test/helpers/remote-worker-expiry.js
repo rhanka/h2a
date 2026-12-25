@@ -80,9 +80,18 @@ process.once("disconnect", () => {
       peer.dropConnection(conn);
       assert.equal(client.getState(), "disconnected");
     }
-    process.once("exit", () => {
-      if (performance.now() - start >= hardMs - 50) writeSync(1, "deadline reached");
-    });
+    // Without a renewed pairing this cutoff binds the socket alone (cluster-mesh
+    // 0.52.0): access must end, while the worker stays up to renew and reconnect.
+    const check = () => {
+      if (client.getAuthority() !== null || peer.liveConnections().length) return setTimeout(check, 10);
+      assert.ok(performance.now() - start >= hardMs - 50, "checked before the cutoff");
+      assert.equal(client.getState(), "disconnected");
+      assert.notEqual(readRunnerAuthority(options).state, "valid");
+      assert.ok(existsSync(record.socketPath), "the worker still answers its control socket");
+      writeSync(1, "access ended, worker running");
+      process.kill(process.pid, "SIGTERM");
+    };
+    setTimeout(check, hardMs);
   } else if (scenario === "recover") {
     onReconnect = () => {
       assert.equal(conn.closeReason, "authority-expired");
