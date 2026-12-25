@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { existsSync, writeSync } from "node:fs";
 import { activeRemoteUpRunner } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/cli-up-runner";
+import { readRunnerAuthority } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/runner-authority-store";
 import { loadNodeKey } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/node-key";
 import { readRemoteRunnerRecord } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/runner-control";
 import { runRemoteRunnerWorkerCli } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/runner-worker";
@@ -41,11 +42,22 @@ globalThis.WebSocket = class extends EventTarget {
     }
     this.connection = peer.createConnector("worker", { holdHandshake: true }).open(endpoint, {
       onMessage: (data) => this.dispatchEvent(new MessageEvent("message", { data })),
-      onClose: () => this.dispatchEvent(new Event("close"))
+      onClose: () => this.#closed()
     });
   }
+  #done = false;
+  #closed(code) {
+    if (this.#done) return;
+    this.#done = true;
+    this.readyState = 3;
+    this.dispatchEvent(Object.assign(new Event("close"), code === undefined ? {} : { code }));
+  }
   send(frame) { this.connection.send(frame); }
-  close(_code, reason) { this.connection.close(reason); }
+  close(_code, reason) {
+    this.connection.close(reason);
+    // Like the site: a close is answered with a clean close.
+    setImmediate(() => this.#closed(1000));
+  }
 };
 
 process.once("disconnect", () => {
@@ -58,7 +70,10 @@ process.once("disconnect", () => {
   const [conn] = peer.liveConnections();
   const expire = (link) => {
     peer.sendRecord(link, { t: "enrol.lifecycle", ch: 0, kind: "hard-expired", hardExpiresAt });
-    assert.equal(client.getState(), "hard-expired");
+    // Access ends in the same turn; the process then leaves on its own.
+    assert.equal(client.getState(), "disconnected");
+    assert.equal(client.getAuthority(), null);
+    assert.notEqual(readRunnerAuthority(options).state, "valid");
   };
   if (scenario === "disconnect" || scenario === "hard") {
     if (scenario === "disconnect") {
