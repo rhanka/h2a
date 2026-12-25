@@ -48,17 +48,26 @@ name: publish-rehearsal
 on:
   pull_request:
     branches: [main]
+    types: [opened, synchronize, reopened, edited]
   workflow_dispatch:
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  # Every run is isolated at entry; the edit gate decides coverage.
+  group: ${{ github.workflow }}-run-${{ github.run_id }}
+  cancel-in-progress: false
 
 permissions:
   contents: read
 
 jobs:
+  edit-gate:
+    uses: ./.github/workflows/pr-edit-gate.yml
+    permissions: {}
+    with:
+      main-only: true
   rehearse-publish:
+    needs: edit-gate
+    if: needs.edit-gate.result == 'success' && needs.edit-gate.outputs.run == 'true'
     name: Publish rehearsal (dry-run)
     runs-on: ubuntu-latest
     timeout-minutes: 30
