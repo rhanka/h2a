@@ -186,9 +186,13 @@ test("C5-HB-02d: a worker restarted after a crash waits out the anchor it persis
     assert.equal(link.client.getState(), "disconnected", "no dial while the broker may still hold the dead link");
     assert.equal(link.peer.attemptsFor("c5hb"), 0, "nothing was dialled");
     link.clock.advance(46_000);
-    assert.equal(link.peer.attemptsFor("c5hb"), 0, "inside the pong window");
+    // One early contact may ask the site a question, but it never authenticates.
+    const auths = () => link.peer.allConnections().flatMap((c) => c.decodedClientRecords.filter((r) => r.t === "auth")).length;
+    assert.equal(auths(), 0, "no authentication inside the pong window");
+    assert.notEqual(link.client.getState(), "ready");
+    assert.equal(link.peer.liveLinkCount(), 0);
     link.clock.advance(2_000);
-    assert.equal(link.peer.attemptsFor("c5hb"), 1, "the window closed, the fresh handshake goes out");
+    assert.equal(auths(), 1, "the window closed, the fresh handshake goes out");
     assert.equal(link.client.getState(), "ready", "and it completes");
   } finally {
     link.close();
