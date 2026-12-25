@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { generateKeyPairSync } from "node:crypto";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -127,10 +127,33 @@ test("legacy-only pop and corrupt alias evidence invalidate the observation", t 
   assert.deepEqual(status(), unknown);
   tick();
   assert.equal(status().pending, 0);
-  writeFileSync(join(root, "identity", "aliases.jsonl"), "private fixture text");
+  const aliases = join(root, "identity", "aliases.jsonl");
+  rmSync(aliases);
+  mkdirSync(aliases); // an alias log that is not a regular file cannot be read at all
   assert.throws(() => store.scanInboxGroups(self), { message: "Incomplete inbox scan" });
   tick();
   assert.deepEqual(status(), unknown);
+});
+
+test("a garbage alias row is skipped and the status keeps a dated count", t => {
+  const { root, store, attach } = fixture(t);
+  const legacy = "claude:orchard", aliases = join(root, "identity", "aliases.jsonl");
+  recordIdentityAlias(root, { instance: self, legacyInstance: legacy, adoptedKeyring: false, at: new Date().toISOString() });
+  const { server, status } = attach(self, "sess:garbage");
+  const tick = () => server.notifications.tick();
+  store.putInboxMessage(self, message("own"));
+  store.putInboxMessage(legacy, message("older"));
+  appendFileSync(aliases, "private fixture text\n");
+  assert.deepEqual([...store.scanInboxGroups(self).keys()].sort(), ["older", "own"]);
+  tick();
+  assert.equal(status().pending, 2, "the valid claim beside the garbage row still counts");
+  assert.notEqual(status().asOf, null);
+  // When the damaged row was the only claim, its legacy mail is not counted and the status does not say so.
+  writeFileSync(aliases, "private fixture text\n");
+  assert.deepEqual([...store.scanInboxGroups(self).keys()], ["own"]);
+  tick();
+  assert.equal(status().pending, 1);
+  assert.notEqual(status().asOf, null);
 });
 
 test("standalone count follows the current subscribed binding even without a sink", t => {

@@ -448,7 +448,7 @@ function toolCall(record: RecordValue): string {
   return name ? `Tool · ${name}` : "Tool call";
 }
 
-function messages(record: RecordValue): string[] {
+function messages(record: RecordValue, limit = MAX_MESSAGES): string[] {
   if (record.event === "result") {
     const result = obj(record.result);
     return message({ role: "assistant", text: result.response });
@@ -471,7 +471,7 @@ function messages(record: RecordValue): string[] {
     });
   }
   const list = record.messages ?? obj(record.$set).messages;
-  if (Array.isArray(list)) return list.slice(-MAX_MESSAGES).flatMap((item) => message(obj(item)));
+  if (Array.isArray(list)) return list.slice(-limit).flatMap((item) => message(obj(item)));
   return message(record);
 }
 
@@ -505,36 +505,41 @@ type Tail = {
   skipLine: boolean;
   proof: Buffer;
   messages: string[];
+  /** Per message, ascending: where its line starts in the file plus its rank there, or its rank in a JSON document. */
+  positions: number[];
   privateKey: boolean;
   conversation?: string;
 };
 
-function appendMessage(tail: Tail, line: string): void {
+function appendMessage(tail: Tail, line: string, position: number): void {
   const clean = transcriptText(line).trim().slice(0, 8_192);
-  if (clean) tail.messages.push(clean);
+  if (!clean) return;
+  tail.messages.push(clean);
+  tail.positions.push(position);
 }
 
-function appendLine(tail: Tail, line: string, source: Source): void {
+function appendLine(tail: Tail, line: string, source: Source, position: number): void {
   const record = parse(line);
   if (record) {
     if (source.conversationId && typeof record.sessionId === "string") tail.conversation = record.sessionId;
     if (source.conversationId && tail.conversation !== source.conversationId) return;
-    for (const line of messages(record)) appendMessage(tail, line);
+    for (const [rank, line] of messages(record).entries()) appendMessage(tail, line, position + rank);
     return;
   }
   if (source.format !== "stdout" || /^\s*[\[{]/.test(line)) return;
   if (/-----BEGIN [^-]*PRIVATE KEY-----/.test(line)) {
     tail.privateKey = !/-----END [^-]*PRIVATE KEY-----/.test(line);
     tail.messages.push("«redacted»");
+    tail.positions.push(position);
   } else if (tail.privateKey || /-----END [^-]*PRIVATE KEY-----/.test(line)) {
     if (/-----END [^-]*PRIVATE KEY-----/.test(line)) tail.privateKey = false;
   } else {
-    appendMessage(tail, line);
+    appendMessage(tail, line, position);
   }
 }
 
 function emptyTail(): Tail {
-  return { offset: 0, mtime: -1, pending: Buffer.alloc(0), proof: Buffer.alloc(0), skipLine: false, messages: [], privateKey: false };
+  return { offset: 0, mtime: -1, pending: Buffer.alloc(0), proof: Buffer.alloc(0), skipLine: false, messages: [], positions: [], privateKey: false };
 }
 
 function readTail(fd: number, stat: Stats, source: Source, before: Tail, onLine?: (line: string) => void): Tail {
@@ -550,7 +555,7 @@ function readTail(fd: number, stat: Stats, source: Source, before: Tail, onLine?
   const start = append ? before.offset : Math.max(0, stat.size - MAX_BYTES);
   const bytes = textAt(fd, start, stat.size - start);
   if (onLine && start + bytes.length !== stat.size) throw new Error("short transcript read");
-  const tail = append ? { ...before, messages: [...before.messages] } : emptyTail();
+  const tail = append ? { ...before, messages: [...before.messages], positions: [...before.positions] } : emptyTail();
   tail.offset = start + bytes.length;
   tail.mtime = stat.mtimeMs;
   tail.proof = textAt(fd, Math.max(0, tail.offset - 64), Math.min(64, tail.offset));
@@ -558,16 +563,19 @@ function readTail(fd: number, stat: Stats, source: Source, before: Tail, onLine?
     throw new Error("transcript changed during read");
   }
   if (format === "json") {
-    for (const line of messages(parse(bytes.toString("utf8")) ?? {})) appendMessage(tail, line);
+    const all = messages(parse(bytes.toString("utf8")) ?? {}, Infinity);
+    const skipped = Math.max(0, all.length - MAX_MESSAGES);
+    for (const [index, line] of all.slice(skipped).entries()) appendMessage(tail, line, skipped + index);
   } else {
     const buffer = Buffer.concat([tail.pending, bytes]);
+    const base = start - tail.pending.length;
     let cursor = 0;
     let skipLine = tail.skipLine || start > 0 && !append;
     for (let end = buffer.indexOf(10); end >= 0; end = buffer.indexOf(10, cursor)) {
       if (!skipLine) {
         const line = buffer.subarray(cursor, end).toString("utf8");
         if (onLine) onLine(line);
-        else appendLine(tail, line, source);
+        else appendLine(tail, line, source, base + cursor);
       }
       skipLine = false;
       cursor = end + 1;
@@ -576,6 +584,7 @@ function readTail(fd: number, stat: Stats, source: Source, before: Tail, onLine?
     tail.skipLine = skipLine || buffer.length - cursor > MAX_BYTES;
   }
   tail.messages = tail.messages.slice(-MAX_MESSAGES);
+  tail.positions = tail.positions.slice(-MAX_MESSAGES);
   return tail;
 }
 
@@ -649,11 +658,13 @@ export function openConsentedTranscript(
   };
 }
 
+type TranscriptPage = { messages: readonly string[]; positions: readonly number[]; reason: string };
+
 /** One selected source, with a bounded initial tail and byte-offset appends. */
 export class UnmanagedTranscript {
   #source: Source | undefined;
   #tail = emptyTail();
-  #last: readonly string[] = [];
+  #last: Omit<TranscriptPage, "reason"> = { messages: [], positions: [] };
   #nextLookup = 0;
   #reason = "waiting for a local transcript";
   #agyStamp = "";
@@ -662,10 +673,11 @@ export class UnmanagedTranscript {
 
   constructor(readonly target: TranscriptTarget, readonly options: TranscriptEnvironment) {}
 
-  refresh(now: number): { messages: readonly string[]; reason: string } {
+  /** Messages in conversation order, oldest first, each with a position that it keeps from one read to the next. */
+  refresh(now: number): TranscriptPage {
     const processRow = "process" in this.target ? this.target.process : undefined;
     const valid = () => !processRow || currentProcess(processRow, this.options.proc ?? "/proc");
-    if (!valid()) return { messages: this.#last, reason: "process exited or its identity could not be verified" };
+    if (!valid()) return { ...this.#last, reason: "process exited or its identity could not be verified" };
     if (!this.#source && now >= this.#nextLookup) {
       this.#nextLookup = now + 1_000;
       const found = lookup(this.target, this.options);
@@ -682,18 +694,18 @@ export class UnmanagedTranscript {
       if (next && valid()) {
         if (next !== this.#tail) {
           this.#tail = next;
-          if (next.messages.length) this.#last = [...next.messages].reverse();
+          if (next.messages.length) this.#last = { messages: next.messages, positions: next.positions };
         }
-        return { messages: this.#last, reason: next.messages.length ? "" : "no readable messages yet" };
+        return { ...this.#last, reason: next.messages.length ? "" : "no readable messages yet" };
       }
       this.#source = undefined;
       this.#tail = emptyTail();
       this.#reason = "transcript source closed or changed";
     }
-    return { messages: this.#last, reason: this.#reason };
+    return { ...this.#last, reason: this.#reason };
   }
 
-  #refreshAgy(source: Source, valid: () => boolean): { messages: readonly string[]; reason: string } {
+  #refreshAgy(source: Source, valid: () => boolean): TranscriptPage {
     const result = withTranscriptFile(source.path, source.roots, (_fd, stat) => {
       if (stat.dev !== source.dev || stat.ino !== source.ino || !valid()) return undefined;
       let stamp = `${stat.size}:${stat.mtimeMs}`;
@@ -708,7 +720,7 @@ export class UnmanagedTranscript {
       this.#agyStamp = "";
       this.#agySteps.clear();
       this.#agyLastIndex = 0;
-      return { messages: this.#last, reason: "Antigravity conversation unavailable" };
+      return { ...this.#last, reason: "Antigravity conversation unavailable" };
     }
     if (result.steps) {
       for (const step of result.steps) {
@@ -718,9 +730,9 @@ export class UnmanagedTranscript {
       }
       const retained = [...this.#agySteps].slice(-MAX_MESSAGES);
       this.#agySteps = new Map(retained);
-      if (retained.length) this.#last = retained.reverse().map(([, message]) => message);
+      if (retained.length) this.#last = { messages: retained.map(([, message]) => message), positions: retained.map(([idx]) => idx) };
       this.#agyStamp = result.stamp;
     }
-    return { messages: this.#last, reason: this.#agySteps.size ? "" : "no readable messages yet" };
+    return { ...this.#last, reason: this.#agySteps.size ? "" : "no readable messages yet" };
   }
 }

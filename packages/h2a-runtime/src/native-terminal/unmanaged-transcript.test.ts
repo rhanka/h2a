@@ -5,6 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { localClaudeChildren } from "./right-panel-snapshot.js";
+import { UnmanagedTranscriptView } from "./unmanaged-transcript-view.js";
 import { claudeSubagentEvidence, openConsentedTranscript, UnmanagedTranscript, transcriptText } from "./unmanaged-transcript.js";
 import { agentCliOfArgv } from "./unmanaged-sessions.js";
 
@@ -95,16 +96,79 @@ describe("unmanaged transcript sources", () => {
     if (tool === "agy") write(join(home, ".gemini/tmp/grove/.project_root"), cwd);
     write(data.path, jsonl(...data.header, data.toolCall, data.newest));
     const initial = reader.refresh(1_000);
-    expect(initial.messages[0]).toBe("Assistant · Orchard checked");
-    expect(initial.messages.at(-1)).toBe("User · Check the orchard");
-    expect(initial.messages.some((entry) => entry.includes("Tool · inspect"))).toBe(true);
+    // Oldest first, as in the file.
+    expect(initial.messages).toEqual(["User · Check the orchard", expect.stringContaining("Tool · inspect"), "Assistant · Orchard checked"]);
     expect(initial.messages.join("\n")).not.toContain("private tool argument");
     expect(reader.refresh(1_100).messages).toBe(initial.messages);
     const later = JSON.stringify(data.later);
     appendFileSync(data.path, later.slice(0, -2));
     expect(reader.refresh(1_200).messages).toEqual(initial.messages);
     appendFileSync(data.path, later.slice(-2) + "\n");
-    expect(reader.refresh(1_300).messages[0]).toBe("Assistant · Water due");
+    expect(reader.refresh(1_300).messages).toEqual([...initial.messages, "Assistant · Water due"]);
+  });
+
+  it("gives each message a position that survives appends, the retained limit, a gap and a rewrite in place", () => {
+    const { cwd, home, slug, reader } = fixture("claude");
+    const path = join(home, ".claude/projects", slug, "orchard.jsonl");
+    const call = { type: "tool_use", name: "Bash" };
+    const calls = (records: number, pad = "") => jsonl(...Array.from({ length: records }, () =>
+      ({ type: "assistant", pad, message: { role: "assistant", content: "ok", tool_calls: [call] } })));
+    write(path, jsonl({ sessionId: "orchard", cwd, timestamp, type: "user", message: { content: "Check the orchard" } }) + calls(100));
+    const before = reader.refresh(0);
+    expect(before.messages).toHaveLength(201);
+    expect(new Set(before.positions).size).toBe(201);
+    expect(before.positions).toEqual([...before.positions].sort((a, b) => a - b));
+    // 60 more messages: 21 dropped, the others keep their positions.
+    appendFileSync(path, calls(30));
+    const later = reader.refresh(250);
+    expect(later.positions).toHaveLength(240);
+    expect(later.positions.slice(0, 180)).toEqual(before.positions.slice(21));
+    // Read again as a whole, with nothing new.
+    utimesSync(path, new Date(started), new Date(started));
+    expect(reader.refresh(500).positions).toEqual(later.positions);
+    // More than the byte limit between two reads: every position is new.
+    appendFileSync(path, calls(300, "x".repeat(1_000)));
+    expect(reader.refresh(750).positions[0]).toBeGreaterThan(later.positions.at(-1)!);
+  });
+
+  it("numbers the messages of a whole JSON conversation from its start", () => {
+    const { cwd, home, reader } = fixture("agy");
+    const path = join(home, ".gemini/tmp/grove/chats/session-orchard.json");
+    const save = (count: number) => write(path, JSON.stringify({ sessionId: "orchard", cwd, startTime: timestamp,
+      messages: Array.from({ length: count }, () => ({ type: "gemini", content: "ok", toolCalls: [{ name: "Bash" }] })) }));
+    save(100);
+    expect(reader.refresh(0).positions).toEqual(Array.from({ length: 200 }, (_, i) => i));
+    save(250);
+    expect(reader.refresh(250).positions).toEqual(Array.from({ length: 240 }, (_, i) => 260 + i));
+  });
+
+  it("keeps the view in place among equal tool rows past the retained limit", async () => {
+    const { cwd, home, slug, reader } = fixture("claude");
+    const path = join(home, ".claude/projects", slug, "orchard.jsonl");
+    const call = { type: "assistant", message: { role: "assistant", content: [{ type: "tool_use", name: "Bash" }] } };
+    const text = { type: "assistant", message: { role: "assistant", content: "Water due" } };
+    write(path, jsonl({ sessionId: "orchard", cwd, timestamp, type: "user", message: { content: "Check" } }, ...Array(240).fill(call)));
+    const view = new UnmanagedTranscriptView("fixture", reader, "none", "banner", "footer", () => { painted += 1; });
+    let painted = 0;
+    const screen = async (now: number): Promise<string> => {
+      painted = 0;
+      view.refresh({ startRow: 1, startCol: 1, cols: 40, rows: 8 }, now, true);
+      await expect.poll(() => painted).toBeGreaterThan(0);
+      return view.copy({ anchor: { row: 1, col: 0 }, head: { row: 6, col: 39 } });
+    };
+    await screen(0);
+    view.scroll(20);
+    const before = await screen(250);
+    appendFileSync(path, jsonl(...Array(30).fill(call)));
+    expect(await screen(500)).toBe(before);
+    appendFileSync(path, jsonl(...Array(5).fill(text)));
+    expect(await screen(750)).toBe(before);
+    // 20 + 2 × 35 rows from the end: 80 rows down is still just above the first new text.
+    view.scroll(-80);
+    expect(await screen(1_000)).toBe(before);
+    view.scroll(-2);
+    expect(await screen(1_250)).toContain("Water due");
+    view.dispose();
   });
 
   it("only opens a Claude child transcript with the exact parent ID, agent ID and cwd", () => {
@@ -204,9 +268,16 @@ describe("unmanaged transcript sources", () => {
       };
       add.run(0, 14, step(19, 2, "Check the orchard"));
       add.run(1, 21, Buffer.from("private tool arguments"));
-      expect(reader.refresh(0).messages).toEqual(["Tool · run_command", "User · Check the orchard"]);
+      expect(reader.refresh(0).messages).toEqual(["User · Check the orchard", "Tool · run_command"]);
       add.run(2, 15, step(20, 1, "The cedar is healthy"));
-      expect(reader.refresh(250).messages).toEqual(["Assistant · The cedar is healthy", "Tool · run_command", "User · Check the orchard"]);
+      expect(reader.refresh(250).messages).toEqual(["User · Check the orchard", "Tool · run_command", "Assistant · The cedar is healthy"]);
+      // Past the limit, a message keeps its position: the step index.
+      // One transaction: a commit per row can exceed the test timeout on a slow disk.
+      db.exec("BEGIN");
+      for (let idx = 3; idx < 250; idx += 1) add.run(idx, 21, null);
+      db.exec("COMMIT");
+      const { messages, positions } = reader.refresh(500);
+      expect([messages.length, positions.length, positions[0], positions.at(-1)]).toEqual([240, 240, 10, 249]);
     } finally { db.close(); }
   });
 
@@ -227,7 +298,7 @@ describe("unmanaged transcript sources", () => {
     expect(reader.refresh(2_000).messages).toEqual(["User · one"]);
     stat(200);
     appendFileSync(path("one"), jsonl({ role: "assistant", content: "New owner" }));
-    expect(reader.refresh(3_000)).toEqual({
+    expect(reader.refresh(3_000)).toMatchObject({
       messages: ["User · one"], reason: "process exited or its identity could not be verified",
     });
   });
@@ -252,10 +323,10 @@ describe("unmanaged transcript sources", () => {
     write(join(base, "fdinfo", "1"), "flags:\t0100001\n");
     expect(reader.refresh(1_000).messages).toEqual(["Initial update"]);
     appendFileSync(output, "Second update\n");
-    expect(reader.refresh(1_300).messages).toEqual(["Second update", "Initial update"]);
+    expect(reader.refresh(1_300).messages).toEqual(["Initial update", "Second update"]);
     rmSync(join(base, "fd", "1"));
     symlinkSync("/dev/null", join(base, "fd", "1"));
-    expect(reader.refresh(1_600).messages).toEqual(["Second update", "Initial update"]);
+    expect(reader.refresh(1_600).messages).toEqual(["Initial update", "Second update"]);
   });
 
   it("rejects files outside the transcript store even through a symlinked parent", () => {

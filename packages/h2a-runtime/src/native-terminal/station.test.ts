@@ -7071,7 +7071,8 @@ describe("unmanaged agent transcript", () => {
           expect(plain(x.stdout.text())).toContain(expected);
           expect(plain(x.stdout.text())).not.toMatch(/:fig@|--access-token oak/);
           const end = 44 + expected.length;
-          x.stdin.type(`\x1b[<0;45;2M\x1b[<32;${end};2M\x1b[<0;${end};2m`);
+          // The only message sits on the last row of text.
+          x.stdin.type(`\x1b[<0;45;25M\x1b[<32;${end};25M\x1b[<0;${end};25m`);
           expect(x.copied.at(-1)).toBe(expected);
         },
       );
@@ -7119,21 +7120,25 @@ describe("unmanaged agent transcript", () => {
         h.waitUntil((x) => plain(x.stdout.text()).includes("Assistant · Orchard entry 19"), "newest transcript message"),
         (x) => {
           expect(plain(x.stdout.text())).toContain("Read-only · no h2a-managed terminal");
-          x.stdin.type("\x1b[<0;45;2M\x1b[<32;72;2M\x1b[<0;72;2m");
+          x.stdin.type("\x1b[<0;45;25M\x1b[<32;72;25M\x1b[<0;72;25m");
           expect(x.copied.at(-1)).toBe("Assistant · Orchard entry 19");
           x.stdin.type("do not write\r\x1b[<1;50;3M\x1b[<1;50;3m");
           mark = x.stdout.mark();
           x.stdin.type("\x1b[<64;50;3M");
         },
-        h.waitUntil((x) => plain(x.stdout.since(mark)).includes("Orchard entry 17"), "wheel over the main zone"),
+        h.waitUntil((x) => plain(x.stdout.since(mark)).includes("Orchard entry 7"), "wheel up over the main zone"),
         (x) => { mark = x.stdout.mark(); x.stdin.type("\x1b[5"); x.stdin.type("~"); },
-        h.waitUntil((x) => plain(x.stdout.since(mark)).includes("Orchard entry 8"), "PgUp history"),
+        h.waitUntil((x) => plain(x.stdout.since(mark)).includes("Orchard entry 0"), "PgUp history"),
         (x) => {
           x.stdin.type("\x1b[6~".repeat(4));
           appendFileSync(path, message("Irrigation continues"));
         },
         h.waitUntil((x) => plain(x.stdout.text()).includes("Assistant · Irrigation continues"), "appended message"),
-        (x) => x.stdin.type(clickPanel(x, museLabel)),
+        (x) => {
+          x.stdin.type("\x1b[<0;45;25M\x1b[<32;77;25M\x1b[<0;77;25m");
+          expect(x.copied.at(-1)).toBe("Assistant · Irrigation continues");
+          x.stdin.type(clickPanel(x, museLabel));
+        },
         h.waitUntil((x) => plain(x.stdout.text()).includes("Transcript not found"), "missing transcript in the main zone"),
         (x) => expect(plain(x.stdout.text())).toContain("process exited or its identity could not be verified"),
       );
@@ -7183,12 +7188,17 @@ describe("V1 — the station runs the action of a decision row", () => {
     const h = decisionStation((home) => {
       const path = join(home, "src", "h2a", "docs", "orchard.md");
       mkdirSync(dirname(path), { recursive: true });
-      writeFileSync(path, "# Orchard pruning\n\nPrune the hedge first.\n");
+      writeFileSync(path, "# Orchard pruning\n\nPrune the hedge first.\n" + Array.from({ length: 60 }, (_, i) => `Hedge ${i}.\n`).join(""));
       return { dossierLink: path, journalOfRecord: join(home, "src", "h2a", ".track") };
     });
     h.step(
       h.waitUntil((x) => plain(x.stdout.text()).includes("Prune the hedge first."), "markdown view"),
-      (x) => expect(plain(x.stdout.text())).toContain("Read-only · "),
+      (x) => {
+        expect(plain(x.stdout.text())).toContain("Read-only · ");
+        expect(plain(x.stdout.text())).not.toContain("Hedge 59.");
+        x.stdin.type("\x1b[6~".repeat(4));
+      },
+      h.waitUntil((x) => plain(x.stdout.text()).includes("Hedge 59."), "PgDn to the end of the document"),
     );
     expect(await h.run()).toBe(0);
     expect(h.of("decision-action")[0]).toEqual({ type: "decision-action", outcome: "shown" });
