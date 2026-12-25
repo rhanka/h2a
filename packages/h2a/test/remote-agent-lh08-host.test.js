@@ -829,13 +829,12 @@ test("LH-08 host e2e: child exit, same-name respawn, host replacement, off, and 
   await eventually(() => { rxOff.drain(stack.conn, 6); return rxOff.openedRecords.length === 1; }, Boolean, "ch=6 opened");
   const offRes = spawnSync(process.execPath, [H2A_BIN, "remote", "off", sidClose, "--root", fx.storeDir], { env: fx.env, encoding: "utf8" });
   assert.equal(offRes.status, 0, offRes.stderr);
-  await eventually(() => { rxOff.drain(stack.conn, 6); return rxOff.errRecords.length > 0 && rxOff.closeRecords.length > 0; }, Boolean, "ch=6 err(stale-incarnation) + term.close");
-  // `off` retires an OPT-IN from share-allowlist.json; `exclusions.json` -- the
-  // store that yields `excluded` -- is written only by the exclusion verbs, so a
-  // channel whose entry is gone fails the triple match and is refused as
-  // `stale-incarnation` (share-allowlist.ts:367). The refusal and its position
-  // relative to term.close are what this case pins, and both are unchanged.
-  assert.equal(rxOff.errRecords[0].code, "stale-incarnation");
+  await eventually(() => { rxOff.drain(stack.conn, 6); return rxOff.errRecords.length > 0 && rxOff.closeRecords.length > 0; }, Boolean, "ch=6 err(excluded) + term.close");
+  // `off` removes the opt-in: since cluster-mesh 0.52.0 a session with no grant
+  // is refused as `excluded`, and `stale-incarnation` is kept for a grant that
+  // names another incarnation.
+  assert.equal(rxOff.errRecords[0].code, "excluded");
+  assert.equal(rxOff.errRecords[0].retryable, false);
   assert.equal((await witness2.state(idClose)).status, "running", "host child must stay alive after off");
 
   // Link drop closes local bridge channel while preserving host PTY & child
