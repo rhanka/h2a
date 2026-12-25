@@ -1504,7 +1504,9 @@ test("R11 inc-5 gate 12: instance.revoked emits complete wire-row cat.delta upse
     assert.equal(fullRow.name, "Revoked Row A");
     assert.equal(fullRow.cliHost, "claude");
     assert.equal(fullRow.terminalHost, "native");
-    assert.equal(fullRow.operable, true);
+    assert.equal(fullRow.operable, false);
+    // The site cannot reopen it either.
+    assert.deepEqual(await h.projector.resolveOpen(sidA), { ok: false, sid: sidA, reason: "not-operable" });
     h.client.stop();
   } finally {
     cleanup(iso);

@@ -601,7 +601,7 @@ test("LH-06 join & identity: 5 states, sid stability, freshness boundary 14999/1
     assert.equal(openAmbig.ok, false);
     assert.equal(openAmbig.reason, "not-operable");
 
-    // Restore single owner for N, then inject incomplete inventory where N is missing
+    // Restore single owner for N, then an incomplete inventory where its host is silent
     currentInventory = {
       complete: true,
       sessions: [
@@ -613,15 +613,31 @@ test("LH-06 join & identity: 5 states, sid stability, freshness boundary 14999/1
 
     currentInventory = {
       complete: false,
+      sessions: []
+    };
+    await clock.advance(2_250);
+    assert.equal(unavailableEvents.length, 0, "a silent host must NOT emit any false exit notification");
+    const openIncomp = await projector.resolveOpen(sidN);
+    assert.equal(openIncomp.ok, false);
+    assert.equal(openIncomp.reason, "not-operable");
+
+    // The host that owns N answers without N: that is an exit, even while another
+    // host is failing.
+    currentInventory = {
+      complete: true,
       sessions: [
+        makeNativeSession("N", { generation: "g1", incarnation: "i1", socketPath: join(fx.runtimeDir, "s1.sock") }),
         makeNativeSession("S", { generation: "g1", incarnation: "i2", socketPath: join(fx.runtimeDir, "s1.sock") })
       ]
     };
     await clock.advance(2_250);
-    assert.equal(unavailableEvents.length, 0, "incomplete inventory must NOT emit any false exit notification");
-    const openIncomp = await projector.resolveOpen(sidN);
-    assert.equal(openIncomp.ok, false);
-    assert.equal(openIncomp.reason, "not-operable");
+    assert.equal(unavailableEvents.length, 0);
+    currentInventory = { complete: false, sessions: [currentInventory.sessions[1]] };
+    await clock.advance(2_250);
+    assert.equal(unavailableEvents.length, 1, "the owning host's answer must emit the exit");
+    assert.equal(unavailableEvents[0].sid, sidN);
+    assert.equal(byId(messages[messages.length - 1].rows).has(sidN), false, "the ended terminal must leave the catalogue");
+    assert.equal((await projector.resolveOpen(sidN)).ok, false);
 
     // State 5: PTY N exits (even while residual fresh presence P-reborn remains on disk!)
     writePresenceFile(fx.root, makePresence("P-reborn", {
@@ -838,7 +854,12 @@ test("LH-06 MCP companion *.h2a is invisible in catalogue and refused with unkno
         return savedInv;
       }
     });
+    probeProjector.startWatch(() => {});
+    await clock.flushMicrotasks();
+    assert.equal(openProbeCalls, 1, "the watch reads the inventory once");
+    openProbeCalls = 0;
     const compOpen = await probeProjector.resolveOpen(companionSid);
+    probeProjector.stopWatch();
     assert.equal(compOpen.ok, false);
     assert.equal(compOpen.reason, "unknown-session");
     assert.equal(openProbeCalls, 0, "companion resolveOpen must not touch native sockets");
