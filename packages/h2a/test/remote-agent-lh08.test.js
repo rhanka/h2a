@@ -433,6 +433,35 @@ function makeFakeNativeHost(options = {}) {
           ...(options.omitEmbeddedState ? {} : { state: snapshotState(s) })
         };
       },
+      // Like the native host: one complete frame of the current screen. Off by
+      // default, which is what a host without screens looks like.
+      ...(options.screens?.on ? {
+        async snapshot(id) {
+          if (closed) throw new Error("closed");
+          const s = sessions.get(id);
+          if (!s) throw new Error(`unknown terminal session: ${id}`);
+          const state = snapshotState(s);
+          const lines = s.chunks.map((c) => c.data).join("").split("\n");
+          return {
+            generation: s.generation,
+            incarnation: s.incarnation,
+            latestSeq: state.latestSeq,
+            state,
+            frame: {
+              coverage: "complete",
+              seq: state.latestSeq,
+              cols: s.cols,
+              rows: s.rows,
+              cursor: { x: 0, y: lines.length - 1 },
+              normal: Array.from({ length: s.rows }, (_, y) => `${lines[y] ?? ""}\x1b[K`),
+              modes: "",
+              modesAfter: "",
+              pen: "",
+              tail: ""
+            }
+          };
+        }
+      } : {}),
       close() {
         closed = true;
       }
@@ -809,7 +838,8 @@ test("LH-08 atomic coalesced cut, duplicate stability, agent restart empty index
   const iso = makeIsolation();
   try {
     const clock = new AsyncFakeClock();
-    const host = makeFakeNativeHost({ socketPath: join(iso.runtimeDir, "h.sock"), shareConfig: { configDir: iso.configDir, env: iso.env } });
+    const screens = { on: false };
+    const host = makeFakeNativeHost({ screens, socketPath: join(iso.runtimeDir, "h.sock"), shareConfig: { configDir: iso.configDir, env: iso.env } });
     const sid = nativeCatalogueSid("h2a-flow");
 
     // Seed 3 consecutive small chunks -> coalesced [1..3]
@@ -868,23 +898,45 @@ test("LH-08 atomic coalesced cut, duplicate stability, agent restart empty index
     envBundle.client.stop();
 
     host.sessions.get("h2a-flow").chunks.push({ seq: 5, data: "line-5\n" });
+    // UTF-8 straddling segment boundary: 16 383 ASCII + 😀 (4B) + "-TAIL"
+    const emojiStr = "A".repeat(16_383) + "😀" + "-TAIL";
+    const sidUtf8 = nativeCatalogueSid("h2a-utf8");
+    host.setSession("h2a-utf8", { cols: 120, rows: 40, holderKind: "none", chunks: [{ seq: 1, data: "x\n" }, { seq: 2, data: emojiStr }] });
     const restarted = connectClientWithBridge(iso, host, clock, { rangeIndex: new CoalescedRangeIndex() });
     restarted.peer.sendWatchStart(restarted.conn);
     await clock.flushMicrotasks();
 
-    // Reopen at appliedSeq=4, receivedSegBytes=0 -> receives ONLY seq 5
+    // Cursor 4 may stand for a screen the reader never applied. A host without
+    // screens cannot repair that, so the resume is refused rather than spliced.
+    const rxNoScreen = new TestTerminalReceiver();
     restarted.peer.sendTermOpen(restarted.conn, { ch: 2, sid, mode: "observe", afterSeq: 4, receivedSegBytes: 0 });
     grantChannelCredit(restarted.peer, restarted.conn, 2, 0, 0);
     await clock.advance(32);
-    drainClientRecords(restarted.conn, 2, rx);
-    assert.equal(rx.appliedSeq, 5);
-    assert.equal(rx.text, "line-1\nline-2\nline-3\nline-4\nline-5\n");
-    restarted.peer.sendTermClose(restarted.conn, 2, sid);
+    drainClientRecords(restarted.conn, 2, rxNoScreen);
+    assert.equal(rxNoScreen.errRecords[0]?.code, "resume-unavailable");
+    assert.equal(rxNoScreen.rawTermOut.length, 0);
 
-    // Reopen at state.latestSeq (5) with receivedSegBytes=0 -> immediate term.opened, 0 output, 0 readOutput
+    // With a screen: the reader is reset, repainted whole, then follows live output
+    screens.on = true;
+    const gapsBefore = rx.gapRecords.length;
+    restarted.peer.sendTermOpen(restarted.conn, { ch: 10, sid, mode: "observe", afterSeq: 4, receivedSegBytes: 0 });
+    grantChannelCredit(restarted.peer, restarted.conn, 10, 0, 0);
+    await clock.advance(32);
+    drainClientRecords(restarted.conn, 10, rx);
+    assert.equal(rx.gapRecords.length, gapsBefore + 1);
+    assert.equal(rx.appliedSeq, 5);
+    for (let i = 1; i <= 5; i++) assert.ok(rx.text.includes(`line-${i}`), `the screen must show line-${i}`);
+    host.sessions.get("h2a-flow").chunks.push({ seq: 6, data: "line-6\n" });
+    await clock.advance(200);
+    drainClientRecords(restarted.conn, 10, rx);
+    assert.equal(rx.appliedSeq, 6);
+    assert.ok(rx.text.endsWith("line-6\n"));
+    restarted.peer.sendTermClose(restarted.conn, 10, sid);
+
+    // Reopen at state.latestSeq (6) with receivedSegBytes=0 -> immediate term.opened, 0 output, 0 readOutput
     const readsBeforeLatest = host.calls.readOutput.length;
     const rxLatest = new TestTerminalReceiver();
-    restarted.peer.sendTermOpen(restarted.conn, { ch: 3, sid, mode: "observe", afterSeq: 5, receivedSegBytes: 0 });
+    restarted.peer.sendTermOpen(restarted.conn, { ch: 3, sid, mode: "observe", afterSeq: 6, receivedSegBytes: 0 });
     await clock.flushMicrotasks();
     drainClientRecords(restarted.conn, 3, rxLatest);
     assert.equal(rxLatest.openedRecords.length, 1);
@@ -900,51 +952,51 @@ test("LH-08 atomic coalesced cut, duplicate stability, agent restart empty index
     assert.equal(rxAhead.errRecords[0]?.code, "resume-unavailable");
 
     const rxBadOff = new TestTerminalReceiver();
-    restarted.peer.sendTermOpen(restarted.conn, { ch: 5, sid, mode: "observe", afterSeq: 5, receivedSegBytes: 10 });
+    restarted.peer.sendTermOpen(restarted.conn, { ch: 5, sid, mode: "observe", afterSeq: 6, receivedSegBytes: 10 });
     await clock.flushMicrotasks();
     drainClientRecords(restarted.conn, 5, rxBadOff);
     assert.equal(rxBadOff.errRecords[0]?.code, "resume-unavailable");
 
-    // --- UTF-8 straddling segment boundary: 16 383 ASCII + 😀 (4B) + "-TAIL" ---
-    const emojiStr = "A".repeat(16_383) + "😀" + "-TAIL";
-    host.sessions.get("h2a-flow").chunks.push({ seq: 6, data: emojiStr });
-    rx.setCutBeforeApply((rec) => {
-      if (rec.t === "term.out" && rec.firstSeq === 6 && rec.seg === 1) {
+    // --- UTF-8 straddling segment boundary, resumed as raw output from cursor 1 ---
+    const rxSeg = new TestTerminalReceiver();
+    rxSeg.appliedSeq = 1;
+    rxSeg.setCutBeforeApply((rec) => {
+      if (rec.t === "term.out" && rec.firstSeq === 2 && rec.seg === 1) {
         return true; // cut right after seg=0 was applied to receiver buffer
       }
       return false;
     });
-    restarted.peer.sendTermOpen(restarted.conn, { ch: 6, sid, mode: "observe", afterSeq: 5, receivedSegBytes: 0 });
+    restarted.peer.sendTermOpen(restarted.conn, { ch: 6, sid: sidUtf8, mode: "observe", afterSeq: 1, receivedSegBytes: 0 });
     grantChannelCredit(restarted.peer, restarted.conn, 6, 0, 0);
     await clock.advance(32);
-    const resSeg = drainClientRecords(restarted.conn, 6, rx);
+    const resSeg = drainClientRecords(restarted.conn, 6, rxSeg);
     assert.equal(resSeg.cut, true);
-    assert.equal(rx.receivedSegBytes, 16_384);
-    assert.equal(rx.appliedSeq, 5);
-    restarted.peer.sendTermClose(restarted.conn, 6, sid);
+    assert.equal(rxSeg.receivedSegBytes, 16_384);
+    assert.equal(rxSeg.appliedSeq, 1);
+    restarted.peer.sendTermClose(restarted.conn, 6, sidUtf8);
 
-    // Reopen with afterSeq=5, receivedSegBytes=16384 -> restarts from seg=0, receiver strips prefix, zero \uFFFD
-    rx.setCutBeforeApply(null);
-    const paintsBeforeEmoji = rx.paintCount;
-    restarted.peer.sendTermOpen(restarted.conn, { ch: 7, sid, ...rx.openPayload() });
+    // Reopen with afterSeq=1, receivedSegBytes=16384 -> restarts from seg=0, receiver strips prefix, zero \uFFFD
+    rxSeg.setCutBeforeApply(null);
+    const paintsBeforeEmoji = rxSeg.paintCount;
+    restarted.peer.sendTermOpen(restarted.conn, { ch: 7, sid: sidUtf8, ...rxSeg.openPayload() });
     grantChannelCredit(restarted.peer, restarted.conn, 7, 0, 0);
     await clock.advance(32);
-    drainClientRecords(restarted.conn, 7, rx);
-    assert.equal(rx.appliedSeq, 6);
-    assert.equal(rx.paintCount, paintsBeforeEmoji + 1);
-    assert.equal(rx.text.includes("\uFFFD"), false);
-    assert.ok(rx.text.endsWith(emojiStr));
-    restarted.peer.sendTermClose(restarted.conn, 7, sid);
+    drainClientRecords(restarted.conn, 7, rxSeg);
+    assert.equal(rxSeg.appliedSeq, 2);
+    assert.equal(rxSeg.paintCount, paintsBeforeEmoji + 1);
+    assert.equal(rxSeg.text.includes("\uFFFD"), false);
+    assert.ok(rxSeg.text.endsWith(emojiStr));
+    restarted.peer.sendTermClose(restarted.conn, 7, sidUtf8);
 
     // Replay same segmented chunk with receivedSegBytes=0 (receiver lost prefix)
     const rxFreshSeg = new TestTerminalReceiver();
-    rxFreshSeg.appliedSeq = 5;
-    restarted.peer.sendTermOpen(restarted.conn, { ch: 8, sid, mode: "observe", afterSeq: 5, receivedSegBytes: 0 });
+    rxFreshSeg.appliedSeq = 1;
+    restarted.peer.sendTermOpen(restarted.conn, { ch: 8, sid: sidUtf8, mode: "observe", afterSeq: 1, receivedSegBytes: 0 });
     grantChannelCredit(restarted.peer, restarted.conn, 8, 0, 0);
     await clock.advance(32);
     drainClientRecords(restarted.conn, 8, rxFreshSeg);
     assert.equal(rxFreshSeg.text, emojiStr);
-    restarted.peer.sendTermClose(restarted.conn, 8, sid);
+    restarted.peer.sendTermClose(restarted.conn, 8, sidUtf8);
 
     // --- Eviction -> term.gap -> term.opened (modePrefix) -> repaint ---
     const sFlow = host.sessions.get("h2a-flow");
@@ -952,15 +1004,15 @@ test("LH-08 atomic coalesced cut, duplicate stability, agent restart empty index
     sFlow.terminalModePrefix = "\x1b[?2004h";
     sFlow.chunks = [{ seq: 10, data: "post-gap-screen\n" }];
     const rxGap = new TestTerminalReceiver();
-    rxGap.appliedSeq = 2;
+    rxGap.appliedSeq = 1;
     rxGap.text = "stale-fragment";
     rxGap.screen = "stale-fragment";
-    restarted.peer.sendTermOpen(restarted.conn, { ch: 9, sid, mode: "observe", afterSeq: 2, receivedSegBytes: 0 });
+    restarted.peer.sendTermOpen(restarted.conn, { ch: 9, sid, mode: "observe", afterSeq: 1, receivedSegBytes: 0 });
     grantChannelCredit(restarted.peer, restarted.conn, 9, 0, 0);
     await clock.advance(32);
     drainClientRecords(restarted.conn, 9, rxGap);
     assert.equal(rxGap.gapRecords.length, 1);
-    assert.deepEqual({ fromSeq: rxGap.gapRecords[0].fromSeq, toSeq: rxGap.gapRecords[0].toSeq }, { fromSeq: 3, toSeq: 9 });
+    assert.deepEqual({ fromSeq: rxGap.gapRecords[0].fromSeq, toSeq: rxGap.gapRecords[0].toSeq }, { fromSeq: 2, toSeq: 9 });
     assert.equal(rxGap.openedRecords.length, 1);
     assert.equal(rxGap.openedRecords[0].modePrefix, "\x1b[?2004h");
     assert.ok(rxGap.screen.includes("[output skipped]"));
