@@ -106,7 +106,8 @@ test("R4-a share gate: the allowlist — not the exclusion file — decides", as
     // An opt-in for a session the inventory has not named opens nothing.
     assert.equal(setShareOptIn({ sid: other, hostGeneration: GENERATION, incarnation: INCARNATION, ...fx.options }).ok, true);
     const unverified = projector.withShareAllowed(other, () => seen.push("unverified"));
-    assert.deepEqual(unverified, { allowed: false, reason: "stale-incarnation" });
+    // Shared, but with no owner to check it against: `not-operable` since cluster-mesh 0.52.0.
+    assert.deepEqual(unverified, { allowed: false, reason: "not-operable" });
     assert.deepEqual(seen, ["enqueued"], "an unverified session never runs the wrapped effect");
   } finally {
     projector?.stopWatch();
