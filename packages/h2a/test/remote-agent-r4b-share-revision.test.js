@@ -151,12 +151,15 @@ test("R4-b gate: the catalogue row publishes the exact current shareRevision", a
   }
 });
 
-test("R4-b gate: a new shareRevision invalidates frames bound to the old one", () => {
+test("R4-b gate: a new shareRevision invalidates frames bound to the old one", async () => {
   const fx = makeFixture();
+  let projector;
   try {
     const sid = nativeCatalogueSid("h2a-r4b-session");
     writeCatalogueIdsIndex([sid], fx.options);
-    const projector = projectorFor(fx);
+    projector = projectorFor(fx);
+    // The gate only knows sessions the inventory has named.
+    await settleProjection(projector);
     const first = setShareOptIn({ sid, hostGeneration: GENERATION, incarnation: INCARNATION, ...fx.options });
     assert.equal(first.ok, true);
     assert.deepEqual(projector.withShareAllowed(sid, () => {}), { allowed: true });
@@ -187,6 +190,7 @@ test("R4-b gate: a new shareRevision invalidates frames bound to the old one", (
       { allowed: true }
     );
   } finally {
+    projector?.stopWatch();
     rmSync(fx.base, { recursive: true, force: true });
   }
 });
