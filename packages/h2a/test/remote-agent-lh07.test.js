@@ -354,8 +354,15 @@ test("key and challenge: authenticates with LH-01 key, verifies bytes independen
           };
         }
       };
+      // Each client is a separate workstation root: an unanswered challenge makes
+      // its own root wait, which would keep the next request from being sent.
+      const freshRoot = (name) => {
+        const root = join(dirs.base, name);
+        mkdirSync(root);
+        return root;
+      };
       const tamperClient = new TrunkClient({
-        root: dirs.root,
+        root: freshRoot("root-tamper"),
         env: TEST_ENV,
         enrolment: { meshId: MESH, endpoint: ENDPOINT, tenantId: TENANT, enrolmentRef: "enr-tamp", nodeId: key.nodeId },
         nodeKeyOptions: { configDir: dirs.configDir },
@@ -367,6 +374,7 @@ test("key and challenge: authenticates with LH-01 key, verifies bytes independen
       tamperClient.start();
       assert.notEqual(tamperClient.getState(), "ready");
       assert.equal(peerTamper.liveLinkCount(), 0);
+      assert.equal(peerTamper.allConnections()[0].decodedClientRecords.some((r) => r.t === "auth"), true, "the tampered auth must reach the peer");
 
       // Consumed challenge replay: first client succeeds with fixedNonce, second presenting same nonce fails
       const peerReplay = new FakeBinaryTrunkPeer({
@@ -379,7 +387,7 @@ test("key and challenge: authenticates with LH-01 key, verifies bytes independen
       });
       peerReplay.registerEnrolment({ nodeId: key.nodeId, enrolmentRef: "enr-rep", publicKeyPem: key.publicKeyPem });
       const c1 = new TrunkClient({
-        root: dirs.root,
+        root: freshRoot("root-r1"),
         env: TEST_ENV,
         enrolment: { meshId: MESH, endpoint: ENDPOINT, tenantId: TENANT, enrolmentRef: "enr-rep", nodeId: key.nodeId },
         nodeKeyOptions: { configDir: dirs.configDir },
@@ -391,7 +399,7 @@ test("key and challenge: authenticates with LH-01 key, verifies bytes independen
       c1.start();
       assert.equal(c1.getState(), "ready");
       const c2 = new TrunkClient({
-        root: dirs.root,
+        root: freshRoot("root-r2"),
         env: TEST_ENV,
         enrolment: { meshId: MESH, endpoint: ENDPOINT, tenantId: TENANT, enrolmentRef: "enr-rep", nodeId: key.nodeId },
         nodeKeyOptions: { configDir: dirs.configDir },
@@ -402,6 +410,10 @@ test("key and challenge: authenticates with LH-01 key, verifies bytes independen
       });
       c2.start();
       assert.notEqual(c2.getState(), "ready");
+      const replayed = peerReplay.allConnections();
+      assert.equal(replayed.length, 2);
+      assert.equal(replayed[1].nonce, replayed[0].nonce, "the second client must be given the consumed challenge");
+      assert.equal(replayed[1].decodedClientRecords.some((r) => r.t === "auth"), true, "the replayed auth must reach the peer");
       c1.stop();
     } finally {
       cleanup(dirs);
@@ -728,24 +740,25 @@ test("sequence and framing: rejects duplicate s, gap s, wrong ch, truncated fram
     assert.equal(conn1.closed, false);
     assert.equal(fxOk.client.getState(), "ready");
 
-    // Local refusal of term.open on ch 2 -> sends err on ch 2 and frees ch 2 without closing link
+    // Local refusal of term.open on ch 2 -> sends err on ch 2 without closing link
     fxOk.peer.sendTermOpen(conn1, { ch: 2, sid: "n-a" });
     assert.equal(conn1.closed, false);
     const errRec = conn1.decodedClientRecords.find((r) => r.t === "err" && r.ch === 2);
     assert.equal(errRec?.code, "excluded");
 
-    // ch 2 was freed -> can now be opened cleanly!
-    fxOk.peer.sendTermOpen(conn1, { ch: 2, sid: "n-a" });
+    // The refusal leaves the link usable: a fresh channel opens, as the site does
+    fxOk.peer.sendTermOpen(conn1, { ch: 3, sid: "n-a" });
     assert.equal(conn1.closed, false);
-    assert.deepEqual(openedChannels, [2]);
+    assert.deepEqual(openedChannels, [3]);
     // Bidirectional simultaneous s numbers (peer s >= 2, client s >= 2 both work)
     fxOk.peer.sendPing(conn1);
     const pong = conn1.decodedClientRecords.find((r) => r.t === "pong");
     assert.ok(pong);
 
-    // Reusing already active ch 2 -> protocol error closes link
-    fxOk.peer.sendTermOpen(conn1, { ch: 2, sid: "n-b" });
+    // Reusing already active ch 3 -> protocol error closes link, no second terminal opened
+    fxOk.peer.sendTermOpen(conn1, { ch: 3, sid: "n-b" });
     assert.equal(conn1.closed, true);
+    assert.deepEqual(openedChannels, [3]);
 
     // Advance to reconnect -> second generation resets s to 1 in both directions!
     fxOk.clock.advance(2_000);
@@ -964,7 +977,7 @@ test("idle, watch, ping/pong, backoff with jitter, revoked, kill, bye and 512-ro
     }
   }
 
-  // 5b. Backoff series 1, 2, 4, 8, 16, 30s with jitter bounds (0, 0.5, 1.0) & single timer on error+close
+  // 5b. Backoff series 1, 2, 4, 8, 16, 30s with jitter bounds (0, 0.5, 1.0) after a confirmed close
   for (const [label, rngVal, expected] of [
     ["min-jitter", 0, [1000, 1800, 3600, 7200, 14400, 27000, 27000]],
     ["mid-jitter", 0.5, [1000, 2000, 4000, 8000, 16000, 30000, 30000]],
@@ -988,9 +1001,8 @@ test("idle, watch, ping/pong, backoff with jitter, revoked, kill, bye and 512-ro
               send() {},
               close() {}
             };
-            // Deliver BOTH error and close together -> must schedule only ONE timer!
-            handlers.onError(new Error("connect-fail"));
-            handlers.onClose("connect-fail");
+            // A confirmed close: the peer holds no link, so only the backoff applies.
+            handlers.onClose("ws-close-1000");
             return c;
           }
           return realConnector.open(endpoint, handlers);
@@ -1017,6 +1029,52 @@ test("idle, watch, ping/pong, backoff with jitter, revoked, kill, bye and 512-ro
         diffs.push(attemptTimes[i] - attemptTimes[i - 1]);
       }
       assert.deepEqual(diffs, expected, `${label}: backoff series mismatch`);
+      assert.equal(client.getState(), "ready");
+      client.stop();
+    } finally {
+      cleanup(dirs);
+    }
+  }
+
+  // 5b'. Error+close without confirmation -> single timer, and no authentication for 47 s
+  {
+    const dirs = makeIsolation();
+    const clock = new FakeClock(1_700_000_000_000);
+    try {
+      const key = generateNodeKey({ configDir: dirs.configDir });
+      const peer = new FakeBinaryTrunkPeer({ meshId: MESH, tenantId: TENANT, endpoint: ENDPOINT, clock, env: TEST_ENV });
+      peer.registerEnrolment({ nodeId: key.nodeId, enrolmentRef: "enr-un", publicKeyPem: key.publicKeyPem });
+      const realConnector = peer.createConnector("un");
+      let failed = false;
+      const client = new TrunkClient({
+        root: dirs.root,
+        env: TEST_ENV,
+        enrolment: { meshId: MESH, endpoint: ENDPOINT, tenantId: TENANT, enrolmentRef: "enr-un", nodeId: key.nodeId },
+        nodeKeyOptions: { configDir: dirs.configDir },
+        authorityStore: { configDir: dirs.configDir, env: TEST_ENV, readBootMs: () => clock.now() },
+        connector: {
+          open(endpoint, handlers) {
+            if (failed) return realConnector.open(endpoint, handlers);
+            failed = true;
+            // Deliver BOTH error and close together -> must schedule only ONE timer!
+            handlers.onError(new Error("connect-fail"));
+            handlers.onClose("connect-fail");
+            return { send() {}, close() {} };
+          }
+        },
+        contract: peer.contract,
+        clock,
+        random: () => 0.5,
+        catalogue: new FakeCatalogueDouble({ clock })
+      });
+      client.start();
+      assert.equal(clock.pendingTimerCount(), 1, "single reconnect timer on error+close");
+      const auths = () => peer.allConnections().flatMap((c) => c.decodedClientRecords.filter((r) => r.t === "auth")).length;
+      clock.advance(46_999);
+      assert.equal(auths(), 0, "no authentication while the peer may still hold the lost link");
+      assert.notEqual(client.getState(), "ready");
+      clock.advance(1);
+      assert.equal(auths(), 1);
       assert.equal(client.getState(), "ready");
       client.stop();
     } finally {
@@ -2234,6 +2292,7 @@ test("R11 inc-6 gate 6: drop after one page leaves revision untouched and reconn
       env: TEST_ENV,
       enrolment: { meshId: MESH, endpoint: ENDPOINT, tenantId: TENANT, enrolmentRef: "enr-drop1", nodeId: key.nodeId },
       nodeKeyOptions: { configDir: dirs.configDir },
+      authorityStore: { configDir: dirs.configDir, env: TEST_ENV, readBootMs: () => clock.now() },
       connector: peer.createConnector("drop1"),
       contract: peer.contract,
       clock,
@@ -2251,9 +2310,14 @@ test("R11 inc-6 gate 6: drop after one page leaves revision untouched and reconn
     const scope = `${MESH}|${TENANT}|enr-drop1|${key.nodeId}`;
     assert.equal(reg.entries[scope]?.stateRevision ?? 0, 0);
 
-    clock.advance(1_000);
-    const conn2 = peer.allConnections()[1];
-    assert.ok(conn2);
+    // Silence during a sync proves nothing: the site may hold the link for 47 s.
+    const auths = () => peer.allConnections().flatMap((c) => c.decodedClientRecords.filter((r) => r.t === "auth")).length;
+    clock.advance(46_999);
+    assert.equal(auths(), 1, "no authentication before the window ends");
+    assert.equal(client.getAuthority(), null);
+    clock.advance(1);
+    assert.equal(auths(), 2);
+    assert.notEqual(peer.liveConnections()[0], conn1);
     assert.equal(client.getState(), "syncing");
     client.stop();
   } finally {
@@ -2273,6 +2337,7 @@ test("R11 inc-6 gate 7: drop after state.applied before state.active does not ac
       env: TEST_ENV,
       enrolment: { meshId: MESH, endpoint: ENDPOINT, tenantId: TENANT, enrolmentRef: "enr-drop-app", nodeId: key.nodeId },
       nodeKeyOptions: { configDir: dirs.configDir },
+      authorityStore: { configDir: dirs.configDir, env: TEST_ENV, readBootMs: () => clock.now() },
       connector: peer.createConnector("drop-app"),
       contract: peer.contract,
       clock,
@@ -2287,9 +2352,14 @@ test("R11 inc-6 gate 7: drop after state.applied before state.active does not ac
     assert.equal(client.getState(), "syncing");
     assert.equal(client.getAuthority(), null);
     peer.dropConnection(conn1, "drop-before-active");
-    clock.advance(1_000);
-    const conn2 = peer.allConnections()[1];
-    assert.ok(conn2);
+    // Silence during a sync proves nothing: the site may hold the link for 47 s.
+    const auths = () => peer.allConnections().flatMap((c) => c.decodedClientRecords.filter((r) => r.t === "auth")).length;
+    clock.advance(46_999);
+    assert.equal(auths(), 1, "no authentication before the window ends");
+    assert.equal(client.getAuthority(), null);
+    clock.advance(1);
+    assert.equal(auths(), 2);
+    assert.notEqual(peer.liveConnections()[0], conn1);
     assert.equal(client.getState(), "syncing");
     assert.equal(client.getAuthority(), null);
     client.stop();
@@ -2524,7 +2594,7 @@ test("R11 inc-6 gate 12: prop.grant floor=8 sets propagationFenced=true, persist
   }
 });
 
-test("R11 inc-6 gate 13: stale staging invalidated to discarded by prop.grant rev 8 while terminal/link stay open", () => {
+test("R11 inc-6 gate 13: prop.grant rev 8 during a stale staging closes the link; only a fresh sync restores authority", () => {
   const dirs = makeIsolation();
   try {
     const clock = new FakeClock(1_700_000_000_000);
@@ -2547,31 +2617,40 @@ test("R11 inc-6 gate 13: stale staging invalidated to discarded by prop.grant re
     peer.sendStateActive(conn, { syncGeneration: 1, stateRevision: 5, imageSha256: e1.imageSha256 });
     peer.sendTermOpen(conn, { ch: 2, sid: "n-a" });
 
-    // Start staging gen 2 rev 6 -> prop.grant rev 8 arrives mid-staging!
-    const b2 = peer.sendStateBegin(conn, { syncGeneration: 2, stateRevision: 6, revocationCount: 0, grantCount: 1, partCount: 1 });
-    peer.sendPropGrant(conn, 8);
-    // Remaining part + end for gen 2 are ignored without state.applied; link & ch 2 stay open!
-    const p2 = peer.sendStatePart(conn, { syncGeneration: 2, part: 0, kind: "grants", entries: [{ fromMeshId: "m-1", fromTenantId: "t-1", resourceKinds: ["session"] }] });
-    peer.sendStateEnd(conn, { syncGeneration: 2, stateRevision: 6, partCount: 1, records: [b2, p2] });
+    // Start staging gen 2 rev 6 with a grant -> prop.grant rev 8 arrives mid-staging!
+    peer.sendStateBegin(conn, { syncGeneration: 2, stateRevision: 6, revocationCount: 0, grantCount: 1, partCount: 1 });
     assert.equal(conn.closed, false);
-    assert.deepEqual(closedCh, []);
+    peer.sendPropGrant(conn, 8);
+    // The staged image is older than the announced floor: the link and its
+    // terminal close at once and nothing keeps the old authority.
+    assert.equal(conn.closed, true);
+    assert.deepEqual(closedCh, [2]);
+    assert.equal(client.getAuthority(), null);
+    assert.deepEqual(client.admitInstanceAct("inst-A"), { ok: false, reason: "link-not-ready" });
     assert.equal(conn.decodedClientRecords.filter((r) => r.t === "state.applied").length, 1);
 
-    // Gen 3 rev 8 accepted within deadline!
-    const b3 = peer.sendStateBegin(conn, { syncGeneration: 3, stateRevision: 8, revocationCount: 0, grantCount: 0, partCount: 0 });
-    const e3 = peer.sendStateEnd(conn, { syncGeneration: 3, stateRevision: 8, partCount: 0, records: [b3] });
-    peer.sendStateActive(conn, { syncGeneration: 3, stateRevision: 8, imageSha256: e3.imageSha256 });
+    // The link comes back on its own and needs a full sync before any authority.
+    clock.advance(1_100);
+    const conn2 = peer.allConnections()[1];
+    assert.equal(client.getState(), "syncing");
+    assert.equal(client.getAuthority(), null);
+
+    const b3 = peer.sendStateBegin(conn2, { syncGeneration: 1, stateRevision: 8, revocationCount: 0, grantCount: 0, partCount: 0 });
+    const e3 = peer.sendStateEnd(conn2, { syncGeneration: 1, stateRevision: 8, partCount: 0, records: [b3] });
+    peer.sendStateActive(conn2, { syncGeneration: 1, stateRevision: 8, imageSha256: e3.imageSha256 });
     assert.equal(client.getAuthority()?.stateRevision, 8);
     assert.equal(client.getAuthority()?.propagationFenced, false);
+    assert.deepEqual(client.getAuthority()?.grants, [], "the grant staged at rev 6 must not survive");
+    assert.deepEqual(closedCh, [2], "the old terminal closes once");
     client.stop();
   } finally {
     cleanup(dirs);
   }
 });
 
-test("R11 inc-6 gate 14: stale applied gen=2 rev=6 invalidated to discarded by prop.grant rev 8 or instance.revoked rev 7; late state.active fails", () => {
+test("R11 inc-6 gate 14: prop.grant rev 8 or instance.revoked rev 7 after a stale applied rev=6 closes the link; late state.active grants nothing", () => {
   for (const invalidator of ["prop.grant", "instance.revoked"]) {
-    // Part A: late state.active closes on sync-state-invalid
+    // Part A: the link closes at once and a late state.active grants nothing
     {
       const dirs = makeIsolation();
       try {
@@ -2601,21 +2680,21 @@ test("R11 inc-6 gate 14: stale applied gen=2 rev=6 invalidated to discarded by p
           peer.sendPropGrant(conn, 8);
         } else {
           peer.sendInstanceRevoked(conn, wireInstanceId("inst-A"), "user", 7);
-          assert.deepEqual(client.admitInstanceAct("inst-A"), { ok: false, reason: "instance-revoked" });
         }
-        assert.equal(client.getAuthority()?.stateRevision, 5);
-        assert.deepEqual(client.getAuthority()?.grants, [gA]);
+        assert.equal(conn.closed, true);
+        assert.equal(client.getAuthority(), null);
+        assert.deepEqual(client.admitInstanceAct("inst-A"), { ok: false, reason: "link-not-ready" });
 
         peer.sendStateActive(conn, { syncGeneration: 2, stateRevision: 6, imageSha256: e2.imageSha256 });
-        assert.equal(conn.closed, true);
-        assert.ok(conn.decodedClientRecords.some((r) => r.t === "err" && r.code === "sync-state-invalid"));
+        assert.equal(client.getAuthority(), null);
+        assert.notEqual(client.getState(), "ready");
         client.stop();
       } finally {
         cleanup(dirs);
       }
     }
 
-    // Part B: same start, then gen 3 rev 8 activates cleanly without closing link or terminal
+    // Part B: same start, then the reconnected link activates rev 8 without the old state
     {
       const dirs = makeIsolation();
       try {
@@ -2644,12 +2723,19 @@ test("R11 inc-6 gate 14: stale applied gen=2 rev=6 invalidated to discarded by p
         if (invalidator === "prop.grant") peer.sendPropGrant(conn, 8);
         else peer.sendInstanceRevoked(conn, wireInstanceId("inst-A"), "user", 7);
 
-        const b3 = peer.sendStateBegin(conn, { syncGeneration: 3, stateRevision: 8, revocationCount: 0, grantCount: 0, partCount: 0 });
-        const e3 = peer.sendStateEnd(conn, { syncGeneration: 3, stateRevision: 8, partCount: 0, records: [b3] });
-        peer.sendStateActive(conn, { syncGeneration: 3, stateRevision: 8, imageSha256: e3.imageSha256 });
-        assert.equal(conn.closed, false);
-        assert.deepEqual(closedCh, []);
+        assert.equal(conn.closed, true);
+        assert.deepEqual(closedCh, [2]);
+        clock.advance(1_100);
+        const conn2 = peer.allConnections()[1];
+        assert.equal(client.getState(), "syncing");
+        assert.equal(client.getAuthority(), null);
+        const b3 = peer.sendStateBegin(conn2, { syncGeneration: 1, stateRevision: 8, revocationCount: 0, grantCount: 0, partCount: 0 });
+        const e3 = peer.sendStateEnd(conn2, { syncGeneration: 1, stateRevision: 8, partCount: 0, records: [b3] });
+        peer.sendStateActive(conn2, { syncGeneration: 1, stateRevision: 8, imageSha256: e3.imageSha256 });
         assert.equal(client.getAuthority()?.stateRevision, 8);
+        if (invalidator === "instance.revoked") {
+          assert.deepEqual(client.admitInstanceAct("inst-A"), { ok: false, reason: "instance-revoked" }, "the revocation outlives the reconnect");
+        }
         client.stop();
       } finally {
         cleanup(dirs);
@@ -2658,7 +2744,7 @@ test("R11 inc-6 gate 14: stale applied gen=2 rev=6 invalidated to discarded by p
   }
 });
 
-test("R11 inc-6 gate 15: 15s sync-timeout closes without resetting reconnect backoff (1s, 2s, 4s)", () => {
+test("R11 inc-6 gate 15: 15s sync-timeout closes, waits out the 47 s window and does not reset the reconnect backoff", () => {
   const dirs = makeIsolation();
   try {
     const clock = new FakeClock(1_700_000_000_000);
@@ -2668,7 +2754,7 @@ test("R11 inc-6 gate 15: 15s sync-timeout closes without resetting reconnect bac
     const client = new TrunkClient({
       root: dirs.root, env: TEST_ENV,
       enrolment: { meshId: MESH, endpoint: ENDPOINT, tenantId: TENANT, enrolmentRef: "enr-to", nodeId: key.nodeId },
-      nodeKeyOptions: { configDir: dirs.configDir }, connector: peer.createConnector("to"), contract: peer.contract, clock,
+      nodeKeyOptions: { configDir: dirs.configDir }, authorityStore: { configDir: dirs.configDir, env: TEST_ENV, readBootMs: () => clock.now() }, connector: peer.createConnector("to"), contract: peer.contract, clock,
       random: () => 0.5, catalogue: new FakeCatalogueDouble({ clock })
     });
     assert.equal(client.start().ok, true);
@@ -2680,15 +2766,35 @@ test("R11 inc-6 gate 15: 15s sync-timeout closes without resetting reconnect bac
     assert.equal(peer.allConnections()[0].closed, true);
     assert.equal(client.readLinkStatus()?.reason, "sync-timeout");
 
-    // Backoff 1s -> attempt 2, timeout 15s -> backoff 2s -> attempt 3, timeout 15s -> backoff 4s -> attempt 4
-    clock.advance(1_000);
-    assert.equal(peer.attemptsFor("to"), 2);
-    clock.advance(15_000 + 2_000);
-    assert.equal(peer.attemptsFor("to"), 3);
-    clock.advance(15_000 + 3_999);
-    assert.equal(peer.attemptsFor("to"), 3);
+    // A timeout proves nothing about the peer's side: it may hold the link for 47 s.
+    const auths = () => peer.allConnections().flatMap((c) => c.decodedClientRecords.filter((r) => r.t === "auth")).length;
+    assert.equal(auths(), 1);
+    clock.advance(46_999);
+    assert.equal(auths(), 1, "no authentication before the window ends");
+    assert.equal(client.getAuthority(), null);
     clock.advance(1);
-    assert.equal(peer.attemptsFor("to"), 4);
+    assert.equal(auths(), 2);
+
+    // Explicit refusals from here: the backoff continues at 2 s then 4 s, not 1 s
+    const refuse = () => peer.sendRecord(peer.allConnections().at(-1), { t: "err", ch: 0, code: "broker-superseded", retryable: true });
+    refuse();
+    clock.advance(1_999);
+    assert.equal(auths(), 2);
+    clock.advance(1);
+    assert.equal(auths(), 3);
+    refuse();
+    clock.advance(3_999);
+    assert.equal(auths(), 3);
+    clock.advance(1);
+    assert.equal(auths(), 4);
+
+    // A close alone, even a clean one, is silence again: the full window applies.
+    peer.dropConnection(peer.allConnections().at(-1), "ws-close-1000");
+    clock.advance(46_999);
+    assert.equal(auths(), 4);
+    assert.equal(client.getAuthority(), null);
+    clock.advance(1);
+    assert.equal(auths(), 5);
     client.stop();
   } finally {
     cleanup(dirs);
@@ -2777,7 +2883,7 @@ test("R11 inc-6 gate 17: initial getAuthority() is null until active; pending gr
   }
 });
 
-test("R11 inc-6 gate 18: instance.revoked during refresh staging refuses immediately, discards staging without state.applied, keeps link open", () => {
+test("R11 inc-6 gate 18: instance.revoked during refresh staging closes the link without state.applied and stays denied after a fresh sync", () => {
   const dirs = makeIsolation();
   try {
     const clock = new FakeClock(1_700_000_000_000);
@@ -2801,18 +2907,24 @@ test("R11 inc-6 gate 18: instance.revoked during refresh staging refuses immedia
     assert.equal(client.bindInstance("inst-A").ok, true);
 
     const appliedBefore = conn.decodedClientRecords.filter((r) => r.t === "state.applied").length;
-    const b2 = peer.sendStateBegin(conn, { syncGeneration: 2, stateRevision: 3, revocationCount: 0, grantCount: 1, partCount: 1 });
+    peer.sendStateBegin(conn, { syncGeneration: 2, stateRevision: 3, revocationCount: 0, grantCount: 1, partCount: 1 });
     peer.sendInstanceRevoked(conn, wireA, "user", 5);
-    assert.deepEqual(client.admitInstanceAct("inst-A"), { ok: false, reason: "instance-revoked" });
-    const p2 = peer.sendStatePart(conn, { syncGeneration: 2, part: 0, kind: "grants", entries: [{ fromMeshId: "m-1", fromTenantId: "t-1", resourceKinds: ["session"] }] });
-    peer.sendStateEnd(conn, { syncGeneration: 2, stateRevision: 3, partCount: 1, records: [b2, p2] });
-    assert.equal(conn.closed, false);
+    assert.equal(conn.closed, true);
+    assert.equal(client.getAuthority(), null);
+    assert.deepEqual(client.admitInstanceAct("inst-A"), { ok: false, reason: "link-not-ready" });
     assert.equal(conn.decodedClientRecords.filter((r) => r.t === "state.applied").length, appliedBefore);
 
-    // Next gen rev 5 carrying no explicit inst-A (or even empty) STILL keeps inst-A revoked in local tombstones!
-    const b3 = peer.sendStateBegin(conn, { syncGeneration: 3, stateRevision: 5, revocationCount: 0, grantCount: 0, partCount: 0 });
-    const e3 = peer.sendStateEnd(conn, { syncGeneration: 3, stateRevision: 5, partCount: 0, records: [b3] });
-    peer.sendStateActive(conn, { syncGeneration: 3, stateRevision: 5, imageSha256: e3.imageSha256 });
+    // The link comes back on its own and needs a full sync before any authority.
+    clock.advance(1_100);
+    const conn2 = peer.allConnections()[1];
+    assert.equal(client.getState(), "syncing");
+    assert.equal(client.getAuthority(), null);
+
+    // A fresh image at rev 5 that does not list inst-A STILL keeps it revoked in local tombstones!
+    const b3 = peer.sendStateBegin(conn2, { syncGeneration: 1, stateRevision: 5, revocationCount: 0, grantCount: 0, partCount: 0 });
+    const e3 = peer.sendStateEnd(conn2, { syncGeneration: 1, stateRevision: 5, partCount: 0, records: [b3] });
+    peer.sendStateActive(conn2, { syncGeneration: 1, stateRevision: 5, imageSha256: e3.imageSha256 });
+    assert.equal(client.getState(), "ready");
     assert.deepEqual(client.admitInstanceAct("inst-A"), { ok: false, reason: "instance-revoked" });
     client.stop();
   } finally {

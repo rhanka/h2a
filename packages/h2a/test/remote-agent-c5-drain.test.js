@@ -121,6 +121,8 @@ function makeFixture(prefix) {
 /** The PTY host of the in-process case: every release is ordered with the wire. */
 function makeNativeHost(onRelease) {
   const calls = { attach: [], acquires: [], write: [], release: 0 };
+  let epoch = 1;
+  let holderKind = "remote";
   const state = () => ({
     id: NATIVE_ID,
     generation: "gen-1",
@@ -129,9 +131,9 @@ function makeNativeHost(onRelease) {
     latestSeq: 0,
     exit: null,
     stopSignal: null,
-    controlled: true,
-    holderKind: "remote",
-    controllerEpoch: 1,
+    controlled: holderKind !== "none",
+    holderKind,
+    controllerEpoch: epoch,
     cols: 80,
     rows: 24
   });
@@ -165,6 +167,10 @@ function makeNativeHost(onRelease) {
       async release() {
         calls.release += 1;
         onRelease?.(calls.release);
+        // Like the native host: invalidate the controller, then answer with the state.
+        epoch += 1;
+        holderKind = "none";
+        return state();
       },
       async state() {
         return state();

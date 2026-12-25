@@ -9,7 +9,8 @@ import { generateDefaultKey } from "@sentropic/cluster-mesh/workstation/local/h2
 import {
   TrunkClient,
   createEmptyCatalogueSource,
-  generateNodeKey
+  generateNodeKey,
+  runRemoteControlVerb
 } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/index";
 import {
   installRunnerWorkerLifetimeDeadline,
@@ -258,6 +259,19 @@ function spawnFixture() {
   };
 }
 
+// The link status lives in the worker's private runtime directory, which the
+// reader resolves from its own process environment.
+async function readOwnerStatus(fx) {
+  const before = process.env.XDG_RUNTIME_DIR;
+  process.env.XDG_RUNTIME_DIR = fx.env.XDG_RUNTIME_DIR;
+  try {
+    return await runRemoteControlVerb("status", { root: fx.root, configDir: fx.configDir, env: fx.env });
+  } finally {
+    if (before === undefined) delete process.env.XDG_RUNTIME_DIR;
+    else process.env.XDG_RUNTIME_DIR = before;
+  }
+}
+
 function alive(pid) {
   try {
     process.kill(pid, 0);
@@ -334,12 +348,12 @@ test("C5-WORK-05: SIGTERM runs cleanup (record cleared) before exit", { timeout:
 });
 
 for (const [scenario, name] of [
-  ["disconnect", "C5-WORK-06: ready then immediate disconnect exits at hardExpiresAt"],
+  ["disconnect", "C5-WORK-06: ready then immediate disconnect gives no access, and the worker outlives the first cutoff"],
   ["syncing", "C5-WORK-07: hard-expired during sync exits immediately"],
   ["early", "C5-WORK-08: hard-expired immediately after ready exits"],
   ["late", "C5-WORK-09: hard-expired interrupts an already armed deadline"],
   ["recover", "detached-worker-survives-authority-expired-before-hard-expiry"],
-  ["hard", "C5-WORK-10: worker exits when authority expires at hardExpiresAt"]
+  ["hard", "C5-WORK-10: the first cutoff ends the socket and its access at hardExpiresAt, not the worker"]
 ]) {
   test(name, { timeout: 35_000 }, async () => {
     const fx = spawnFixture();
@@ -366,9 +380,20 @@ for (const [scenario, name] of [
       assert.equal(verdict?.ok, true, stderr || JSON.stringify(verdict));
       assert.equal(code, 0, stderr || "worker failed to exit normally");
       if (scenario === "recover") assert.equal(stdout, "reconnected", "worker exited before reconnecting after authority expiry");
-      if (scenario === "hard" || scenario === "disconnect") assert.equal(stdout, "deadline reached", "premature exit");
+      if (scenario === "hard" || scenario === "disconnect") assert.equal(stdout, "access ended, worker running", "premature exit");
       assert.equal(readRemoteRunnerRecord(fx), null, "worker must clear its record");
       assert.equal(existsSync(remoteRunnerSocketPath(fx)), false, "worker must unlink its control socket");
+      if (scenario === "syncing" || scenario === "early" || scenario === "late") {
+        // `disconnected` / `authority-expired` is only a passage. The worker's
+        // own shutdown then records `stopped` and must keep the final reason.
+        const status = await readOwnerStatus(fx);
+        assert.equal(status.ok, true, JSON.stringify(status));
+        // cluster-mesh 0.52.0 names the pairing expiry and tells the owner what to do.
+        assert.equal(status.link?.reason, "enrolment-hard-expired", JSON.stringify(status.link));
+        assert.match(status.line, /link=stopped:enrolment-hard-expired/);
+        assert.match(status.line, /Pair this workstation again/);
+        assert.equal(status.link.state, "stopped", JSON.stringify(status.link));
+      }
     } finally {
       if (child?.exitCode === null) child.kill();
       fx.dispose();

@@ -18,6 +18,8 @@ import {
   readLinkStatusFile,
   readPublishedQualifiedClock,
   readRunnerAuthority,
+  resolveQualifiedClockPath,
+  resolveRunnerAuthorityPath,
   setShareOptIn
 } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/index";
 import {
@@ -180,7 +182,7 @@ test("C5-EXP-05 ready and renewal rename each anchor before the matching authori
   const spy = t.mock.method(fs, "renameSync", (src, dest) => {
     rename(src, dest);
     const name = basename(dest);
-    if (name === "qualified-clock.json" || name === "runner-authority.json") writes.push(name);
+    if (name === "qualified-clock.json" || name === "runner-authority.json") writes.push(dest);
   });
   syncBuiltinESMExports();
   let link;
@@ -192,7 +194,10 @@ test("C5-EXP-05 ready and renewal rename each anchor before the matching authori
     link.renew();
     await tick();
     const order = ["qualified-clock.json", "runner-authority.json"];
-    assert.deepEqual(writes, [...order, ...order]);
+    // The first write also leaves a marker on disk that grants nothing. Only the
+    // resolved records are read back, so only those count.
+    const records = [resolveQualifiedClockPath(fx.root), resolveRunnerAuthorityPath({ configDir: fx.configDir, env: fx.env })];
+    assert.deepEqual(writes.filter((dest) => records.includes(dest)).map((dest) => basename(dest)), [...order, ...order]);
   } finally {
     spy.mock.restore();
     syncBuiltinESMExports();

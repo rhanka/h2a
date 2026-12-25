@@ -481,8 +481,13 @@ test("C5-HB-01b: a buffered renewal cannot hide a 100 ms suspend", { timeout: 40
     assert.equal(readPublishedQualifiedClock(fx.options).state, "absent");
     assert.ok(first.decodedClientRecords.some((r) => r.t === "bye" && r.ch === 0));
     assert.equal(first.closed, true);
+    // The site answered the `bye` with a clean close, so it holds nothing: the
+    // link may return, but the old lease and the old link do not.
     up.trunkClock.advance(60_000);
-    assert.equal(up.peer.attemptsFor("c5"), 1, "the short sleep leaves a hold-off");
+    assert.equal(up.peer.attemptsFor("c5"), 2, "a confirmed close needs no hold-off");
+    assert.equal(first.closed, true);
+    assert.equal(up.effects.heldLeaseCount(), 0, "reconnecting does not give the lease back");
+    assert.deepEqual(up.host.calls.released, [NATIVE_ID]);
   } finally {
     up?.runner.stop("test-done");
     rmSync(fx.base, { recursive: true, force: true });

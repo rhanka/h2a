@@ -6,6 +6,7 @@
 // never owner ~/.config or real native sockets).
 
 import assert from "node:assert/strict";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import test from "node:test";
@@ -171,6 +172,7 @@ class HostReceiver {
   #decoder = new TextDecoder("utf-8", { fatal: true });
   #cutBeforeApply = null;
   #cursor = 0;
+  #freshOpen = false;
 
   setCutBeforeApply(fn) {
     this.#cutBeforeApply = fn;
@@ -200,6 +202,7 @@ class HostReceiver {
     if (rec.t === "term.gap") this.gapRecords.push(rec);
     else if (rec.t === "term.opened") {
       this.openedRecords.push(rec);
+      this.#freshOpen = !rec.gap && this.appliedSeq === 0;
       if (rec.gap) {
         this.text = rec.modePrefix ?? "";
         this.screenText = `[output skipped]\n${rec.modePrefix ?? ""}`;
@@ -209,6 +212,12 @@ class HostReceiver {
     } else if (rec.t === "term.out") {
       this.rawTermOut.push(rec);
       const bytes = Buffer.from(rec.dataB64, "base64");
+      // Like the site: a fresh reader accepts whatever sequence comes first (a
+      // screen starts at the current one). Later output must be contiguous.
+      if (this.#freshOpen) {
+        this.#freshOpen = false;
+        this.appliedSeq = rec.firstSeq - 1;
+      }
       if (rec.seg !== undefined) {
         if (rec.firstSeq !== rec.lastSeq || rec.firstSeq !== this.appliedSeq + 1) return;
         if (rec.seg === 0) this.#segStreamOffset = 0;
@@ -348,28 +357,30 @@ function setupRealBridge(fx, sockets) {
   const rangeIndex = new CoalescedRangeIndex();
   const audits = [];
   const readOutputCountsByCh = new Map();
-  let currentAvailableOutputCh = null;
+  const openingCh = new AsyncLocalStorage();
   const bridge = createTerminalBridge({
     catalogue: projector,
     rangeIndex,
     connectNativeClient: async (socketPath, opts) => {
+      const ch = openingCh.getStore();
+      assert.notEqual(ch, undefined, "each observer client must belong to one channel");
       const client = await defaultConnectNativeObserverClient(socketPath, opts);
-      const counter = { readOutputCalls: 0, ch: null };
+      const counter = { ch, readOutputCalls: 0, screenCalls: 0 };
+      readOutputCountsByCh.set(ch, counter);
       return {
         attachObserver: (id) => client.attachObserver(id),
         state: (id) => client.state(id),
         readOutput: (id, afterSeq, timeoutMs) => {
-          const ch = currentAvailableOutputCh;
-          currentAvailableOutputCh = null;
-          assert.notEqual(ch, null, "readOutput must follow channel credit check");
-          if (counter.ch === null) {
-            counter.ch = ch;
-            readOutputCountsByCh.set(ch, counter);
-          } else {
-            assert.equal(counter.ch, ch, `client counter bound to ch=${counter.ch}, got ch=${ch}`);
-          }
           counter.readOutputCalls += 1;
           return client.readOutput(id, afterSeq, timeoutMs);
+        },
+        snapshot: (id, timeoutMs) => {
+          counter.screenCalls += 1;
+          return client.snapshot(id, timeoutMs);
+        },
+        readHistory: (id, options, timeoutMs) => {
+          counter.screenCalls += 1;
+          return client.readHistory(id, options, timeoutMs);
         },
         close: () => client.close()
       };
@@ -377,20 +388,11 @@ function setupRealBridge(fx, sockets) {
     onAudit: (ev) => audits.push(ev)
   });
   // `connectNativeClient` receives only `socketPath`, while concurrent opens on
-  // the same `sid` can resolve out of order. Capture `open.ch` from the
-  // synchronous `ctx.availableOutput()` check immediately preceding each
-  // `client.readOutput(...)` call in `performReadAndEmit` so counters bind to
-  // their channel deterministically without serializing channel opens.
+  // the same `sid` can resolve out of order. Carry `open.ch` through the async
+  // context of its own open, so each observer client and its counters belong to
+  // one channel without serializing opens.
   const terminalConsumer = {
-    onOpen(open, ctx) {
-      return bridge.onOpen(open, {
-        ...ctx,
-        availableOutput: () => {
-          currentAvailableOutputCh = open.ch;
-          return ctx.availableOutput();
-        }
-      });
-    },
+    onOpen: (open, ctx) => openingCh.run(open.ch, () => bridge.onOpen(open, ctx)),
     onCredit: (ch, available) => bridge.onCredit(ch, available),
     onRecord: (ch, record) => bridge.onRecord(ch, record),
     onClose: (ch, reason) => bridge.onClose(ch, reason),
@@ -469,6 +471,11 @@ test("LH-08 host e2e: real PTY authority, coalescing cut, agent restart, zero in
   rx3.setCutBeforeApply((rec) => rec.t === "term.out" && rec.firstSeq === 1 && rec.lastSeq >= 3);
   stack.peer.sendTermOpen(stack.conn, { ch: 3, sid, mode: "observe", afterSeq: null, receivedSegBytes: 0, cols: 200, rows: 80 });
 
+  // Opened on an empty terminal: what follows is raw output, not a screen.
+  await eventually(() => { rx3.drain(stack.conn, 3); return rx3.openedRecords.length === 1; }, Boolean, "ch=3 opened without credit");
+  assert.equal(rx3.openedRecords[0].latestSeq, 0);
+  assert.equal(rx3.rawTermOut.length, 0, "no output without credit");
+
   let prevLatest = (await witness.state(id)).latestSeq;
   for (let i = 1; i <= 3; i++) {
     sendChildCommand(child.cmdFile, i, "line", { text: `NUM-${i}\n` });
@@ -485,13 +492,30 @@ test("LH-08 host e2e: real PTY authority, coalescing cut, agent restart, zero in
   assert.deepEqual(rx3.openedRecords[0].size, { cols: 103, rows: 39 });
   stack.peer.sendTermClose(stack.conn, 3, sid);
 
-  // Reopen on ch=4 with appliedSeq=0 -> exact same coalesced range + bytes
+  // Reopen on ch=4 from cursor 0 -> exact same coalesced range + bytes
   rx3.setCutBeforeApply(null);
-  stack.peer.sendTermOpen(stack.conn, { ch: 4, sid, mode: "observe", afterSeq: null, receivedSegBytes: 0 });
+  stack.peer.sendTermOpen(stack.conn, { ch: 4, sid, mode: "observe", afterSeq: 0, receivedSegBytes: 0 });
   stack.peer.sendCredit(stack.conn, 4, { receivedThroughSeq: 0, receivedThroughBytes: 0, sendLimitSeq: 8, sendLimitBytes: 131_072 });
   await eventually(() => { rx3.drain(stack.conn, 4); return rx3.appliedSeq >= 3; }, Boolean, "reopen coalesced [1..3]");
   const firstOut = rx3.rawTermOut[0];
   assert.ok(firstOut.firstSeq === 1 && firstOut.lastSeq >= 3);
+  const cutOut = stack.conn.decodedClientRecords.find((r) => r.ch === 3 && r.t === "term.out");
+  assert.deepEqual([firstOut.firstSeq, firstOut.lastSeq, firstOut.dataB64], [cutOut.firstSeq, cutOut.lastSeq, cutOut.dataB64]);
+
+  // A reader without a cursor gets the current screen, at the current sequence.
+  const rxScreen = new HostReceiver();
+  const screenSeq = (await witness.state(id)).latestSeq;
+  stack.peer.sendTermOpen(stack.conn, { ch: 5, sid, mode: "observe", afterSeq: null, receivedSegBytes: 0 });
+  stack.peer.sendCredit(stack.conn, 5, { receivedThroughSeq: 0, receivedThroughBytes: 0, sendLimitSeq: 8, sendLimitBytes: 131_072 });
+  await eventually(() => { rxScreen.drain(stack.conn, 5); return rxScreen.appliedSeq >= screenSeq; }, Boolean, "fresh reader gets the screen");
+  assert.deepEqual([rxScreen.rawTermOut[0].firstSeq, rxScreen.rawTermOut[0].lastSeq], [screenSeq, screenSeq]);
+  assert.equal(rxScreen.gapRecords.length, 0);
+  const allOutput = await witness.readOutput(id, 0);
+  assert.equal(
+    await renderTerminalScreen(rxScreen.text, 103, 39),
+    await renderTerminalScreen(allOutput.chunks.map((c) => c.data).join(""), 103, 39)
+  );
+  stack.peer.sendTermClose(stack.conn, 5, sid);
 
   // Active commands injected on observe view -> refused, zero bytes reach child
   stack.peer.sendRecord(stack.conn, { t: "term.in", ch: 4, sid, generation: rx3.openedRecords[0].generation, incarnation: rx3.openedRecords[0].incarnation, epoch: 1, inSeq: 1, ackThrough: 0, origin: "user", dataB64: Buffer.from("SHOULD_NOT_ARRIVE\n").toString("base64") });
@@ -529,8 +553,16 @@ test("LH-08 host e2e: real PTY authority, coalescing cut, agent restart, zero in
   stack2.peer.sendCredit(stack2.conn, 2, { receivedThroughSeq: 0, receivedThroughBytes: 0, sendLimitSeq: 8, sendLimitBytes: 131_072 });
   await eventually(() => { rxRestart.drain(stack2.conn, 2); return rxRestart.text.includes("AFTER-RESTART"); }, Boolean, "restarted suffix");
   assert.equal(rxRestart.openedRecords[0].incarnation, savedInc);
-  const witnessReplay = await witness.readOutput(id, savedApplied);
-  assert.equal(rxRestart.text, witnessReplay.chunks.map((c) => c.data).join(""));
+  // The restarted agent cannot prove what the reader painted, so it resets the
+  // reader and sends the whole screen instead of a raw suffix.
+  assert.equal(rxRestart.gapRecords.length, 1);
+  const witnessReplay = await witness.readOutput(id, 0);
+  assert.equal(witnessReplay.gap, null);
+  assert.equal(rxRestart.appliedSeq, witnessReplay.latestSeq);
+  assert.equal(
+    await renderTerminalScreen(rxRestart.text, 103, 39),
+    await renderTerminalScreen(witnessReplay.chunks.map((c) => c.data).join(""), 103, 39)
+  );
 
   await witness.releaseController(humanLease);
   stack2.bridge.dispose();
@@ -582,6 +614,7 @@ test("LH-08 host e2e: >=60s real monotonic pause on ch=2 while ch=3 continues, t
   assert.ok(ch3ClientCounter, "ch=3 client counter must be registered");
   assert.notEqual(ch2ClientCounter, ch3ClientCounter, "ch=2 and ch=3 must have distinct client counters");
   const ch2ReadsAtPauseStart = ch2ClientCounter.readOutputCalls;
+  const ch2ScreensAtPauseStart = ch2ClientCounter.screenCalls;
   const ch3ReadsAtPauseStart = ch3ClientCounter.readOutputCalls;
   let prevChildSeq = readChildStatus(child.statusFile)?.seq ?? 0;
   let prevHostLatestSeq = (await witness.state(id)).latestSeq;
@@ -620,6 +653,7 @@ test("LH-08 host e2e: >=60s real monotonic pause on ch=2 while ch=3 continues, t
   const elapsedNs = process.hrtime.bigint() - startMono;
   assert.ok(elapsedNs >= 60_000_000_000n, `real monotonic pause ${elapsedNs}ns must be >= 60s`);
   assert.equal(ch2ClientCounter.readOutputCalls, ch2ReadsAtPauseStart, "ch=2 must issue zero new read-output calls during 60s pause");
+  assert.equal(ch2ClientCounter.screenCalls, ch2ScreensAtPauseStart, "ch=2 must read no screen during 60s pause");
   assert.ok(ch3ClientCounter.readOutputCalls > ch3ReadsAtPauseStart, "ch=3 must continue issuing read-output calls");
   rx2.drain(stack.conn, 2);
   assert.equal(rx2.text.includes("DURING-PAUSE"), false, "ch=2 must receive zero lines while credit is exhausted");
@@ -641,6 +675,9 @@ test("LH-08 host e2e: >=60s real monotonic pause on ch=2 while ch=3 continues, t
   stack.peer.sendTermOpen(stack.conn, { ch: 4, sid, mode: "observe", afterSeq: rx2.appliedSeq, receivedSegBytes: 0 });
   stack.peer.sendCredit(stack.conn, 4, { receivedThroughSeq: 0, receivedThroughBytes: 0, sendLimitSeq: 1, sendLimitBytes: 131_072 });
   await eventually(() => { rx4.drain(stack.conn, 4); return rx4.openedRecords.length === 1; }, Boolean, "ch=4 opened");
+  // The resume itself announces a reset; count only the gaps the eviction adds.
+  const ch4GapsAtOpen = rx4.gapRecords.length;
+  const ch4OpenedAtOpen = rx4.openedRecords.length;
 
   // Emit one line to exhaust ch=4's 1-record credit
   sendChildCommand(child.cmdFile, 20, "dec-mode");
@@ -668,12 +705,14 @@ test("LH-08 host e2e: >=60s real monotonic pause on ch=2 while ch=3 continues, t
     return rx4.text.includes("FINAL-SCREEN-LINE");
   }, Boolean, "ch=4 eviction recovery", 15_000);
 
-  assert.equal(rx4.gapRecords.length, 1);
-  assert.ok(rx4.openedRecords.length >= 2);
+  assert.equal(rx4.gapRecords.length - ch4GapsAtOpen, 1);
+  assert.equal(rx4.openedRecords.length - ch4OpenedAtOpen, 1);
   const gapOpened = rx4.openedRecords[rx4.openedRecords.length - 1];
-  assert.ok(gapOpened.modePrefix && gapOpened.modePrefix.includes("2004h"));
+  // The repaint is a full screen: it restores the terminal modes itself.
+  assert.ok(gapOpened.gap, "the eviction must announce the skipped output");
+  assert.ok(rx4.text.includes("2004h"), "bracketed paste mode must be restored after the gap");
   assert.ok(rx4.screenText.includes("[output skipped]"));
-  const witnessAtGap = await witness.readOutput(id, rx4.gapRecords[0].fromSeq - 1);
+  const witnessAtGap = await witness.readOutput(id, ch4PausedAtSeq);
   const expectedScreen = await renderTerminalScreen(
     (witnessAtGap.terminalModePrefix ?? "") + witnessAtGap.chunks.map((c) => c.data).join(""),
     80,
@@ -790,13 +829,12 @@ test("LH-08 host e2e: child exit, same-name respawn, host replacement, off, and 
   await eventually(() => { rxOff.drain(stack.conn, 6); return rxOff.openedRecords.length === 1; }, Boolean, "ch=6 opened");
   const offRes = spawnSync(process.execPath, [H2A_BIN, "remote", "off", sidClose, "--root", fx.storeDir], { env: fx.env, encoding: "utf8" });
   assert.equal(offRes.status, 0, offRes.stderr);
-  await eventually(() => { rxOff.drain(stack.conn, 6); return rxOff.errRecords.length > 0 && rxOff.closeRecords.length > 0; }, Boolean, "ch=6 err(stale-incarnation) + term.close");
-  // `off` retires an OPT-IN from share-allowlist.json; `exclusions.json` -- the
-  // store that yields `excluded` -- is written only by the exclusion verbs, so a
-  // channel whose entry is gone fails the triple match and is refused as
-  // `stale-incarnation` (share-allowlist.ts:367). The refusal and its position
-  // relative to term.close are what this case pins, and both are unchanged.
-  assert.equal(rxOff.errRecords[0].code, "stale-incarnation");
+  await eventually(() => { rxOff.drain(stack.conn, 6); return rxOff.errRecords.length > 0 && rxOff.closeRecords.length > 0; }, Boolean, "ch=6 err(excluded) + term.close");
+  // `off` removes the opt-in: since cluster-mesh 0.52.0 a session with no grant
+  // is refused as `excluded`, and `stale-incarnation` is kept for a grant that
+  // names another incarnation.
+  assert.equal(rxOff.errRecords[0].code, "excluded");
+  assert.equal(rxOff.errRecords[0].retryable, false);
   assert.equal((await witness2.state(idClose)).status, "running", "host child must stay alive after off");
 
   // Link drop closes local bridge channel while preserving host PTY & child

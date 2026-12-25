@@ -39,6 +39,7 @@ import {
   registerShippedEntryDigests,
   registerTrackEngine,
   registerTrackRegistryManifest,
+  registryWorker,
 } from "@sentropic/cluster-mesh/workstation/local/h2a";
 import { CURRENT_SHIPPED_ENTRY_DIGESTS } from "./registry/shipped-entry-digests.js";
 import { PRIOR_SHIPPED_ENTRY_DIGESTS } from "./registry/prior-shipped-entry-digests.js";
@@ -83,7 +84,14 @@ registerFocusDossierValidator({
     return focusValidate().validateDecisionDossierDocument as FocusDossierValidatorPort["validateDecisionDossierDocument"];
   },
 });
-registerH2aRuntimeLoader(async () => (await import("@sentropic/h2a-runtime")) as unknown as H2aRuntimePort);
+// The job counts read the session registry off the main thread. One reader per
+// process, so its worker stays warm between two polls. Resolved with the lazy
+// import: h2a also runs without the runtime package.
+let readRegistryOffThread: ReturnType<typeof registryWorker> | undefined;
+registerH2aRuntimeLoader(async () => ({
+  ...(await import("@sentropic/h2a-runtime")),
+  readTempAuditRegistryAsync: readRegistryOffThread ??= registryWorker(new URL(import.meta.resolve("@sentropic/h2a-runtime"))),
+}) as unknown as H2aRuntimePort);
 registerHumanOutputLoader(() => import("@sentropic/h2a-runtime/human-output"));
 // Peers resolve in h2a scope, never in cluster-mesh scope: isolated installs only
 // link them next to h2a.

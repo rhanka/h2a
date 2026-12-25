@@ -22,6 +22,7 @@ import {
   CATALOGUE_RECORD_MAX_BYTES,
   CATALOGUE_SNAPSHOT_MAX_BYTES,
   CATALOGUE_SNAPSHOT_MAX_PARTS,
+  clearShareOptIn,
   createCatalogueProjector,
   generateNodeKey,
   isInternalCompanionNativeId,
@@ -1137,7 +1138,10 @@ test("R11 inc-5 gate 5: audit after 250ms coalesce window suppresses 0->1->0 osc
     // poll 2 (+200ms) -> back to 512 (truncatedRows=0). At +350ms window expires: net change is 0 -> ZERO audits, ZERO replacement snapshot!
     current = extra513;
     await clock.advance(100);
+    // The extra session leaves by withdrawal: one that merely ended would stay
+    // counted for 30 minutes as a finished row.
     current = base512;
+    assert.equal(clearShareOptIn(nativeCatalogueSid("osc-0512"), { configDir: iso.configDir, env: iso.env }).ok, true);
     await clock.advance(250);
     assert.equal(audits.filter((e) => e.kind === "catalogue-truncated").length, 0, "oscillation 0->1->0 must emit zero audits");
     assert.equal(conn.receivedCatalogue.length, initialFrames, "oscillation 0->1->0 must emit no replacement snapshot");
@@ -1252,7 +1256,12 @@ test("R11 inc-5 gate 7: suspending 20-page snapshot after 8 records preserves pr
 
     // Grant remaining credit -> atomic swap at cat.snapshot.end!
     grantChannel1Credit(h.peer, conn, { seq: sentBefore + 32, bytes: ackBytesBefore + 1024 * 1024 });
-    assert.equal(conn.catalogueView?.rows.length, 313, "visible slice must swap atomically at end");
+    // 313 live rows, plus the 16 most recent of the 200 sessions that ended.
+    const swapped = conn.catalogueView?.rows ?? [];
+    assert.equal(swapped.filter((row) => row.operable).length, 313, "visible slice must swap atomically at end");
+    const ended = swapped.filter((row) => !row.operable);
+    assert.equal(ended.length, 16, "at most 16 finished rows are kept");
+    assert.ok(ended.every((row) => row.workStatus === "done"));
     assert.equal(conn.catalogueView?.truncatedRows, 0);
     h.client.stop();
   } finally {
@@ -1400,17 +1409,23 @@ test("R11 inc-5 gate 10: 513-row boundary insert-before, remove-at-frontier, add
     sliceFrames = conn.receivedCatalogue.slice(cursorFrame);
     assert.ok(sliceFrames.some((f) => f.record.t === "cat.snapshot.end"), "remove at frontier must replace via snapshot");
     assert.equal(sliceFrames.some((f) => f.record.t === "cat.delta"), false, "previously omitted row must never travel in delta");
-    assert.equal(conn.catalogueView?.truncatedRows, 1);
+    // One live row beyond the slice, plus the ended pool[511], which never takes a live row's place.
+    assert.equal(conn.catalogueView?.truncatedRows, 2);
+    assert.equal(conn.catalogueView.rows.length, 512);
+    assert.equal(conn.catalogueView.rows.some((row) => row.sid === pool[511].sid), false, "the ended row leaves the slice");
+    assert.ok(conn.catalogueView.rows.some((row) => row.sid === pool[512].sid), "the next live row takes its place");
 
-    // 3) Add pool[514] beyond slice -> truncatedRows becomes 2, visible slice unchanged, still replacement snapshot
+    // 3) Add pool[514] and pool[515] beyond slice -> visible slice unchanged, still replacement snapshot.
+    // This fixture rewrites the share list without the ended pool[511], which withdraws its last row:
+    // three live rows are then beyond the slice.
     cursorFrame = conn.receivedCatalogue.length;
-    active = [...active, pool[514]];
+    active = [...active, pool[514], pool[515]];
     await h.clock.advance(2_250);
     grantChannel1Credit(h.peer, conn, { seq: 512, bytes: 4 * 1024 * 1024 });
     sliceFrames = conn.receivedCatalogue.slice(cursorFrame);
     assert.ok(sliceFrames.some((f) => f.record.t === "cat.snapshot.end"), "add beyond slice must replace via snapshot");
     assert.equal(sliceFrames.some((f) => f.record.t === "cat.delta"), false);
-    assert.equal(conn.catalogueView?.truncatedRows, 2);
+    assert.equal(conn.catalogueView?.truncatedRows, 3);
     h.client.stop();
   } finally {
     cleanup(iso);
@@ -1504,7 +1519,9 @@ test("R11 inc-5 gate 12: instance.revoked emits complete wire-row cat.delta upse
     assert.equal(fullRow.name, "Revoked Row A");
     assert.equal(fullRow.cliHost, "claude");
     assert.equal(fullRow.terminalHost, "native");
-    assert.equal(fullRow.operable, true);
+    assert.equal(fullRow.operable, false);
+    // The site cannot reopen it either.
+    assert.deepEqual(await h.projector.resolveOpen(sidA), { ok: false, sid: sidA, reason: "not-operable" });
     h.client.stop();
   } finally {
     cleanup(iso);

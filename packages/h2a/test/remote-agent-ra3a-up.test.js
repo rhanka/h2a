@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createHash } from "node:crypto";
 import { createServer } from "node:http";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 
 import {
@@ -10,6 +10,7 @@ import {
   createWebSocketTrunkConnector,
   generateNodeKey,
   nativeCatalogueSid,
+  readLinkStatusFile,
   resolveRemoteUpPaths,
   runRemoteControlVerb,
   writeCatalogueIdsIndex
@@ -334,7 +335,6 @@ test("RA-3a remote up runs the agent, down stops it, and neither is stubbed", { 
   assert.equal(again.ok, true, JSON.stringify(again));
   assert.equal(again.alreadyRunning, true);
 
-  const linkStatus = join(fx.root, "remote-control", "link-status.json");
   const stopped = await runRemoteControlVerb("down", {
     ...fx.options,
     stopAgent: () => {
@@ -345,8 +345,8 @@ test("RA-3a remote up runs the agent, down stops it, and neither is stubbed", { 
   assert.equal(stopped.ok, true, JSON.stringify(stopped));
   assert.equal(stopped.verb, "down");
   assert.equal(stopped.agentRunning, false);
-  const persisted = JSON.parse(readFileSync(linkStatus, "utf8"));
-  assert.equal(persisted.state, "stopped");
+  const persisted = readLinkStatusFile(fx.root);
+  assert.equal(persisted?.state, "stopped");
   assert.equal(persisted.reason, "down");
 
   // `status` reads the persisted link state instead of reporting nothing.
