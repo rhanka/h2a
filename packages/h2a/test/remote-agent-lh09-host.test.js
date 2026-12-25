@@ -602,16 +602,13 @@ test("LH-09b host #9/#12/#19/#20/#21: off <1s, unknown state error, term.stop & 
   // the host confirms the release, so `released` is not promised on the wire; if
   // it is sent, it must still come first.
   //
-  // The refusal CODE is `stale-incarnation`, not `excluded`. On this branch `off`
-  // removes an OPT-IN from `share-allowlist.json`; `exclusions.json` -- the
-  // store that yields `excluded` -- is a separate file that only the exclusion
-  // verbs write. A channel whose opt-in entry is gone fails the three-field
-  // match, so the gate answers `stale-incarnation` (share-allowlist.ts:367).
+  // The refusal CODE is `excluded`: since cluster-mesh 0.52.0 a session whose
+  // opt-in is gone is told apart from one shared under another incarnation.
   const ch2Ordered = stack.conn.decodedClientRecords.filter((r) => r.ch === 2);
   const idxReleased = ch2Ordered.findIndex((r) => r.t === "term.ctl.state" && r.state === "released");
-  const idxRefusal = ch2Ordered.findIndex((r) => r.t === "err" && r.code === "stale-incarnation");
+  const idxRefusal = ch2Ordered.findIndex((r) => r.t === "err" && r.code === "excluded" && r.retryable === false);
   const idxClose = ch2Ordered.findIndex((r) => r.t === "term.close");
-  assert.ok(idxRefusal >= 0 && idxReleased < idxRefusal && idxClose > idxRefusal, `expected [released <] err(stale-incarnation) < term.close, got ${JSON.stringify(ch2Ordered.map((r) => ({ t: r.t, state: r.state, code: r.code })))}`);
+  assert.ok(idxRefusal >= 0 && idxReleased < idxRefusal && idxClose > idxRefusal, `expected [released <] err(excluded) < term.close, got ${JSON.stringify(ch2Ordered.map((r) => ({ t: r.t, state: r.state, code: r.code })))}`);
   // The real host confirmed the release: the log records it, not a loss.
   const endedA = await eventually(() => stack.input.getLog(sidA, genA, incA)?.epochStatus(epochA), (s) => s?.status === "ended", "epoch ended after off", 2_000);
   assert.deepEqual(endedA, { status: "ended", reason: "released", maxInSeq: 0 });
