@@ -369,8 +369,10 @@ function makeSimHost(options = {}) {
           s.controlled = false;
           s.holderKind = "none";
           s.controllerId = null;
+          s.controllerEpoch += 1;
+          return snapshotState(s);
         }
-        return { controlled: false };
+        throw new SimNativeTerminalRemoteError("operation-failed", "controller lease is stale");
       },
       async state(id) {
         if (closed) throw new Error("control port closed");
@@ -785,7 +787,7 @@ test("LH-09a #2/#3/#4: Une seule écriture, Doublon, Redémarrage", async () => 
 // 5. Résultat incertain (+ crash entre écriture uncertain et réponse)
 // ============================================================================
 
-test("LH-09a #5: Résultat incertain — no-response closes epoch released, replays uncertain, crash preserves uncertain", async () => {
+test("LH-09a #5: Résultat incertain — no-response closes epoch lost-link, replays uncertain, crash preserves uncertain", async () => {
   const iso = makeIsolation();
   try {
     const clock = new AsyncFakeClock();
@@ -826,7 +828,8 @@ test("LH-09a #5: Résultat incertain — no-response closes epoch released, repl
 
       const recs4 = collectChannelRecords(stack.conn, 2, cur4).records;
       assert.equal(recs4.some((r) => r.t === "term.in.ack" && r.inSeq === 4 && r.result === "uncertain"), true);
-      assert.equal(recs4.some((r) => r.t === "term.ctl.state" && r.state === "released" && r.epoch === epoch1), true);
+      assert.equal(recs4.some((r) => r.t === "term.ctl.state" && r.state === "lost-link" && r.epoch === epoch1), true);
+      assert.equal(recs4.some((r) => r.t === "term.ctl.state" && r.state === "released"), false, "an unanswered host confirms no release");
       assert.equal(host.calls.portCloseCount, portClosesBefore + 1, "control port must be closed immediately");
 
       // Resend inSeq 4 via term.in -> stale-epoch, zero writes
@@ -1185,7 +1188,7 @@ test("LH-09a #9: Rejeu, époque close — taken-back replay, second sync prunes 
 // 10. Cinq époques closes
 // ============================================================================
 
-test("LH-09a #10: Cinq époques closes — 1st evicted=true/released, 4 others replay with exact motif", async () => {
+test("LH-09a #10: Cinq époques closes — 1st evicted=true/lost-link, 4 others replay with exact motif", async () => {
   const iso = makeIsolation();
   try {
     const clock = new AsyncFakeClock();
@@ -1285,7 +1288,7 @@ test("LH-09a #10: Cinq époques closes — 1st evicted=true/released, 4 others r
     await runOneEpochOn(stack2, clock2, "released");
     await runOneEpochOn(stack2, clock2, "taken-back");
 
-    // Verify epoch 1 evicted=true + released, epochs 2..5 evicted=false + exact motif
+    // Verify epoch 1 evicted=true + lost-link (its outcome is no longer known), epochs 2..5 evicted=false + exact motif
     for (let idx = 0; idx < epochs.length; idx++) {
       const { epoch, closeKind } = epochs[idx];
       const cur = stack2.conn.decodedClientRecords.length;
@@ -1299,7 +1302,7 @@ test("LH-09a #10: Cinq époques closes — 1st evicted=true/released, 4 others r
       const ctl = recs.find((r) => r.t === "term.ctl.state");
       if (idx === 0) {
         assert.equal(synced?.evicted, true);
-        assert.equal(ctl?.state, "released");
+        assert.equal(ctl?.state, "lost-link");
       } else {
         assert.equal(synced?.evicted, false);
         assert.equal(ctl?.state, closeKind);
@@ -2862,6 +2865,8 @@ test("LH-09b sim #16/#17: Fin de lien définitive (live & en grâce), et Raison 
     const host = makeSimHost();
     host.setSession("h2a-ltb");
 
+    // An immediate stop does not wait for the host: the lease is asked back at once
+    // and the epoch is recorded as lost, never as a confirmed release.
     // #16 Live link termination: superseded, revoked, kill, client.stop() release immediately
     for (const action of ["superseded", "revoked", "kill", "stop"]) {
       const stack = setupStack(iso, host, clock);
@@ -2877,9 +2882,10 @@ test("LH-09b sim #16/#17: Fin de lien définitive (live & en grâce), et Raison 
       await clock.advance(10);
 
       assert.equal(host.sessions.get("h2a-ltb").holderKind, "none", `${action} must release lease immediately`);
+      assert.equal(host.calls.release.at(-1)?.epoch, epoch, `${action} must ask the host to release this lease`);
       assert.ok(clock.now() - t0 < 1_000);
       const log = stack.input.getLog(sid, "gen-1", "inc-1");
-      assert.deepEqual(log?.epochStatus(epoch), { status: "ended", reason: "released", maxInSeq: 0 });
+      assert.deepEqual(log?.epochStatus(epoch), { status: "ended", reason: "lost-link", maxInSeq: 0 });
 
       rmSync(join(iso.root, "remote-control", "kill"), { force: true });
       stack.bridge.dispose();
@@ -2905,7 +2911,7 @@ test("LH-09b sim #16/#17: Fin de lien définitive (live & en grâce), et Raison 
       assert.equal(host.sessions.get("h2a-ltb").holderKind, "none", "kill file during grace releases lease in < 1s");
       assert.ok(clock.now() - tKill < 1_000);
       assert.deepEqual(stack.input.getLog(sid, "gen-1", "inc-1")?.epochStatus(epoch), {
-        status: "ended", reason: "released", maxInSeq: 0
+        status: "ended", reason: "lost-link", maxInSeq: 0
       });
 
       rmSync(join(killDir, "kill"), { force: true });
@@ -2926,7 +2932,7 @@ test("LH-09b sim #16/#17: Fin de lien définitive (live & en grâce), et Raison 
       await clock.advance(5_000);
       assert.equal(host.sessions.get("h2a-ltb").holderKind, "none", "enrolment-revoked during grace releases immediately");
       assert.deepEqual(stack.input.getLog(sid, "gen-1", "inc-1")?.epochStatus(epoch), {
-        status: "ended", reason: "released", maxInSeq: 0
+        status: "ended", reason: "lost-link", maxInSeq: 0
       });
 
       stack.bridge.dispose();
@@ -2958,7 +2964,7 @@ test("LH-09b sim #16/#17: Fin de lien définitive (live & en grâce), et Raison 
       stack.client.stop();
     }
 
-    // #17 superseded with reason: "exit" -> epoch closed released, end line written, log file present
+    // #17 superseded with reason: "exit" -> epoch closed lost-link, end line written, log file present
     {
       const stack = setupStack(iso, host, clock);
       const sid = await openAndAttachSession(stack, clock, "h2a-ltb", 2);
@@ -2975,7 +2981,7 @@ test("LH-09b sim #16/#17: Fin de lien définitive (live & en grâce), et Raison 
       assert.equal(host.sessions.get("h2a-ltb").holderKind, "none");
       assert.equal(existsSync(lf), true, "superseded reason=exit must keep log file");
       assert.deepEqual(stack.input.getLog(sid, "gen-1", "inc-1")?.epochStatus(epoch), {
-        status: "ended", reason: "released", maxInSeq: 1
+        status: "ended", reason: "lost-link", maxInSeq: 1
       });
 
       stack.bridge.dispose();
@@ -3021,18 +3027,18 @@ test("LH-09b sim #18/#19/#21/#24: Inactivité 15 min, Arrêt observer, Surveilla
     await clock.advance(401_000);
     assert.equal(host.sessions.get("h2a-misc").holderKind, "none");
 
-    // #21 Surveillance sans réponse: idle state() throws -> released, single term.ctl.state, port closed
+    // #21 Surveillance sans réponse: idle state() throws -> lost-link, single term.ctl.state, port closed
     const epoch3 = await acquireLease(stack, clock, sid, 2);
     let cur = stack.conn.decodedClientRecords.length;
     host.setNextStateOverride(() => { throw new Error("socket broken"); });
     await clock.advance(260);
     let recs = collectChannelRecords(stack.conn, 2, cur).records.filter((r) => r.t === "term.ctl.state");
     assert.equal(recs.length, 1);
-    assert.equal(recs[0]?.state, "released");
+    assert.equal(recs[0]?.state, "lost-link");
     assert.equal(recs[0]?.epoch, epoch3);
     assert.equal(host.sessions.get("h2a-misc").holderKind, "none");
 
-    // #21 Surveillance sans réponse pendant écriture suspendue: ne clôt rien, write -> uncertain + single released
+    // #21 Surveillance sans réponse pendant écriture suspendue: ne clôt rien, write -> uncertain + single lost-link
     const epoch4 = await acquireLease(stack, clock, sid, 2);
     let rejectWrite;
     host.setNextWriteBehavior(() => new Promise((_, rej) => { rejectWrite = rej; }));
@@ -3049,7 +3055,9 @@ test("LH-09b sim #18/#19/#21/#24: Inactivité 15 min, Arrêt observer, Surveilla
     await clock.flushMicrotasks();
     recs = collectChannelRecords(stack.conn, 2, cur).records;
     assert.equal(recs.filter((r) => r.t === "term.in.ack" && r.result === "uncertain").length, 1);
-    assert.equal(recs.filter((r) => r.t === "term.ctl.state" && r.state === "released").length, 1);
+    assert.equal(recs.filter((r) => r.t === "term.ctl.state").length, 1);
+    assert.equal(recs.find((r) => r.t === "term.ctl.state")?.state, "lost-link");
+    assert.equal(host.sessions.get("h2a-misc").holderKind, "none");
 
     // #19 term.stop from observer channel & stale incarnation
     const sidObs = await openAndAttachSession(stack, clock, "h2a-misc", 3);
@@ -3098,7 +3106,7 @@ test("LH-09b fix B-1a: passive off <1s with prod 2000ms poll (idle PTY, watch.st
   try {
     const clock = new AsyncFakeClock();
 
-    // Case 1: idle PTY + watch.stop + default 2000ms catalogue poll -> released & closed <1s in exact wire order
+    // Case 1: idle PTY + watch.stop + default 2000ms catalogue poll -> refused & closed <1s in exact wire order; the host confirms the release
     {
       const host = makeSimHost();
       host.setSession("h2a-off-ws");
@@ -3122,8 +3130,8 @@ test("LH-09b fix B-1a: passive off <1s with prod 2000ms poll (idle PTY, watch.st
       const idxExcl = recs.findIndex((r) => r.t === "err" && r.code === "excluded");
       const idxClose = recs.findIndex((r) => r.t === "term.close");
       assert.ok(
-        idxRel >= 0 && idxExcl > idxRel && idxClose > idxExcl,
-        `expected released < excluded < term.close under watch.stop, got ${JSON.stringify(recs.map((r) => ({ t: r.t, state: r.state, code: r.code })))}`
+        idxExcl >= 0 && idxRel < idxExcl && idxClose > idxExcl,
+        `expected [released <] excluded < term.close under watch.stop, got ${JSON.stringify(recs.map((r) => ({ t: r.t, state: r.state, code: r.code })))}`
       );
 
       clearSessionExcluded(sid, { root: iso.root, configDir: iso.configDir, env: iso.env });
@@ -3200,11 +3208,12 @@ test("LH-09b fix B-1a: passive off <1s with prod 2000ms poll (idle PTY, watch.st
       await clock.advance(300);
 
       assert.equal(host.sessions.get("h2a-kill-bound").holderKind, "none", "isKilled() on bound lease must release in <1s");
+      // A kill does not wait for the host, so it claims no confirmed release.
       assert.deepEqual(stack.input.getLog(sid, "gen-1", "inc-1")?.epochStatus(epoch), {
-        status: "ended", reason: "released", maxInSeq: 0
+        status: "ended", reason: "lost-link", maxInSeq: 0
       });
       const recs = collectChannelRecords(stack.conn, 2, cur).records;
-      assert.equal(recs.some((r) => r.t === "term.ctl.state" && r.state === "released"), true);
+      assert.equal(recs.some((r) => r.t === "term.ctl.state" && r.state === "lost-link"), true);
 
       stack.bridge.dispose();
       stack.projector.stopWatch();

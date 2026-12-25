@@ -598,20 +598,21 @@ test("LH-09b host #9/#12/#19/#20/#21: off <1s, unknown state error, term.stop & 
   assert.ok(offDelayMs < 1_000, `off release delay=${offDelayMs}ms must be < 1000ms`);
   await eventually(() => { rx.drain(stack.conn, 2); return rx.closeRecords.length >= 1; }, Boolean, "ch=2 closed after off", 2_000);
 
-  // Verify order: term.ctl.state(released) before the refusal before term.close.
+  // Verify order: the refusal comes before term.close. The channel closes before
+  // the host confirms the release, so `released` is not promised on the wire; if
+  // it is sent, it must still come first.
   //
-  // The refusal CODE is `stale-incarnation`, not `excluded`. On this branch `off`
-  // removes an OPT-IN from `share-allowlist.json`; `exclusions.json` -- the
-  // store that yields `excluded` -- is a separate file that only the exclusion
-  // verbs write. A channel whose opt-in entry is gone fails the three-field
-  // match, so the gate answers `stale-incarnation` (share-allowlist.ts:367).
-  // The ORDER is the property this case has always pinned, and it is unchanged.
+  // The refusal CODE is `excluded`: since cluster-mesh 0.52.0 a session whose
+  // opt-in is gone is told apart from one shared under another incarnation.
   const ch2Ordered = stack.conn.decodedClientRecords.filter((r) => r.ch === 2);
   const idxReleased = ch2Ordered.findIndex((r) => r.t === "term.ctl.state" && r.state === "released");
-  const idxRefusal = ch2Ordered.findIndex((r) => r.t === "err" && r.code === "stale-incarnation");
+  const idxRefusal = ch2Ordered.findIndex((r) => r.t === "err" && r.code === "excluded" && r.retryable === false);
   const idxClose = ch2Ordered.findIndex((r) => r.t === "term.close");
-  assert.ok(idxReleased >= 0 && idxRefusal > idxReleased && idxClose > idxRefusal, `expected released < err(stale-incarnation) < term.close, got ${JSON.stringify(ch2Ordered.map((r) => ({ t: r.t, state: r.state, code: r.code })))}`);
-  assert.deepEqual(stack.input.getLog(sidA, genA, incA)?.epochStatus(epochA), { status: "ended", reason: "released", maxInSeq: 0 });
+  assert.ok(idxRefusal >= 0 && idxReleased < idxRefusal && idxClose > idxRefusal, `expected [released <] err(excluded) < term.close, got ${JSON.stringify(ch2Ordered.map((r) => ({ t: r.t, state: r.state, code: r.code })))}`);
+  // The real host confirmed the release: the log records it, not a loss.
+  const endedA = await eventually(() => stack.input.getLog(sidA, genA, incA)?.epochStatus(epochA), (s) => s?.status === "ended", "epoch ended after off", 2_000);
+  assert.deepEqual(endedA, { status: "ended", reason: "released", maxInSeq: 0 });
+  assert.equal(readShareAllowlist({ root: fx.storeDir, configDir: fx.configDir, env: fx.env }).file.entries.some((e) => e.sid === sidA), false, "off removes the share");
 
   // Post-off keystroke must NOT reach the child PTY
   stack.peer.sendRecord(stack.conn, {
@@ -718,13 +719,24 @@ test("LH-09b host #9/#12/#19/#20/#21: off <1s, unknown state error, term.stop & 
   stackB.peer.sendRecord(stackB.conn, { t: "term.ctl", ch: 2, sid: sidB, generation: genB, incarnation: incB, action: "acquire" });
   await eventually(() => { rxB.drain(stackB.conn, 2); return rxB.ctlStateRecords.some((r) => r.state === "granted"); }, Boolean, "idB acquired");
 
-  // Break idle control socket -> surveillance detects & emits released < 1s
+  // Break idle control socket -> surveillance detects & emits lost-link < 1s (a broken socket confirms no release)
   const tBreak = Date.now();
   lastPort.close();
-  await eventually(() => { rxB.drain(stackB.conn, 2); return rxB.ctlStateRecords.some((r) => r.state === "released"); }, Boolean, "released on broken idle socket", 2_000);
+  await eventually(() => { rxB.drain(stackB.conn, 2); return rxB.ctlStateRecords.some((r) => r.state === "lost-link"); }, Boolean, "lost-link on broken idle socket", 2_000);
   const idleBreakDelayMs = Date.now() - tBreak;
   assert.ok(idleBreakDelayMs < 1_000, `idle break delay=${idleBreakDelayMs}ms must be < 1000ms`);
+  assert.equal(rxB.ctlStateRecords.some((r) => r.state === "released"), false, "a broken socket must not claim a confirmed release");
   assert.equal((await witness.state(idB)).holderKind, "none");
+  // The lost epoch accepts no more input.
+  const epochB1 = rxB.ctlStateRecords.find((r) => r.state === "granted").epoch;
+  stackB.peer.sendRecord(stackB.conn, {
+    t: "term.in", ch: 2, sid: sidB, generation: genB, incarnation: incB,
+    epoch: epochB1, inSeq: 1, ackThrough: 0, origin: "user", dataB64: b64("AFTER_LOSS\n")
+  });
+  await eventually(() => { rxB.drain(stackB.conn, 2); return rxB.ackRecords.length === 1; }, Boolean, "input refused after loss");
+  assert.equal(rxB.ackRecords[0].result, "refused");
+  await delay(100);
+  assert.equal(readChildStatus(childB.statusFile).inputBytes, 0, "input after loss must deliver 0 bytes to child");
 
   // #20 Écriture rompue
   stackB.peer.sendRecord(stackB.conn, { t: "term.ctl", ch: 2, sid: sidB, generation: genB, incarnation: incB, action: "acquire" });
@@ -735,8 +747,8 @@ test("LH-09b host #9/#12/#19/#20/#21: off <1s, unknown state error, term.stop & 
     t: "term.in", ch: 2, sid: sidB, generation: genB, incarnation: incB,
     epoch: epochB2, inSeq: 1, ackThrough: 0, origin: "user", dataB64: b64("BROKEN\n")
   });
-  await eventually(() => { rxB.drain(stackB.conn, 2); return rxB.ackRecords.length >= 1; }, Boolean, "uncertain ack");
-  assert.equal(rxB.ackRecords[0].result, "uncertain");
+  await eventually(() => { rxB.drain(stackB.conn, 2); return rxB.ackRecords.length >= 2; }, Boolean, "uncertain ack");
+  assert.equal(rxB.ackRecords[1].result, "uncertain");
   await delay(50);
   const brokenWriteInputBytes = readChildStatus(childB.statusFile)?.inputBytes ?? 0;
   assert.ok(brokenWriteInputBytes === 0 || brokenWriteInputBytes === Buffer.byteLength("BROKEN\n"), `brokenWriteInputBytes=${brokenWriteInputBytes} must reflect at-most-once delivery`);
@@ -1192,9 +1204,17 @@ ready.unref?.();
   await once(workerProc, "exit");
   if (childSock) { try { childSock.destroy(); } catch { /* ignore */ } }
 
-  // Relaunch agent on same root
+  // Relaunch agent on same root. The pong anchor lives in the private runtime
+  // directory, so this process must use the same one as the killed worker.
+  const runtimeDirBefore = process.env.XDG_RUNTIME_DIR;
+  t.after(() => {
+    if (runtimeDirBefore === undefined) delete process.env.XDG_RUNTIME_DIR;
+    else process.env.XDG_RUNTIME_DIR = runtimeDirBefore;
+  });
+  process.env.XDG_RUNTIME_DIR = fx.env.XDG_RUNTIME_DIR;
   const lastPong = readTrunkPongAnchorBootMs(fx.storeDir);
   assert.notEqual(lastPong, null, "SIGKILL leaves the broker pong anchor intact");
+  assert.notEqual(lastPong, Number.MAX_SAFE_INTEGER, "the anchor must be the killed worker's own reading, not the guard");
   // Model a restart after the 47 s hold-off. C5-HB-02d covers the wait itself.
   const restartAt = performance.now();
   const stack2 = setupRealStack(fx, () => [socketPath], {

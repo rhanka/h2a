@@ -63,17 +63,22 @@ function inventoryOf() {
   };
 }
 
-test("R4-a share gate: the allowlist — not the exclusion file — decides", () => {
+test("R4-a share gate: the allowlist — not the exclusion file — decides", async () => {
   const fx = makeFixture();
+  let projector;
   try {
     const sid = nativeCatalogueSid("h2a-r4a-session");
     writeCatalogueIdsIndex([sid], fx.options);
-    const projector = createCatalogueProjector({
+    projector = createCatalogueProjector({
       ...fx.options,
       readNativeInventory: async () => inventoryOf(),
       readPresences: () => []
     });
     const seen = [];
+    // The gate only knows sessions the inventory has named.
+    projector.startWatch(() => {});
+    for (let i = 0; i < 100 && !(await projector.resolveOpen(sid)).ok; i += 1) await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.equal((await projector.resolveOpen(sid)).ok, true, "the inventory names the session");
     const result = projector.withShareAllowed(sid, () => seen.push("enqueued"));
 
     // Default-deny: nothing opted in, so the effect is refused before it runs.
@@ -97,7 +102,15 @@ test("R4-a share gate: the allowlist — not the exclusion file — decides", ()
     const other = nativeCatalogueSid("h2a-r4a-other");
     writeCatalogueIdsIndex([sid, other], fx.options);
     assert.equal(projector.withShareAllowed(other, () => {}).allowed, false);
+
+    // An opt-in for a session the inventory has not named opens nothing.
+    assert.equal(setShareOptIn({ sid: other, hostGeneration: GENERATION, incarnation: INCARNATION, ...fx.options }).ok, true);
+    const unverified = projector.withShareAllowed(other, () => seen.push("unverified"));
+    // Shared, but with no owner to check it against: `not-operable` since cluster-mesh 0.52.0.
+    assert.deepEqual(unverified, { allowed: false, reason: "not-operable" });
+    assert.deepEqual(seen, ["enqueued"], "an unverified session never runs the wrapped effect");
   } finally {
+    projector?.stopWatch();
     rmSync(fx.base, { recursive: true, force: true });
   }
 });

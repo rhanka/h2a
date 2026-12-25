@@ -323,13 +323,12 @@ test("RA-R4-04: the runner-built gate authorizes a live share and denies it once
     assert.deepEqual(gate(frame), { allowed: true });
     // §3.4: the local deny takes effect at the boundary with no agent round
     // trip, so the very next effect is refused. A global revoke removes the
-    // entry outright, which is why the boundary reports the vanished
-    // incarnation rather than a per-sid exclusion: an entry that is not there
-    // cannot be matched, and nothing about the frame can bring it back.
+    // entry outright, and since cluster-mesh 0.52.0 a sid with no entry is
+    // `excluded`: nothing about the frame can bring it back.
     assert.equal(revokeAllShareOptIns(fx.options).ok, true);
     const denied = gate(frame);
     assert.equal(denied.allowed, false);
-    assert.equal(denied.reason, "stale-incarnation");
+    assert.equal(denied.reason, "excluded");
   } finally {
     rmSync(fx.base, { recursive: true, force: true });
   }

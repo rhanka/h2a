@@ -28,6 +28,7 @@ import {
   runRemoteControlVerbAsync,
   enableRemoteControlServing,
   setShareOptIn,
+  clearShareOptIn,
   mintShareRevision,
   resolveShareAllowlistFilePath,
   readShareAllowlist,
@@ -601,7 +602,7 @@ test("LH-06 join & identity: 5 states, sid stability, freshness boundary 14999/1
     assert.equal(openAmbig.ok, false);
     assert.equal(openAmbig.reason, "not-operable");
 
-    // Restore single owner for N, then inject incomplete inventory where N is missing
+    // Restore single owner for N, then an incomplete inventory where its host is silent
     currentInventory = {
       complete: true,
       sessions: [
@@ -613,15 +614,40 @@ test("LH-06 join & identity: 5 states, sid stability, freshness boundary 14999/1
 
     currentInventory = {
       complete: false,
+      sessions: []
+    };
+    await clock.advance(2_250);
+    assert.equal(unavailableEvents.length, 0, "a silent host must NOT emit any false exit notification");
+    const openIncomp = await projector.resolveOpen(sidN);
+    assert.equal(openIncomp.ok, false);
+    assert.equal(openIncomp.reason, "not-operable");
+
+    // The host that owns N answers without N: that is an exit, even while another
+    // host is failing.
+    currentInventory = {
+      complete: true,
       sessions: [
+        makeNativeSession("N", { generation: "g1", incarnation: "i1", socketPath: join(fx.runtimeDir, "s1.sock") }),
         makeNativeSession("S", { generation: "g1", incarnation: "i2", socketPath: join(fx.runtimeDir, "s1.sock") })
       ]
     };
     await clock.advance(2_250);
-    assert.equal(unavailableEvents.length, 0, "incomplete inventory must NOT emit any false exit notification");
-    const openIncomp = await projector.resolveOpen(sidN);
-    assert.equal(openIncomp.ok, false);
-    assert.equal(openIncomp.reason, "not-operable");
+    assert.equal(unavailableEvents.length, 0);
+    currentInventory = { complete: false, sessions: [currentInventory.sessions[1]] };
+    await clock.advance(2_250);
+    assert.equal(unavailableEvents.length, 1, "the owning host's answer must emit the exit");
+    assert.equal(unavailableEvents[0].sid, sidN);
+    // cluster-mesh 0.52.0 keeps a shared session that just ended as a "done" row for
+    // 30 minutes. It is a trace only: nothing can be opened or sent on it.
+    const assertEnded = async (rows, message) => {
+      const row = byId(rows).get(sidN);
+      assert.equal(row?.operable, false, message);
+      assert.equal(row.workStatus, "done", message);
+      assert.equal((await projector.resolveOpen(sidN)).ok, false, message);
+      const gate = projector.withShareAllowed(sidN, () => assert.fail("an ended terminal must run no effect"));
+      assert.equal(gate.allowed, false, message);
+    };
+    await assertEnded(messages[messages.length - 1].rows, "the ended terminal must give no access");
 
     // State 5: PTY N exits (even while residual fresh presence P-reborn remains on disk!)
     writePresenceFile(fx.root, makePresence("P-reborn", {
@@ -638,7 +664,7 @@ test("LH-06 join & identity: 5 states, sid stability, freshness boundary 14999/1
     };
     await clock.advance(2_250);
     view = messages[messages.length - 1].rows;
-    assert.equal(byId(view).has(sidN), false, "exited PTY must be removed and residual presence must not resurrect it");
+    await assertEnded(view, "residual presence must not resurrect an exited PTY");
     assert.equal(unavailableEvents.length, 1, "must emit exactly one exit notification for (g1, i1)");
     assert.equal(unavailableEvents[0].sid, sidN);
     assert.equal(unavailableEvents[0].reason, "exit");
@@ -684,6 +710,14 @@ test("LH-06 join & identity: 5 states, sid stability, freshness boundary 14999/1
     view = messages[messages.length - 1].rows;
     const sidEarly = nativeCatalogueSid("N-future");
     assert.equal(byId(view).has(sidEarly), false, "V9: unconfirmed native target without share must stay absent");
+
+    // Withdrawing the share of an ended terminal removes its last row too.
+    currentInventory = { complete: true, sessions: [currentInventory.sessions[0]] };
+    await clock.advance(2_250);
+    assert.equal(byId(messages[messages.length - 1].rows).get(sidS)?.operable, false, "S ended");
+    assert.equal(clearShareOptIn(sidS, { configDir: fx.explicitConfigDir, env: fx.env }).ok, true);
+    await clock.advance(2_250);
+    assert.equal(byId(messages[messages.length - 1].rows).has(sidS), false, "a withdrawn share leaves no row");
 
     projector.stopWatch();
   } finally {
@@ -838,7 +872,12 @@ test("LH-06 MCP companion *.h2a is invisible in catalogue and refused with unkno
         return savedInv;
       }
     });
+    probeProjector.startWatch(() => {});
+    await clock.flushMicrotasks();
+    assert.equal(openProbeCalls, 1, "the watch reads the inventory once");
+    openProbeCalls = 0;
     const compOpen = await probeProjector.resolveOpen(companionSid);
+    probeProjector.stopWatch();
     assert.equal(compOpen.ok, false);
     assert.equal(compOpen.reason, "unknown-session");
     assert.equal(openProbeCalls, 0, "companion resolveOpen must not touch native sockets");

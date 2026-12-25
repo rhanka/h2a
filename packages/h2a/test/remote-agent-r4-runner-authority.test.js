@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
 import {
@@ -272,15 +272,20 @@ test("a fresh up publishes an authority for its own runner incarnation", () => {
     // A link that never becomes ready still must not leave a stale authority
     // from a previous runner readable behind it.
     publish(fx.options, { trunkId: "1", brokerGeneration: "1", bootId: "1" });
+    const stale = readFileSync(resolveRunnerAuthorityPath(fx.options), "utf8");
     const started = runner.start();
     assert.equal(started.ok, false, "no link was opened by this connector");
     assert.equal(runner.runnerIncarnation, null, "a failed start publishes nothing");
-    // Read BEFORE any stop: a `stop` would clear the store on its own and hide
-    // a `start` that forgot to.
-    assert.deepEqual(
-      readRunnerAuthority(fx.options),
-      { state: "invalid", reason: "authority-absent" },
-      "a start that failed invalidates the authority before it returns"
+    // Read BEFORE any stop, which clears the store on its own. Since
+    // cluster-mesh 0.52.0 the setup, first dial included, is checked before any
+    // state changes, so the old record stays on disk. It must authorize nothing:
+    // no live runner owns the slot.
+    assert.equal(started.reason, "connect-error");
+    assert.equal(readFileSync(resolveRunnerAuthorityPath(fx.options), "utf8"), stale);
+    assert.equal(
+      isRunnerAuthorityCurrent({ brokerGeneration: "1", bootId: "1", trunkId: "1" }, fx.options).reason,
+      "authority-runner-gone",
+      "the record a failed start leaves behind authorizes nothing"
     );
     assert.equal(runner.lock, null, "a failed start releases the slot");
     runner.stop("down");
