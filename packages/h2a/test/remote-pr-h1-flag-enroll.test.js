@@ -183,15 +183,27 @@ test("PR-H1 M3: setShareOptIn independently refuses on H2A_REMOTE_OFF or disable
   }
 });
 
-test("PR-H1 C5 guard: zero imports of @sentropic/cluster-mesh/workstation/enrolment-client in src", () => {
+test("PR-H1 C5 guard: only owner autostart may resolve saved enrolment paths directly", () => {
   const roots = [
     join(REPO_ROOT, "packages", "h2a", "src"),
     join(REPO_ROOT, "packages", "h2a-runtime", "src")
   ];
+  const cliPath = join(roots[0], "cli.ts");
+  const pathLookup = 'const { resolveEnrolmentRecordPath } = await import("@sentropic/cluster-mesh/workstation/enrolment-client");';
   const offenders = [];
   for (const r of roots) {
     for (const file of collectTsFiles(r)) {
-      if (readFileSync(file, "utf8").includes("workstation/enrolment-client")) {
+      let source = readFileSync(file, "utf8");
+      // Autostart resolves an existing pairing. Enrolment itself still routes
+      // through cluster-mesh's consent CLI.
+      if (file === cliPath) {
+        const start = source.indexOf("\nexport async function runRemoteAutoStart(");
+        const end = source.indexOf("\n}\n", start);
+        if (start >= 0 && end > start) {
+          source = source.slice(0, start) + source.slice(start, end).replace(pathLookup, "") + source.slice(end);
+        }
+      }
+      if (source.includes("workstation/enrolment-client")) {
         offenders.push(file);
       }
     }
