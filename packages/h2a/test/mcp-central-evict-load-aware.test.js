@@ -165,7 +165,7 @@ test("load-aware probe: a live owner answering pings in 900 ms under high simula
     });
     assert.equal(probe.status, "healthy", `slow but live owner (900 ms) must be healthy under load 16, got ${probe.status}`);
     assert.equal(probe.effective.pingTimeoutMs, 15_000, "load 16 must clamp the ping timeout to the 15 s ceiling");
-    assert.equal(probe.effective.pingAttempts, 4);
+    assert.equal(probe.effective.pingAttempts, 8);
     assert.equal(probe.effective.startupGraceMs, 20_000);
     assert.equal(admission.ownerLiveness(doc, frame), "alive", "a healthy probe must never signal the owner");
   } finally {
@@ -197,7 +197,7 @@ test("load-aware probe: an owner that never answers pings is reported unresponsi
     });
     assert.equal(probe.status, "unresponsive", "a silent owner with a live pid must be unresponsive, not starting/dead");
     assert.equal(probe.effective.pingTimeoutMs, 3_000, "idle host keeps the 3 s base ping timeout");
-    assert.equal(probe.effective.pingAttempts, 4);
+    assert.equal(probe.effective.pingAttempts, 8);
 
     const lock = await acquirePreclaim(authority.domain, frame, authority.lockKey, classifyDurableProcFrame);
     try {
@@ -233,15 +233,19 @@ test("load-aware probe: a just-started owner inside the grace window is not evic
     const doc = markerDoc({ authority, frame, victim: victimRef, generation, endpoint: owner.endpoint, startedAtMs });
     const observed = publishState(f.markerPath, doc, "marker");
 
-    // An idle host with the wide defaults: 8 s < 20 s grace, so still starting.
-    const probe = await admission.probeOwnerHealth(f.markerPath, observed, authority, { loadSource: () => ({ oneMinute: 0, cpuCount: 4 }), pingBackoffMs: 0 });
+    // Exercise both grace verdicts against the silent socket with a short probe.
+    // The preceding test covers the full default retry budget.
+    const probeOptions = { loadSource: () => ({ oneMinute: 0, cpuCount: 4 }), pingTimeoutMs: 50, pingBackoffMs: 0 };
+    const probe = await admission.probeOwnerHealth(f.markerPath, observed, authority, {
+      ...probeOptions,
+      now: () => startedAtMs + 8_000
+    });
     assert.equal(probe.status, "starting", `an owner started 8 s ago must still be starting, got ${probe.status}`);
     assert.equal(probe.effective.startupGraceMs, 20_000);
 
     // Age the clock instead of waiting: past 20 s the same owner is unresponsive.
     const aged = await admission.probeOwnerHealth(f.markerPath, observed, authority, {
-      loadSource: () => ({ oneMinute: 0, cpuCount: 4 }),
-      pingBackoffMs: 0,
+      ...probeOptions,
       now: () => startedAtMs + 21_000
     });
     assert.equal(aged.status, "unresponsive", "past the grace window the silent owner must be unresponsive");
@@ -263,7 +267,7 @@ test("load-aware probe: the ping timeout scales by max(1, load/cpu) with the 15 
   for (const c of cases) {
     const resolved = admission.resolvePingPolicy({ loadSource: () => ({ oneMinute: c.load, cpuCount: c.cpu }) });
     assert.equal(resolved.basePingTimeoutMs, 3_000);
-    assert.equal(resolved.pingAttempts, 4);
+    assert.equal(resolved.pingAttempts, 8);
     assert.equal(resolved.startupGraceMs, 20_000);
     assert.equal(resolved.loadFactor, c.factor, `factor for load ${c.load} on ${c.cpu} cpus`);
     assert.equal(resolved.pingTimeoutMs, c.expectedMs, `ping timeout for load ${c.load} on ${c.cpu} cpus`);
@@ -440,7 +444,7 @@ test("eviction line logs the measured load and the effective timeout", { ...linu
     assert.match(line, /cpu=8/);
     assert.match(line, /loadFactor=6/, "48 / 8 cpus = factor 6");
     assert.match(line, /pingTimeoutMs=\d+/);
-    assert.match(line, /pingAttempts=4/);
+    assert.match(line, /pingAttempts=8/);
   } finally {
     await owner?.close();
     await killSpawnedPid(victim.pid);
@@ -450,7 +454,7 @@ test("eviction line logs the measured load and the effective timeout", { ...linu
 
 test("resolvePingPolicy reads /proc/loadavg and the CPU count by default", { ...linux, timeout: 15_000 }, async () => {
   const resolved = admission.resolvePingPolicy();
-  assert.equal(resolved.pingAttempts, 4);
+  assert.equal(resolved.pingAttempts, 8);
   assert.equal(resolved.startupGraceMs, 20_000);
   assert.equal(resolved.basePingTimeoutMs, 3_000);
   assert.equal(typeof resolved.load, "number", "the default load source reads the machine load");
@@ -509,7 +513,7 @@ test("launchCentral with load-aware defaults evicts an unresponsive owner and sp
     };
 
     // No pingTimeoutMs / pingAttempts / startupBudgetMs overrides: default
-    // load-aware probe (4 x 3 s + 3 x 50 ms = 12.15 s) exceeds the 10 s
+    // load-aware probe (8 x 3 s plus backoff) exceeds the 10 s
     // reservation wait budget and must NOT abort the post-eviction spawn.
     const launched = await launchCentral({
       directory: f.stateDir,

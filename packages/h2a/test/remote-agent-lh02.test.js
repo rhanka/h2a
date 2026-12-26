@@ -90,11 +90,9 @@ test("every new verb parses and reaches its service behind the flag", async () =
         }
       ]
     };
-    // `on` runs before `off` on purpose: `off` latches the runner closed when it
-    // cannot confirm the cleanup acknowledgement, and only a fresh interactive
-    // `up` clears that latch. Sharing first then un-sharing is also the order a
-    // real operator uses.
-    const order = ["up", "down", "status", "on", "off", "kill", "reactivate", "revoke"];
+    // Share and unshare before stopping the runner. Down latches serving closed
+    // even if there was no runner to acknowledge the stop.
+    const order = ["up", "status", "on", "off", "down", "kill", "reactivate", "revoke"];
     assert.deepEqual([...order].sort(), [...REMOTE_CONTROL_VERBS].sort(), "every declared verb is exercised");
     for (const verb of order) {
       const result = await runVerb(verb, {
@@ -107,6 +105,13 @@ test("every new verb parses and reaches its service behind the flag", async () =
         ...(verb === "off" || verb === "on" ? { session: SESS } : {})
       });
       assert.equal(result.ok, true, `${verb} should succeed behind flag, got ${JSON.stringify(result)}`);
+      if (verb === "down") {
+        const stopped = await runVerb("on", {
+          root: dirs.root, env: dirs.ENABLED, isInteractive: true, confirm: "on", session: SESS,
+          readNativeInventory: async () => assert.fail("stopped Remote must refuse before reading inventory")
+        });
+        assert.equal(stopped.reason, "serving-disabled");
+      }
     }
     // Verify private XDG confinement for the share store written by off/on
     const allowPath = join(dirs.config, "sentropic", "h2a", "remote-control", "share-allowlist.json");

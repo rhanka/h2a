@@ -7,11 +7,11 @@ import { fileURLToPath } from "node:url";
 
 import {
   REMOTE_RUNNER_STOP_TIMEOUT_MS,
-  resolveDetachedRunnerPid,
+  resolveDetachedRunnerIdentity,
   stopDetachedRunner
 } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/runner-detached";
 import {
-  isRemoteRunnerSlotLive,
+  runnerMayBeRunning,
   readRemoteRunnerRecord,
   writeRemoteRunnerRecord
 } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/runner-control";
@@ -129,8 +129,8 @@ test("r4w: the stop bound is the §2.3 deadline, and a missing record is not an 
     const result = await stopDetachedRunner({ root: fx.root, configDir: fx.configDir, env: fx.env, reason: "nobody" });
     assert.equal(result.via, "none");
     assert.equal(result.stopped, false);
-    assert.equal(resolveDetachedRunnerPid({ root: fx.root, configDir: fx.configDir, env: fx.env }), undefined);
-    assert.equal(isRemoteRunnerSlotLive({ configDir: fx.configDir, env: fx.env }), false);
+    assert.equal(resolveDetachedRunnerIdentity({ root: fx.root, configDir: fx.configDir, env: fx.env }), undefined);
+    assert.equal(runnerMayBeRunning({ configDir: fx.configDir, env: fx.env }), false);
   } finally {
     fx.dispose();
   }
@@ -140,7 +140,7 @@ test("r4w: a stale record (a dead pid) is never signalled", async () => {
   const fx = fixture();
   try {
     // A record naming a pid that cannot be ours: the slot does not agree with
-    // it, so `resolveDetachedRunnerPid` must refuse to name a target. Signalling
+    // it, so `resolveDetachedRunnerIdentity` must refuse to name a target. Signalling
     // a recycled pid would hit an unrelated process.
     const written = writeRemoteRunnerRecord(
       { root: fx.root, configDir: fx.configDir, env: fx.env },
@@ -149,7 +149,7 @@ test("r4w: a stale record (a dead pid) is never signalled", async () => {
     assert.equal(written, true);
     // No owner record at all => the slot cannot confirm it => no pid.
     assert.equal(
-      resolveDetachedRunnerPid({ root: fx.root, configDir: fx.configDir, env: fx.env }),
+      resolveDetachedRunnerIdentity({ root: fx.root, configDir: fx.configDir, env: fx.env }),
       undefined,
       "an unconfirmed record must not become a signal target"
     );
@@ -157,7 +157,7 @@ test("r4w: a stale record (a dead pid) is never signalled", async () => {
     assert.notEqual(readRemoteRunnerRecord({ root: fx.root, configDir: fx.configDir, env: fx.env }), null);
     writeFileSync(join(fx.configDir, RUNNER_LOCK_FILENAME), JSON.stringify({ pid: 999_998 }), { mode: 0o600 });
     assert.equal(
-      resolveDetachedRunnerPid({ root: fx.root, configDir: fx.configDir, env: fx.env }),
+      resolveDetachedRunnerIdentity({ root: fx.root, configDir: fx.configDir, env: fx.env }),
       undefined,
       "a record disagreeing with the slot must not become a signal target"
     );

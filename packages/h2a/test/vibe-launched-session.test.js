@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import { execFile, execFileSync, spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import test from "node:test";
@@ -16,7 +17,7 @@ import * as presence from "@sentropic/cluster-mesh/workstation/local/h2a/runtime
 import { createLocalStore } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/store";
 import { handleSessionOpenAsync } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/handlers";
 import { createMcpServer } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/server";
-import { fixtureCommit, seedClaimHistory } from "./helpers/claim-history.js";
+import { fixtureCheckout, fixtureCommit, seedClaimHistory } from "./helpers/claim-history.js";
 import { qualificationRoot, qualifiedEnvironment } from "./helpers/qual-env.js";
 
 const TREE = fileURLToPath(new URL("./helpers/launched-tree.mjs", import.meta.url));
@@ -28,12 +29,10 @@ const AGENT = "muse:cv:bbbbbbbbbbbb";
 const OTHER = "muse:other:cccccccccccc";
 
 async function launch(t, cli) {
-  const scratch = join(process.cwd(), "tmp");
-  mkdirSync(scratch, { recursive: true });
-  const dir = mkdtempSync(join(scratch, "vibe-launched-"));
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "vibe-launched-")));
   const [root, main, lane] = ["bus", "main", "lane"].map(leaf => join(dir, leaf));
   mkdirSync(main);
-  mkdirSync(lane);
+  fixtureCheckout(main, lane);
   createLocalStore({ root });
   const tree = { role: "wrapper", children: [{ role: "reader" }, { role: "outsider" }, cli] };
   const env = { ...process.env };
