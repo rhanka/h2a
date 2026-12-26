@@ -87,7 +87,7 @@ See [`INTENTION.md`](./INTENTION.md) for the full model, boundaries, and rationa
 
 ## License
 
-MIT — see [`LICENSE`](./LICENSE).
+Apache-2.0 for Track-owned material. See [LICENSE](./LICENSE) and [NOTICE](./NOTICE).
 # Owner status table
 
 `track report --owner-table [--format md|text|json] [--commit <sha>] [--now <iso>] [--policy <path>]`

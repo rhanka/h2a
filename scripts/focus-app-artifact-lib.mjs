@@ -40,9 +40,20 @@ export function focusSourceHash() {
     .sort((a, b) => a.localeCompare(b))
   for (const file of files) {
     const rel = relative(FOCUS_ROOT, file).split(sep).join('/')
+    let contents = readFileSync(file)
+    // Project license metadata does not affect the compiled app or its client version.
+    if (rel === 'package.json' || rel === 'package-lock.json') {
+      const metadata = JSON.parse(contents)
+      if (rel === 'package.json') {
+        delete metadata.license
+      } else {
+        delete metadata.packages[''].license
+      }
+      contents = JSON.stringify(metadata, null, 2) + '\n'
+    }
     hash.update(rel)
     hash.update('\0')
-    hash.update(readFileSync(file))
+    hash.update(contents)
     hash.update('\0')
   }
   return `sha256:${hash.digest('hex')}`

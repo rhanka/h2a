@@ -7,7 +7,7 @@
   },
   "homepage": "https://github.com/rhanka/h2a/tree/main/packages/h2a#readme",
   "repository": "https://github.com/rhanka/h2a",
-  "license": "MIT",
+  "license": "Apache-2.0",
   "keywords": [
     "h2a",
     "multi-agent",
