@@ -150,7 +150,7 @@ test("H2 removing one of two live shares preserves the other and its revision", 
   });
   assert.ok(second.ok);
   assert.ok((await runRemoteControlVerbAsync("off", { ...f.options, session: other })).entryRemoved);
-  assert.equal(f.raw().version, 2);
+  assert.equal(f.raw().version, 4);
   assert.equal(f.bytes(revision), 7);
 });
 

@@ -48,6 +48,15 @@ export function fixtureCommit(cwd, message = "fixture") {
   git(["update-ref", "HEAD", commit]);
 }
 
+export function fixtureCheckout(main, lane) {
+  const git = (...args) => execFileSync("git", args, {
+    cwd: main, env: { PATH: process.env.PATH, HOME: main }, stdio: "pipe",
+  });
+  git("init", "-q");
+  fixtureCommit(main);
+  if (lane) git("worktree", "add", "-qb", "fixture-lane", lane);
+}
+
 // Isolate writer tests from PTY discovery. The transport tests exercise the kernel verifier.
 export function fixtureAttachment(instance) {
   const host = instance.split(":")[0];

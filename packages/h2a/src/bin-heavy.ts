@@ -105,7 +105,7 @@ const [__cliMod, __focusMod, __ptMod] = __needsNativeHandlers
   : [undefined, undefined, undefined] as const;
 const {
   cmdKeepalive, runCli, runCentralMcpConnect, runCentralMcpServe, runDriveServe,
-  runMcpServe, runRemoteSend, runRemoteServe, runRemoteSessionVerb, runMirrorServe, runMirrorPush,
+  runMcpServe, runRemoteAutoStart, runRemoteSend, runRemoteServe, runRemoteSessionVerb, runMirrorServe, runMirrorPush,
   runCanevasServeCli, runTrackMcpServe, runDrumbeatRelanceInbox, runDrumbeatWatch,
   runLoopEngineCli, runSysmlVerify,
 } = (__cliMod ?? {}) as unknown as CliModule;
@@ -217,6 +217,15 @@ if (argv[0] === "__operator-break") {
     "track-mcp",
     runTrackMcpServe(parseFlagsFrom(1), { stderr: process.stderr, signal: ac.signal })
   );
+} else if (argv.length === 2 && argv[0] === "remote" && argv[1] === "__auto-start") {
+  // The mesh service starts this process with IPC. Keep that channel intact.
+  runAsync(
+    "remote __auto-start",
+    import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/runner-worker")
+      .then(({ runRemoteAutoStartWorker }) => runRemoteAutoStartWorker(process.env, readOwnVersion()))
+  );
+} else if (argv[0] === "remote" && argv[1] === "autostart") {
+  runAsync("remote autostart", runRemoteAutoStart(argv.slice(2)));
 } else if (argv[0] === "remote" && argv[1] === "__runner-worker") {
   // RULING H2A-RA §2.2: the detached half of `remote up`. Not a public verb --
   // `spawnRemoteRunnerWorker` starts it and the other verbs reach it through

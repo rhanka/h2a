@@ -75,7 +75,7 @@ const BIN = join(REPO_ROOT, "packages", "h2a", "dist", "bin.js");
 // PR-H1 / A2 (B4): remote control enabled by default (+1541 bytes: 8 remote verbs shown,
 // `enrol` line and `needs H2A_REMOTE_CONTROL=1` removed).
 // Combined delta over 17,719-byte merge-base stream: +2075 bytes (= 19,794 bytes).
-const CORE_HELP_SHA256 = "bb90d81cbc9511b2dfa3bc38b43e840066e99b435f0d32c291f7ada0ace3dff6";
+const CORE_HELP_SHA256 = "23aa2a014eb8677df676b35aeab154618869d2d3979f4cb7ea637e3e900f3bb9";
 
 const RUNTIME_MISSING =
   "ce verbe requiert le runtime h2a (sessions / k8s / tunnel).\n" +
@@ -205,7 +205,7 @@ function assertCoreHelp(result) {
   // + 534 for conductor operator grant/revoke (#1230, 2f5ba28c0): +302 grant line,
   // +189 revoke line, +43 `, h2a_conductor_grant, h2a_conductor_revoke` in MCP tools.
   // + 1541 for PR-H1 / A2 (B4): remote control verbs shown by default (no `enrol`, no `needs H2A_REMOTE_CONTROL=1`).
-  assert.equal(Buffer.byteLength(result.stdout), 19794);
+  assert.equal(Buffer.byteLength(result.stdout), 19983);
 }
 
 function assertMissingRuntime(result, firstToken) {

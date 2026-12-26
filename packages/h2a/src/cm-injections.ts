@@ -87,7 +87,7 @@ registerFocusDossierValidator({
 // The job counts read the session registry off the main thread. One reader per
 // process, so its worker stays warm between two polls. Resolved with the lazy
 // import: h2a also runs without the runtime package.
-let readRegistryOffThread: ReturnType<typeof registryWorker> | undefined;
+let readRegistryOffThread: H2aRuntimePort["readTempAuditRegistryAsync"];
 registerH2aRuntimeLoader(async () => ({
   ...(await import("@sentropic/h2a-runtime")),
   readTempAuditRegistryAsync: readRegistryOffThread ??= registryWorker(new URL(import.meta.resolve("@sentropic/h2a-runtime"))),

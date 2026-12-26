@@ -14,7 +14,6 @@ import {
   remoteRunnerRecordPath,
   remoteRunnerSocketPath,
   writeRemoteRunnerRecord,
-  isRemoteRunnerSlotLive,
   runnerMayBeRunning
 } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/runner-control";
 import { RUNNER_LOCK_FILENAME, acquireRunnerLock, readRunnerLockOwner, resolveRunnerLockPath } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/runner-lock";
@@ -224,7 +223,6 @@ test("r4u: the side effect runs only for the caller that claims the slot", () =>
     const first = claim("first");
     assert.equal(first.ok, true);
     assert.deepEqual(ran, ["first"]);
-    assert.equal(isRemoteRunnerSlotLive(options), true);
     assert.equal(runnerMayBeRunning(options), true);
 
     // A live owner: refused, nothing runs, and the owner's record is untouched.
@@ -245,7 +243,6 @@ test("r4u: the side effect runs only for the caller that claims the slot", () =>
     // proceeds (addendum Q1: liveness, not a second lock file).
     const dead = { pid: 0x7ffffff0, hostname: hostname(), startedAt: new Date().toISOString(), token: "dead-token" };
     writeFileSync(lockPath, `${JSON.stringify(dead)}\n`, { mode: 0o600 });
-    assert.equal(isRemoteRunnerSlotLive(options), false, "a dead owner is not live");
     assert.equal(runnerMayBeRunning(options), false, "a dead owner does not block a confirmed stop");
     const proceeded = claim("proceeded-path");
     assert.equal(proceeded.ok, true);

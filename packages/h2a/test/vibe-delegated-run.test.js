@@ -1,10 +1,11 @@
-import { fixtureAttachment, fixtureCommit, seedClaimHistory, seedVerifiedClaim } from "./helpers/claim-history.js";
+import { fixtureAttachment, fixtureCheckout, fixtureCommit, seedClaimHistory, seedVerifiedClaim } from "./helpers/claim-history.js";
 import { captureLegacyClaimCutoff } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/governance/index";
 import { durableWorkspaceId } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/identity/workspace-id";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { delimiter, join, parse } from "node:path";
+import { tmpdir } from "node:os";
+import { delimiter, dirname, join, parse } from "node:path";
 import test from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { authorizeCliVibeDelegation, authorizeMcpVibeDelegation } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/governance/vibe-delegation";
@@ -17,9 +18,7 @@ import { callRpc, spawnMcp, stopChildren, waitForIdentity } from "./helpers/mcp-
 import { qualificationRoot, qualifiedEnvironment } from "./helpers/qual-env.js";
 
 function fixture(t) {
-  const scratch = join(process.cwd(), "tmp");
-  mkdirSync(scratch, { recursive: true });
-  const root = mkdtempSync(join(scratch, "vibe-mcp-fixture-"));
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "vibe-mcp-fixture-")));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const workspace = join(root, "lane");
   const main = join(root, "checkout");
@@ -210,6 +209,7 @@ test("the ceiling and invalid total durations are refused", t => {
 for (const role of ["claim", "CONTROL"]) {
   test(`Vibe delegation resolves a live ${role} only in the authorized workspace`, t => {
     const { root, workspace, main, bus } = fixture(t);
+    fixtureCheckout(main, workspace);
     const store = createLocalStore({ root: bus });
     const instance = delegation.delegatorInstance;
     const at = new Date().toISOString();
@@ -270,7 +270,8 @@ for (const role of ["claim", "CONTROL"]) {
     const parent = join(fakeHome, "src", "umbrella");
     const nestedMain = join(parent, "nested-repo");
     const nestedLane = join(nestedMain, ".worktrees", "lane-1");
-    for (const dir of [nestedLane, bus]) mkdirSync(dir, { recursive: true });
+    for (const dir of [dirname(nestedLane), bus]) mkdirSync(dir, { recursive: true });
+    fixtureCheckout(nestedMain, nestedLane);
     const store = createLocalStore({ root: bus });
     const parentWsId = "ws:11111111-1111-5111-8111-111111111111";
     const instance = delegation.delegatorInstance;
@@ -299,7 +300,8 @@ test("ancestor delegation refuses $HOME, ancestors of $HOME, and /", t => {
   const fakeHome = join(root, "fake-home");
   const nestedMain = join(fakeHome, "src", "nested-repo");
   const nestedLane = join(nestedMain, ".worktrees", "lane-1");
-  mkdirSync(nestedLane, { recursive: true });
+  mkdirSync(dirname(nestedLane), { recursive: true });
+  fixtureCheckout(nestedMain, nestedLane);
   createLocalStore({ root: bus });
   const instance = delegation.delegatorInstance;
 
@@ -323,7 +325,7 @@ test("ancestor delegation refuses $HOME, ancestors of $HOME, and /", t => {
   }
 });
 
-test("nearest conductor wins: a closer elected conductor on main or an intermediate dir blocks the ancestor", t => {
+test("nearest conductor wins: an occupied target or enclosing Git root blocks the ancestor", t => {
   const { root, bus } = fixture(t);
   const fakeHome = join(root, "fake-home");
   const parent = join(fakeHome, "src", "umbrella");
@@ -331,14 +333,11 @@ test("nearest conductor wins: a closer elected conductor on main or an intermedi
   const nestedMain = join(mid, "nested-repo");
   const nestedLane = join(nestedMain, ".worktrees", "lane-1");
   const sibling = join(parent, "unrelated-sibling");
-  for (const dir of [nestedLane, sibling, bus]) mkdirSync(dir, { recursive: true });
+  for (const dir of [dirname(nestedLane), sibling, bus]) mkdirSync(dir, { recursive: true });
+  fixtureCheckout(nestedMain, nestedLane);
   createLocalStore({ root: bus });
   const parentWsId = "ws:55555555-5555-5555-8555-555555555555";
   const siblingWsId = "ws:77777777-7777-5777-8777-777777777777";
-  const midWsId = "ws:88888888-8888-5888-8888-888888888888";
-  const gitEnv = { PATH: process.env.PATH, HOME: fakeHome };
-  execFileSync("git", ["init", "-q", nestedMain], { env: gitEnv, stdio: "pipe" });
-  fixtureCommit(nestedMain);
   const mainWsId = durableWorkspaceId(nestedMain);
   const parentInstance = delegation.delegatorInstance;
   const closerInstance = "claude:closer:bbbbbbbbbbbb";
@@ -375,7 +374,7 @@ test("nearest conductor wins: a closer elected conductor on main or an intermedi
     assert.throws(() => authorizeMcpVibeDelegation(bus, nestedLane, nestedMain, delegation), /authorized/);
   });
 
-  // Same nearest-wins rule for an intermediate directory strictly between parent and main.
+  // A plain intermediate directory has no repository seat over the target.
   const midBus = join(root, "bus-mid");
   mkdirSync(midBus, { recursive: true });
   createLocalStore({ root: midBus });
@@ -384,13 +383,16 @@ test("nearest conductor wins: a closer elected conductor on main or an intermedi
     tmuxSession: delegation.delegatorTmuxSession,
   });
   seedClaimHistory(midBus, { type: "claim", workspaceId: parentWsId, instance: parentInstance, at: atMid });
+  const midLegacyId = "ws:88888888-8888-5888-8888-888888888888";
   writeFixturePresence(midBus, {
-    sessionId: "sess:mid", instance: closerInstance, workspaceId: midWsId, path: mid,
+    sessionId: "sess:mid", instance: closerInstance, workspaceId: midLegacyId, path: mid,
     tmuxSession: "h2a-mid",
   });
-  seedClaimHistory(midBus, { type: "claim", workspaceId: midWsId, instance: closerInstance, at: atMid });
+  seedClaimHistory(midBus, { type: "claim", workspaceId: midLegacyId, instance: closerInstance, at: atMid });
   captureLegacyClaimCutoff(midBus);
   withEnv({ HOME: fakeHome }, () => {
+    assert.doesNotThrow(() => authorizeMcpVibeDelegation(midBus, nestedLane, nestedMain, delegation));
+    fixtureCheckout(mid);
     assert.throws(() => authorizeMcpVibeDelegation(midBus, nestedLane, nestedMain, delegation), /authorized/);
   });
 });
@@ -402,7 +404,8 @@ test("ancestor delegation refuses an unrelated sibling directory and prefix-simi
   const prefixTrap = join(fakeHome, "src", "umbrella");
   const nestedMain = join(fakeHome, "src", "umbrella-repo");
   const nestedLane = join(nestedMain, ".worktrees", "lane-1");
-  for (const dir of [sibling, prefixTrap, nestedLane, bus]) mkdirSync(dir, { recursive: true });
+  for (const dir of [sibling, prefixTrap, dirname(nestedLane), bus]) mkdirSync(dir, { recursive: true });
+  fixtureCheckout(nestedMain, nestedLane);
   const instance = delegation.delegatorInstance;
 
   for (const [label, wsPath, wsId] of [
