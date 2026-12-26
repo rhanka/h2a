@@ -125,10 +125,11 @@ for (const [name, race] of Object.entries({
   }
 }
 
-test("H11 validates input and all three decisions on the same controller without PTY input", async t => {
+test("H11 validates input and one-time decisions on the same controller without PTY input", async t => {
   const f = await fixture(t);
-  const commands = [send, answer("allow-once"), answer("allow-always"), answer("deny")];
+  const commands = [send, answer("allow-once"), answer("deny")];
   for (const cmd of commands) assert.equal(await f.run(cmd), true);
+  assert.equal(await f.run(answer("allow-always")), false);
   assert.deepEqual(f.effects, commands);
   assert.deepEqual(f.writes, []);
   assert.deepEqual(f.checks.slice(1).map(r => r.operation), commands.map(c => c.operation));
@@ -236,15 +237,16 @@ function interceptChat(f, afterReserve, beforeApply) {
   };
 }
 
-test("H12 input and three decisions use one socket, no PTY and no repeat effect", async t => {
+test("H12 input and one-time decisions use one socket, no PTY and no repeat effect", async t => {
   const f = await fixture(t, true);
   assert.deepEqual(await Promise.all([f.dispatch(), f.dispatch()]), [true, false]);
-  for (const decision of ["deny", "allow-once", "allow-always"]) {
+  for (const decision of ["deny", "allow-once"]) {
     const payload = { id: "alias-" + decision, value: "b".repeat(64) };
     assert.equal(await f.dispatch(answer(decision), payload), true);
     assert.equal(await f.dispatch(answer(decision), payload), false);
   }
-  assert.deepEqual(f.effects, [" literal ", "deny", "allow-once", "allow-always"]);
+  assert.equal(await f.dispatch(answer("allow-always"), { id: "alias-allow-always", value: "b".repeat(64) }), false);
+  assert.deepEqual(f.effects, [" literal ", "deny", "allow-once"]);
   assert.deepEqual(f.writes, []);
 });
 

@@ -154,16 +154,12 @@ test('should retry a proven deferred wake but never inject from a frozen owner',
  } finally {fs.rmSync(directory,{recursive:true,force:true});}
 });
 
-test('should not keep a process alive on a pending wake deadline timer (B2, #938)',{timeout:15_000},async()=>{
- // A child whose only pending handle is the deadline timer must exit at
- // once when that timer is unref'd, not linger until the 4 s deadline.
+test('a standalone wake waits for its deadline and reports expiry',{timeout:15_000},async()=>{
+ // A standalone caller needs a verdict even when the wake has no active handles.
  const wakePath=movedPath('runtime/handover/wake.js');
- const code=`import {settleWithinDeadline} from ${JSON.stringify(wakePath)};\nsettleWithinDeadline(()=>new Promise(()=>{}),4_000).then(()=>console.log('settled'));\n`;
- const started=Date.now();
+ const code=`import {settleWithinDeadline} from ${JSON.stringify(wakePath)};\nsettleWithinDeadline(()=>new Promise(()=>{}),50).then(result=>console.log(JSON.stringify(result)));\n`;
  const {stdout}=await promisify(execFile)(process.execPath,['--input-type=module','-e',code],{timeout:12_000});
- const elapsed=Date.now()-started;
- assert.ok(elapsed<2_500,`child lingered ${elapsed}ms on the ref'd deadline timer`);
- assert.equal(stdout.includes('settled'),false,'child exited before the deadline instead of being held by it');
+ assert.deepEqual(JSON.parse(stdout), { state: 'expired' });
 });
 
 for (const guard of ['helper-expired', 'helper-unknown']) {
