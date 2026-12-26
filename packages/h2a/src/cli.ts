@@ -50,6 +50,7 @@ import {
   chmodSync,
   copyFileSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   readdirSync,
   realpathSync,
@@ -63,6 +64,7 @@ import { homedir } from "node:os";
 import { dirname, isAbsolute, join, resolve as resolvePath } from "node:path";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
+import { evaluateInteractiveOwnerBareContext } from "./bin-routing.js";
 
 // Static import — `@sentropic/track` is a LIGHT library (pure reader/model, no
 // pty/aws/runtime). The golden rule (lazy-only) is scoped to
@@ -583,6 +585,7 @@ export function renderCliHelp(
     ...(remoteControlEnabled
       ? [
           "  h2a remote up [--root <path>] [--confirm up]   (remote control: start the per-account agent; interactive terminal + typed confirmation required — site-side approval is the human boundary)",
+          "  h2a remote autostart --confirm autostart   (enable automatic Remote startup from a local owner terminal)",
           "  h2a remote down [--root <path>]   (remote control: stop the per-account agent)",
           "  h2a remote status [--root <path>]   (remote control: report link, agent and kill-flag state)",
           "  h2a remote off <session> [--root <path>]   (remote control: stop sharing a session from the site; exclusive legacy alias: --session <id>)",
@@ -3128,6 +3131,55 @@ export async function runCentralMcpConnect(
     io.stderr.write(`h2a mcp-central-connect: ${(error as Error).message}\n`);
     return 1;
   }
+}
+
+export async function runRemoteAutoStart(args: readonly string[]): Promise<number> {
+  const usage = "h2a remote autostart --confirm autostart";
+  if (args.length === 1 && (args[0] === "--help" || args[0] === "-h")) {
+    process.stdout.write(`${usage}\n`);
+    return 0;
+  }
+  const [flag, confirm] = args;
+  if (args.length !== 2 || flag !== "--confirm" || confirm !== "autostart") {
+    process.stderr.write(`Usage: ${usage}\n`);
+    return 1;
+  }
+  if (process.connected || ownerTerminalRefusal({}) || !evaluateInteractiveOwnerBareContext().allowed) {
+    process.stderr.write("h2a remote autostart: remote-terminal-required\n");
+    return 1;
+  }
+
+  const env = process.env;
+  const root = resolvePath(resolveRoot({}, process.cwd));
+  const configDir = resolvePath(resolveNodeKeyDir({ env }));
+  let clusterId: string;
+  try {
+    // The CLI can select the saved ceremony when the keyring has one pairing.
+    const records = readdirSync(configDir).filter((file) => /^enrolment-record(?:\..+)?\.json$/.test(file));
+    if (records.length > 1) throw new Error("remote-pairing-ambiguous");
+    if (records.length === 0 || !/^enrolment-record\.[a-f0-9]{16}\.json$/.test(records[0])) {
+      throw new Error("remote-pairing-unavailable");
+    }
+    const path = join(configDir, records[0]);
+    const stat = lstatSync(path);
+    if (!stat.isFile() || stat.uid !== process.getuid?.() || (stat.mode & 0o777) !== 0o600 || stat.size > 64 * 1024) {
+      throw new Error("remote-pairing-invalid");
+    }
+    const record = JSON.parse(readFileSync(path, "utf8"));
+    if (typeof record?.clusterId !== "string" || !record.clusterId.trim()) {
+      throw new Error("remote-pairing-invalid");
+    }
+    clusterId = record.clusterId;
+  } catch (error) {
+    const message = (error as Error).message;
+    const reason = ["remote-pairing-ambiguous", "remote-pairing-unavailable", "remote-pairing-invalid"].includes(message)
+      ? message : "remote-pairing-unavailable";
+    process.stderr.write(`h2a remote autostart: ${reason}\n`);
+    return 1;
+  }
+  const { enableRemoteAutoStart } = await import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/runner-worker");
+  process.stdout.write(`${await enableRemoteAutoStart({ root, configDir, clusterId, env, confirm })}\n`);
+  return 0;
 }
 
 /**
