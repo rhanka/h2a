@@ -11,7 +11,7 @@
 import { seedClaimHistory } from "./helpers/claim-history.js";
 import { captureLegacyClaimCutoff } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/governance/index";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -29,8 +29,12 @@ import {
 // ---------------------------------------------------------------------------
 
 function freshRoot() {
-  const dir = mkdtempSync(join(tmpdir(), "h2a-govd2-"));
-  return { dir, root: join(dir, ".h2a") };
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "h2a-govd2-")));
+  const wsA = join(dir, "ws-a");
+  const wsB = join(dir, "ws-b");
+  mkdirSync(wsA);
+  mkdirSync(wsB);
+  return { dir, root: join(dir, ".h2a"), wsA, wsB };
 }
 
 const fixed = Date.parse("2026-06-09T00:00:00.000Z");
@@ -48,7 +52,7 @@ function makeSession(overrides) {
   };
 }
 
-function registerInst(store, instance, workspaceId) {
+function registerInst(store, instance, workspaceId, path) {
   store.registerInstance({
     id: instance,
     instance,
@@ -59,7 +63,7 @@ function registerInst(store, instance, workspaceId) {
     publicKeys: [],
     acceptedPolicies: [],
     createdAt: new Date(fixed).toISOString(),
-    ...(workspaceId ? { workspace: { id: workspaceId, path: "/fake/ws", host: "claude", label: "ws" } } : {})
+    ...(workspaceId ? { workspace: { id: workspaceId, path, host: "claude", label: "ws" } } : {})
   });
 }
 
@@ -85,22 +89,22 @@ function makeRelauncher() {
 // Test 1: selfInstance ABSENT → finding relanced (no gate; backward-compat)
 // ---------------------------------------------------------------------------
 test("D2: selfInstance absent → finding relanced unconditionally (backward-compat)", async () => {
-  const { dir, root } = freshRoot();
+  const { dir, root, wsA } = freshRoot();
   try {
     const store = createLocalStore({ root });
     const target = "claude:target:cccccccccccc";
-    registerInst(store, target, WS_A);
+    registerInst(store, target, WS_A, wsA);
     seed(root, target, 0);
 
     // Write presence so reach-guard allows it
     writePresence(root, makeSession({ sessionId: "sess:t1", instance: target,
-      workspace: { id: WS_A, path: "/fake/ws", host: "claude", label: "ws" } }));
+      workspace: { id: WS_A, path: wsA, host: "claude", label: "ws" } }));
 
     // Claim conductor for WS_A as a different agent
     const conductor = "codex:conductor:dddddddddddd";
-    registerInst(store, conductor, WS_A);
+    registerInst(store, conductor, WS_A, wsA);
     writePresence(root, makeSession({ sessionId: "sess:c1", instance: conductor,
-      workspace: { id: WS_A, path: "/fake/ws", host: "codex", label: "ws" } }));
+      workspace: { id: WS_A, path: wsA, host: "codex", label: "ws" } }));
     seedClaimHistory(root, { type: "claim", workspaceId: WS_A, instance: conductor, at: new Date(fixed).toISOString() });
     captureLegacyClaimCutoff(root);
 
@@ -116,24 +120,24 @@ test("D2: selfInstance absent → finding relanced unconditionally (backward-com
 // Test 2: conductor claimed+live for W, selfInstance != conductor, relanceCount 0 → SKIPPED
 // ---------------------------------------------------------------------------
 test("D2: conductor claimed, selfInstance != conductor, relanceCount 0 → relance SKIPPED", async () => {
-  const { dir, root } = freshRoot();
+  const { dir, root, wsA, wsB } = freshRoot();
   try {
     const store = createLocalStore({ root });
     const self = "claude:self:eeeeeeeeeeee";
     const conductor = "codex:cond:ffffffffffff";
     const target = "claude:target:111111111111";
 
-    registerInst(store, self, WS_B);     // self is in workspace B
-    registerInst(store, conductor, WS_A); // conductor is in workspace A
-    registerInst(store, target, WS_A);    // target is in workspace A
+    registerInst(store, self, WS_B, wsB);     // self is in workspace B
+    registerInst(store, conductor, WS_A, wsA); // conductor is in workspace A
+    registerInst(store, target, WS_A, wsA);    // target is in workspace A
 
     // Both self and conductor are live
     writePresence(root, makeSession({ sessionId: "sess:self1", instance: self,
-      workspace: { id: WS_B, path: "/fake/ws-b", host: "claude", label: "ws-b" } }));
+      workspace: { id: WS_B, path: wsB, host: "claude", label: "ws-b" } }));
     writePresence(root, makeSession({ sessionId: "sess:cond1", instance: conductor,
-      workspace: { id: WS_A, path: "/fake/ws-a", host: "codex", label: "ws-a" } }));
+      workspace: { id: WS_A, path: wsA, host: "codex", label: "ws-a" } }));
     writePresence(root, makeSession({ sessionId: "sess:t1", instance: target,
-      workspace: { id: WS_A, path: "/fake/ws-a", host: "claude", label: "ws-a" } }));
+      workspace: { id: WS_A, path: wsA, host: "claude", label: "ws-a" } }));
 
     // Conductor claims WS_A (pre-cutoff legacy claim; piloting only)
     seedClaimHistory(root, { type: "claim", workspaceId: WS_A, instance: conductor, at: new Date(fixed).toISOString() });
@@ -155,19 +159,19 @@ test("D2: conductor claimed, selfInstance != conductor, relanceCount 0 → relan
 // Test 3: selfInstance IS the conductor → relanced
 // ---------------------------------------------------------------------------
 test("D2: selfInstance IS the conductor → relance proceeds", async () => {
-  const { dir, root } = freshRoot();
+  const { dir, root, wsA } = freshRoot();
   try {
     const store = createLocalStore({ root });
     const self = "claude:conductor:222222222222";
     const target = "claude:worker:333333333333";
 
-    registerInst(store, self, WS_A);
-    registerInst(store, target, WS_A);
+    registerInst(store, self, WS_A, wsA);
+    registerInst(store, target, WS_A, wsA);
 
     writePresence(root, makeSession({ sessionId: "sess:self1", instance: self,
-      workspace: { id: WS_A, path: "/fake/ws-a", host: "claude", label: "ws-a" } }));
+      workspace: { id: WS_A, path: wsA, host: "claude", label: "ws-a" } }));
     writePresence(root, makeSession({ sessionId: "sess:t1", instance: target,
-      workspace: { id: WS_A, path: "/fake/ws-a", host: "claude", label: "ws-a" } }));
+      workspace: { id: WS_A, path: wsA, host: "claude", label: "ws-a" } }));
 
     // self claims conductor (pre-cutoff legacy claim; piloting only)
     seedClaimHistory(root, { type: "claim", workspaceId: WS_A, instance: self, at: new Date(fixed).toISOString() });
@@ -186,23 +190,23 @@ test("D2: selfInstance IS the conductor → relance proceeds", async () => {
 // Test 4: relanceCount >= 1 → relanced (failsafe bypasses D2)
 // ---------------------------------------------------------------------------
 test("D2: relanceCount >= 1 → relance proceeds (failsafe; conductor missed window)", async () => {
-  const { dir, root } = freshRoot();
+  const { dir, root, wsA, wsB } = freshRoot();
   try {
     const store = createLocalStore({ root });
     const self = "claude:peer:444444444444";
     const conductor = "codex:cond:555555555555";
     const target = "claude:target:666666666666";
 
-    registerInst(store, self, WS_B);
-    registerInst(store, conductor, WS_A);
-    registerInst(store, target, WS_A);
+    registerInst(store, self, WS_B, wsB);
+    registerInst(store, conductor, WS_A, wsA);
+    registerInst(store, target, WS_A, wsA);
 
     writePresence(root, makeSession({ sessionId: "sess:self1", instance: self,
-      workspace: { id: WS_B, path: "/fake/ws-b", host: "claude", label: "ws-b" } }));
+      workspace: { id: WS_B, path: wsB, host: "claude", label: "ws-b" } }));
     writePresence(root, makeSession({ sessionId: "sess:cond1", instance: conductor,
-      workspace: { id: WS_A, path: "/fake/ws-a", host: "codex", label: "ws-a" } }));
+      workspace: { id: WS_A, path: wsA, host: "codex", label: "ws-a" } }));
     writePresence(root, makeSession({ sessionId: "sess:t1", instance: target,
-      workspace: { id: WS_A, path: "/fake/ws-a", host: "claude", label: "ws-a" } }));
+      workspace: { id: WS_A, path: wsA, host: "claude", label: "ws-a" } }));
 
     seedClaimHistory(root, { type: "claim", workspaceId: WS_A, instance: conductor, at: new Date(fixed).toISOString() });
     captureLegacyClaimCutoff(root);
@@ -220,19 +224,19 @@ test("D2: relanceCount >= 1 → relance proceeds (failsafe; conductor missed win
 // Test 5: no conductor claimed → relanced
 // ---------------------------------------------------------------------------
 test("D2: no conductor claimed → relance proceeds (no gate)", async () => {
-  const { dir, root } = freshRoot();
+  const { dir, root, wsA } = freshRoot();
   try {
     const store = createLocalStore({ root });
     const self = "claude:self:777777777777";
     const target = "claude:target:888888888888";
 
-    registerInst(store, self, WS_A);
-    registerInst(store, target, WS_A);
+    registerInst(store, self, WS_A, wsA);
+    registerInst(store, target, WS_A, wsA);
 
     writePresence(root, makeSession({ sessionId: "sess:self1", instance: self,
-      workspace: { id: WS_A, path: "/fake/ws-a", host: "claude", label: "ws-a" } }));
+      workspace: { id: WS_A, path: wsA, host: "claude", label: "ws-a" } }));
     writePresence(root, makeSession({ sessionId: "sess:t1", instance: target,
-      workspace: { id: WS_A, path: "/fake/ws-a", host: "claude", label: "ws-a" } }));
+      workspace: { id: WS_A, path: wsA, host: "claude", label: "ws-a" } }));
 
     // No conductor claim
 
@@ -249,19 +253,19 @@ test("D2: no conductor claimed → relance proceeds (no gate)", async () => {
 // Test 6: D4 — cross-workspace relance → relanced AND CoI advisory logged
 // ---------------------------------------------------------------------------
 test("D4: selfInstance in WS_B, target in WS_A → relanced AND cross-workspace advisory logged", async () => {
-  const { dir, root } = freshRoot();
+  const { dir, root, wsA, wsB } = freshRoot();
   try {
     const store = createLocalStore({ root });
     const self = "claude:self:999999999999";
     const target = "claude:target:aaaaaaaaaa01";
 
-    registerInst(store, self, WS_B);   // self in WS_B
-    registerInst(store, target, WS_A); // target in WS_A
+    registerInst(store, self, WS_B, wsB);   // self in WS_B
+    registerInst(store, target, WS_A, wsA); // target in WS_A
 
     writePresence(root, makeSession({ sessionId: "sess:self1", instance: self,
-      workspace: { id: WS_B, path: "/fake/ws-b", host: "claude", label: "ws-b" } }));
+      workspace: { id: WS_B, path: wsB, host: "claude", label: "ws-b" } }));
     writePresence(root, makeSession({ sessionId: "sess:t1", instance: target,
-      workspace: { id: WS_A, path: "/fake/ws-a", host: "claude", label: "ws-a" } }));
+      workspace: { id: WS_A, path: wsA, host: "claude", label: "ws-a" } }));
 
     // No conductor for WS_A → D2 allows; D4 should fire advisory
     seed(root, target, 0);
