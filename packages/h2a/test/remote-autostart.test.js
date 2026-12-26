@@ -5,8 +5,10 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { resolveEnrolmentRecordPath } from "@sentropic/cluster-mesh/workstation/enrolment-client";
 
 const BIN = fileURLToPath(new URL("../dist/bin.js", import.meta.url));
+const AUTOSTART = ["remote", "autostart", "--confirm", "autostart"];
 
 function fixture(t) {
   const tmp = process.env.TMPDIR;
@@ -39,7 +41,7 @@ test("autostart requires the exact confirmation and refuses a noninteractive cal
   const missing = run(["remote", "autostart"], env);
   assert.equal(missing.status, 1);
   assert.match(missing.stderr, /--confirm autostart/);
-  const noninteractive = run(["remote", "autostart", "--confirm", "autostart"], env);
+  const noninteractive = run([...AUTOSTART, "--site", "site-alpha"], env);
   assert.equal(noninteractive.status, 1);
   assert.match(noninteractive.stderr, /remote-terminal-required/);
   assert.equal(existsSync(setting), false);
@@ -50,17 +52,14 @@ test("autostart refuses an agent even when stdin and stdout look like terminals"
   const preload = `data:text/javascript,${encodeURIComponent(
     'for (const stream of [process.stdin, process.stdout]) Object.defineProperty(stream, "isTTY", { value: true });'
   )}`;
-  const result = run(["remote", "autostart", "--confirm", "autostart"], { ...env, CLAUDECODE: "1" }, ["--import", preload]);
+  const result = run(AUTOSTART, { ...env, CLAUDECODE: "1" }, ["--import", preload]);
   assert.equal(result.status, 1);
   assert.match(result.stderr, /remote-terminal-required/);
   assert.equal(existsSync(setting), false);
 });
 
-test("autostart passes the selected pairing and absolute store paths to cluster-mesh", (t) => {
-  const { env, configDir } = fixture(t);
-  mkdirSync(configDir, { recursive: true, mode: 0o700 });
-  writeFileSync(join(configDir, "enrolment-record.0123456789abcdef.json"),
-    JSON.stringify({ clusterId: "paired-cluster" }), { mode: 0o600 });
+function ownerActivation(t) {
+  const { env, configDir, setting } = fixture(t);
   // Simulate the terminal context and capture activation without contacting the service.
   const preload = `data:text/javascript,${encodeURIComponent(`
     import { registerHooks } from "node:module";
@@ -82,26 +81,72 @@ test("autostart passes the selected pairing and absolute store paths to cluster-
       }
     });
   `)}`;
-  const args = ["remote", "autostart", "--confirm", "autostart"];
-  const result = run(args, env, ["--import", preload]);
+  mkdirSync(configDir, { recursive: true, mode: 0o700 });
+  return { env, configDir, setting, activate: (...flags) => run([...AUTOSTART, ...flags], env, ["--import", preload]) };
+}
+
+function saveSite(configDir, name) {
+  writeFileSync(resolveEnrolmentRecordPath(configDir, name), JSON.stringify({
+    version: 1, clusterId: name, enrolmentRef: `pairing-reference-${name}`, privateKeyPem: `secret-${name}`
+  }), { mode: 0o600 });
+}
+
+test("autostart passes the only saved ceremony and absolute store paths to cluster-mesh", (t) => {
+  const { env, configDir, activate } = ownerActivation(t);
+  const missing = activate();
+  assert.equal(missing.status, 1);
+  assert.match(missing.stderr, /remote-pairing-unavailable/);
+  assert.equal(missing.stdout, "");
+
+  saveSite(configDir, "site-alpha");
+  const result = activate();
   assert.equal(result.status, 0, result.stderr);
   assert.deepEqual(JSON.parse(result.stdout), {
-    root: env.H2A_ROOT, configDir, clusterId: "paired-cluster", confirm: "autostart", liveEnv: true
+    root: env.H2A_ROOT, configDir, clusterId: "site-alpha", confirm: "autostart", liveEnv: true
   });
 
-  writeFileSync(join(configDir, "enrolment-record.abcdef0123456789.json"), "{}", { mode: 0o600 });
-  const ambiguous = run(args, env, ["--import", preload]);
+  const unknown = activate("--site", "site-missing");
+  assert.equal(unknown.status, 1);
+  assert.match(unknown.stderr, /remote-pairing-unavailable/);
+  assert.equal(unknown.stdout, "");
+});
+
+test("autostart requires an explicit choice among saved ceremonies and lists only site names", (t) => {
+  const { env, configDir, setting, activate } = ownerActivation(t);
+  saveSite(configDir, "site-zulu");
+  saveSite(configDir, "site-alpha");
+
+  const ambiguous = activate();
   assert.equal(ambiguous.status, 1);
-  assert.match(ambiguous.stderr, /remote-pairing-ambiguous/);
+  assert.equal(ambiguous.stderr,
+    "h2a remote autostart: remote-pairing-ambiguous. Saved site names: site-alpha, site-zulu. " +
+    "Choose a saved site with h2a remote autostart --confirm autostart --site <name>.\n");
   assert.equal(ambiguous.stdout, "");
+  assert.equal(existsSync(setting), false);
+
+  const selected = activate("--site", "site-zulu");
+  assert.equal(selected.status, 0, selected.stderr);
+  assert.deepEqual(JSON.parse(selected.stdout), {
+    root: env.H2A_ROOT, configDir, clusterId: "site-zulu", confirm: "autostart", liveEnv: true
+  });
+
+  const badPath = resolveEnrolmentRecordPath(configDir, "site-mismatch");
+  writeFileSync(badPath, JSON.stringify({ version: 1, clusterId: "site-alpha" }), { mode: 0o600 });
+  const mismatched = activate("--site", "site-mismatch");
+  assert.equal(mismatched.status, 1);
+  assert.match(mismatched.stderr, /remote-pairing-invalid/);
+  assert.equal(mismatched.stdout, "");
 });
 
 test("Remote help advertises activation and keeps the service worker private", (t) => {
   const { env } = fixture(t);
   const result = run(["--help"], env);
   assert.equal(result.status, 0);
-  assert.match(result.stdout, /remote autostart --confirm autostart/);
+  assert.match(result.stdout, /remote autostart --confirm autostart \[--site <name>\]/);
   assert.doesNotMatch(result.stdout, /__auto-start/);
+  const autostart = run(["remote", "autostart", "--help"], env);
+  assert.equal(autostart.status, 0, autostart.stderr);
+  assert.match(autostart.stdout, /With multiple saved ceremonies, use --site <name> to choose one/);
   const tools = run(["mcp-tools"], env);
   assert.equal(tools.status, 0, tools.stderr);
   assert.doesNotMatch(tools.stdout, /autostart|__auto-start/);
