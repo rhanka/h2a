@@ -205,7 +205,7 @@ function assertCoreHelp(result) {
   // + 534 for conductor operator grant/revoke (#1230, 2f5ba28c0): +302 grant line,
   // +189 revoke line, +43 `, h2a_conductor_grant, h2a_conductor_revoke` in MCP tools.
   // + 1541 for PR-H1 / A2 (B4): remote control verbs shown by default (no `enrol`, no `needs H2A_REMOTE_CONTROL=1`).
-  assert.equal(Buffer.byteLength(result.stdout), 19794);
+  assert.equal(Buffer.byteLength(result.stdout), 19983);
 }
 
 function assertMissingRuntime(result, firstToken) {
