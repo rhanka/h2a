@@ -38,8 +38,8 @@
     "@sentropic/build-cli": "0.2.0"
   },
   "peerDependencies": {
-    "@sentropic/h2a": "0.98.13-rc.22",
-    "@sentropic/h2a-runtime": "0.98.13-rc.22"
+    "@sentropic/h2a": "0.98.13-rc.23",
+    "@sentropic/h2a-runtime": "0.98.13-rc.23"
   },
   "peerDependenciesMeta": {
     "@sentropic/h2a": {
