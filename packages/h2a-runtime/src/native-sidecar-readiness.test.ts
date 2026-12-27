@@ -32,11 +32,12 @@ const EXPECTED_STEP: Record<string, string | undefined> = {
   "foreign-group": "ack-invalid", "foreign-parent": "ack-invalid", zombie: "ack-invalid",
   unreadable: "ack-invalid", "wrong-nonce": "ack-invalid", "wrong-mode": "ack-invalid",
   "parent-replaced": "probe-failed", "parent-exited": "agent-exited", "parent-unknown": "probe-failed",
+  "parent-exited-with-output": "agent-exited",
   "sidecar-replaced": "sidecar-exited", "exited-without-ack": "sidecar-exited",
 };
 
 describe("native sidecar readiness", () => {
-  for (const scenario of ["ready", "foreign-group", "foreign-parent", "zombie", "unreadable", "wrong-nonce", "wrong-mode", "parent-replaced", "parent-exited", "parent-unknown", "sidecar-replaced", "exited-without-ack"]) {
+  for (const scenario of ["ready", "foreign-group", "foreign-parent", "zombie", "unreadable", "wrong-nonce", "wrong-mode", "parent-replaced", "parent-exited", "parent-exited-with-output", "parent-unknown", "sidecar-replaced", "exited-without-ack"]) {
     it(`should ${scenario === "ready" ? "accept" : "refuse"} ${scenario} using the owned incarnation and correlated ACK`, () => {
       let created = false;
       let challengeFile: string | undefined;
@@ -54,7 +55,9 @@ describe("native sidecar readiness", () => {
         if (operation === "probe") {
           const id = argv[argv.indexOf("--id") + 1]!;
           if (created) expect(argv).toContain("/synthetic.sock");
-          if (!id.endsWith(".h2a")) payload = created && scenario === "parent-exited"
+          if (created && !id.endsWith(".h2a") && scenario === "parent-exited-with-output") {
+            payload = { verdict: "dead", state: { ...state(id, "parent", 222), status: "exited" } };
+          } else if (!id.endsWith(".h2a")) payload = created && scenario === "parent-exited"
             ? { verdict: "dead" }
             : created && scenario === "parent-unknown" ? { verdict: "unknown", reason: "fixture host unreachable" }
               : { verdict: "live", state: state(id, created && scenario === "parent-replaced" ? "replaced" : "parent", 222) };
@@ -77,6 +80,11 @@ describe("native sidecar readiness", () => {
           created = true;
           payload = state("h2a-worker.h2a", "sidecar", 333);
         }
+        if (operation === "capture-since" && scenario === "parent-exited-with-output") {
+          expect(argv).toEqual(expect.arrayContaining(["--id", "h2a-worker", "--socket", "/synthetic.sock"]));
+          payload = { ...state("h2a-worker", "parent", 222), status: "exited", latestSeq: 1,
+            text: "Starting Muse\r\nMuse refused a tool-output root inside the workspace token=fixture-secret\r\n\n" };
+        }
         return { status: 0, stdout: JSON.stringify(payload), stderr: "" };
       });
       op.mockClear();
@@ -87,6 +95,12 @@ describe("native sidecar readiness", () => {
       // The gate names the step it refused at, so a caller never has to guess.
       const expected = EXPECTED_STEP[scenario];
       expect(failures.map(failure => failure.step)).toEqual(expected === undefined ? [] : [expected]);
+      if (scenario === "parent-exited-with-output") {
+        expect(failures[0]?.detail).toBe(
+          "the agent session h2a-worker exited during sidecar readiness: " +
+          "Muse refused a tool-output root inside the workspace [REDACTED]",
+        );
+      }
       expect(challengeFile).toBeDefined();
       expect(() => readFileSync(challengeFile!, "utf8")).toThrow();
     });
