@@ -7945,6 +7945,21 @@ describe("pane copy fix: the session zone gestures, end to end in the station", 
     expect(api.writes.join("")).toBe(alt + "z");
   });
 
+  it.each(["\x1b\r", "\x1bb", "\x1b\x7f", "\x1b\x1b[A", "\x1b]11;rgb:0000/0000/0000\x07"])(
+    "closes on %j and sends it whole to the session",
+    async (input) => {
+      const { h, api, actions, open } = inHistory();
+      h.step(
+        ...open,
+        (x) => x.stdin.type(input),
+        h.waitUntil(() => api.writes.join("").length >= input.length, "input sent"),
+        () => expect(actions()).toEqual(["open", "close"]),
+      );
+      await h.run();
+      expect(api.writes.join("")).toBe(input);
+    },
+  );
+
   it("consumes only the Escape that closes the history view", async () => {
     const { h, api, actions, open } = inHistory();
     h.step(
