@@ -76,6 +76,15 @@ function cliArgsStart(tool: NonClaudePaneTool, argv: readonly string[]): number 
   return undefined;
 }
 
+function museCommandIndex(argv: readonly string[], start: number): number {
+  let i = start;
+  while (i < argv.length && argv[i] !== "--" && argv[i]!.startsWith("-")) {
+    const option = argv[i++];
+    if (option === "--model" || option === "--reasoning-effort") i += 1;
+  }
+  return i;
+}
+
 /** Match the tool binary or its interpreter shim, regardless of subcommand. */
 export function isToolProcessArgv(tool: string, argv: readonly string[]): boolean {
   return isNonClaudePaneTool(tool) && cliArgsStart(tool, argv) !== undefined;
@@ -96,8 +105,9 @@ export function extractCliResumeId(tool: string, argv: readonly string[]): strin
   const ok = (val: string | undefined): string | undefined =>
     val && SAFE_ID_RE.test(val) && !val.startsWith("-") && val !== "last" && val !== "latest" ? val : undefined;
   if (tool === "muse") {
-    const id = argv[start + 1];
-    return argv[start] === "resume" && id && UUID_RE.test(id) ? id.toLowerCase() : undefined;
+    const command = museCommandIndex(argv, start);
+    const id = argv[command + 1];
+    return argv[command] === "resume" && id && UUID_RE.test(id) ? id.toLowerCase() : undefined;
   }
   if (tool === "codex") return argv[start] === "resume" ? ok(argv[start + 1]) : undefined;
   const flags = tool === "agy" ? ["--resume", "--conversation"] : ["--resume"];
@@ -149,8 +159,11 @@ const defaultReadCwd = (pid: number): string | undefined => { try { return readl
 const CLOCK_TICKS_PER_SECOND = 100, MAX_STORE_ENTRIES = 10000, MAX_STORE_DEPTH = 5;
 const CLOCK_TICK_MS = 1000 / CLOCK_TICKS_PER_SECOND;
 
+type MuseProof = { recheck?: () => boolean };
+
 function resolveMusePane(
   opts: ResolvePaneConvOpts, tree: ReadonlySet<number>, procs: ReadonlyMap<number, ProcProcessInfo>,
+  proof?: MuseProof,
 ): PaneConvResolution {
   const unknown = { state: "unknown", reason: "no provable Muse conversation for this pane" } as const;
   if (!opts.cwd) return unknown;
@@ -160,20 +173,22 @@ function resolveMusePane(
   const readStart = opts.readStartTime ?? readProcessStartTime;
   const museProcs = [...procs.values()].filter((proc) => isToolProcessArgv("muse", proc.argv));
   const paneProcs = museProcs.filter((proc) => tree.has(proc.pid));
-  if (paneProcs.length !== 2) return unknown;
-  const command = (proc: ProcProcessInfo) => proc.argv[cliArgsStart("muse", proc.argv)!];
+  if (paneProcs.length === 0 || paneProcs.length > 2) return unknown;
+  const command = (proc: ProcProcessInfo) => proc.argv[museCommandIndex(proc.argv, cliArgsStart("muse", proc.argv)!)];
   const cli = paneProcs.find((proc) => command(proc) !== "serve");
   const serve = paneProcs.find((proc) => command(proc) === "serve");
-  if (!cli || !serve || serve.ppid !== cli.pid ||
-      cli.startTimeTicks === undefined || serve.startTimeTicks === undefined) return unknown;
+  if (!cli || cli.startTimeTicks === undefined ||
+      (paneProcs.length === 2 && (!serve || serve.ppid !== cli.pid || serve.startTimeTicks === undefined))) return unknown;
+  const writer = serve ?? cli;
   const stillMatches = (proc: ProcProcessInfo) =>
     readStart(proc.pid) === proc.startTimeTicks && readCwd(proc.pid) === cwd;
-  if (!stillMatches(cli) || !stillMatches(serve)) return unknown;
+  const sameProcesses = () => stillMatches(cli) && (!serve || stillMatches(serve));
+  if (!sameProcesses()) return unknown;
 
   const roots = sessionStoreRoots("muse", opts.home, opts.env);
   const heldConversations = () => {
     const conversations = new Map<string, string>();
-    for (const path of readFds(serve.pid)) {
+    for (const path of readFds(writer.pid)) {
       if (!isAbsolute(path) || resolve(path) !== path) continue;
       const id = convIdFromStorePath("muse", path, roots)?.toLowerCase();
       if (id) conversations.set(id, path);
@@ -186,9 +201,11 @@ function resolveMusePane(
   if (held === undefined) return unknown;
   const [id, log] = held;
 
-  if (command(cli) === "resume") {
+  // The direct serve child's writable log identifies the current conversation
+  // even after resume --last or an in-app switch away from the launch argv.
+  if (!serve && command(cli) === "resume") {
     if (extractCliResumeId("muse", cli.argv) !== id) return unknown;
-  } else {
+  } else if (!serve) {
     // Round the launch time forward by one tick to exclude pre-launch files.
     const boot = opts.bootTimeMs ?? readBootTimeMs();
     if (boot === undefined) return unknown;
@@ -200,14 +217,18 @@ function resolveMusePane(
     if (created === undefined || created <= started) return unknown;
   }
 
-  // Both processes belong to this writer. Check only other Muse processes.
+  const readOtherFds = opts.readFdLinks ?? defaultReadFdLinks;
   for (const other of museProcs) {
-    if (other.pid === cli.pid || other.pid === serve.pid) continue;
-    if (extractCliResumeId("muse", other.argv) === id || readFds(other.pid).some((path) =>
+    if (other.pid === cli.pid || other.pid === serve?.pid) continue;
+    if (extractCliResumeId("muse", other.argv) === id || readOtherFds(other.pid).some((path) =>
       convIdFromStorePath("muse", path, roots)?.toLowerCase() === id)) return unknown;
   }
-  const current = heldConversations();
-  if (current.size !== 1 || current.get(id) !== log || !stillMatches(cli) || !stillMatches(serve)) return unknown;
+  const recheck = () => {
+    const current = heldConversations();
+    return current.size === 1 && current.get(id) === log && sameProcesses();
+  };
+  if (!recheck()) return unknown;
+  if (proof) proof.recheck = recheck;
   return { state: "found", convId: id, source: "fd", pid: cli.pid };
 }
 
@@ -232,14 +253,18 @@ function defaultListStoreFiles(roots: readonly string[]): { files: PaneStoreFile
 
 /**
  * Resolve the unique conversation id bound to one pane's PID tree (never
- * "latest in dir"). Muse requires a CLI and its direct serve child with a
- * writable session fd. For other tools: held-open fd, then identity-verified argv
+ * "latest in dir"). Muse requires a writable session fd held by the sole CLI
+ * or its direct serve child. For other tools: held-open fd, then identity-verified argv
  * (that pid + its live start time + that tool's binary), then — for a CLI
  * that does not hold its session file open — the single store file whose
  * mtime follows the one identity-verified CLI pid's start, matched by cwd
  * and pid only when unambiguous; otherwise unknown (refuse at resume).
  */
 export function resolvePaneConvId(opts: ResolvePaneConvOpts): PaneConvResolution {
+  return resolvePaneConvIdWithProof(opts);
+}
+
+function resolvePaneConvIdWithProof(opts: ResolvePaneConvOpts, proof?: MuseProof): PaneConvResolution {
   if (!isNonClaudePaneTool(opts.tool)) return { state: "unknown", reason: `unsupported tool "${opts.tool}"` };
   const readStart = opts.readStartTime ?? readProcessStartTime;
   const currentBoot = opts.currentBootId ?? readBootId();
@@ -254,7 +279,7 @@ export function resolvePaneConvId(opts: ResolvePaneConvOpts): PaneConvResolution
   const tree = new Set<number>(), queue = [...opts.rootPids].filter((p) => Number.isSafeInteger(p) && p > 1);
   while (queue.length > 0) { const cur = queue.shift()!; if (!tree.has(cur)) { tree.add(cur); for (const kid of children.get(cur) ?? []) if (!tree.has(kid)) queue.push(kid); } }
   if (tree.size === 0) return { state: "unknown", reason: "pane has no valid root pids" };
-  if (opts.tool === "muse") return resolveMusePane(opts, tree, byPid);
+  if (opts.tool === "muse") return resolveMusePane(opts, tree, byPid, proof);
   const roots = sessionStoreRoots(opts.tool, opts.home, opts.env);
   const readFds = opts.readFdLinks ?? defaultReadFdLinks, readCwd = opts.readCwd ?? defaultReadCwd;
   const expectedCwd = opts.cwd ? resolve(opts.cwd) : undefined;
@@ -313,16 +338,18 @@ export function refreshPendingMuseConvIds(
   const boot = opts.currentBootId ?? readBootId();
   if (boot === undefined) return;
   const now = opts.nowMs ?? performance.now();
+  const readStart = opts.readStartTime ?? ((pid: number) => readProcessStartTime(pid, { liveOnly: true }));
   for (const [key, retryAt] of nextMuseProbeAt) {
     if (retryAt <= now) nextMuseProbeAt.delete(key);
   }
   const due: RegistryEntry[] = [];
   for (const entry of registry.entries) {
     if (entry.tool !== "muse" || entry.source !== "run" || !isManagedLocalKind(entry.kind) ||
-        entry.sessionClass !== "human" || entry.endedAt !== undefined || entry.convId !== undefined ||
+        entry.endedAt !== undefined || entry.convId !== undefined ||
         entry.pid === undefined || entry.pidStartTime === undefined || entry.pidBootId !== boot) continue;
     const key = `${boot}:${entry.pid}:${entry.pidStartTime}`;
     if (nextMuseProbeAt.has(key) || isEntryStoppedByOwner(entry, { currentBootId: boot })) continue;
+    if (readStart(entry.pid) !== entry.pidStartTime) continue;
     nextMuseProbeAt.set(key, now + MUSE_PROBE_INTERVAL_MS);
     due.push(entry);
   }
@@ -330,17 +357,18 @@ export function refreshPendingMuseConvIds(
   const procs = opts.procs ?? defaultListProcProcesses();
   if (!procs) return;
   const bindings = due.flatMap((entry) => {
-    const result = resolvePaneConvId({
+    const proof: MuseProof = {};
+    const result = resolvePaneConvIdWithProof({
       ...opts, tool: "muse", cwd: entry.cwd, rootPids: [entry.pid!], expectedPid: entry.pid,
-      expectedStartTime: entry.pidStartTime, expectedBootId: boot, currentBootId: boot, procs,
-    });
-    return result.state === "found" ? [{ entry, result }] : [];
+      expectedStartTime: entry.pidStartTime, expectedBootId: boot, currentBootId: boot, procs, readStartTime: readStart,
+    }, proof);
+    return result.state === "found" && proof.recheck ? [{ entry, result, recheck: proof.recheck }] : [];
   });
   if (bindings.length === 0) return;
   try {
     tryWithRegistryLock(path, (entries) => {
       let changed = false;
-      for (const { entry, result } of bindings) {
+      for (const { entry, result, recheck } of bindings) {
         if (bindings.some((other) => other.entry !== entry &&
             (other.result.pid === result.pid || other.result.convId === result.convId))) continue;
         const row = entries.find((item) => item.id === entry.id);
@@ -349,10 +377,11 @@ export function refreshPendingMuseConvIds(
             row.pidStartTime !== entry.pidStartTime || row.pidBootId !== boot ||
             row.endedAt !== undefined || row.convId !== undefined ||
             isEntryStoppedByOwner(row, { currentBootId: boot }) ||
-            (opts.readStartTime ?? readProcessStartTime)(row.pid!) !== row.pidStartTime ||
+            readStart(row.pid!) !== row.pidStartTime ||
             entries.some((item) => item !== row && item.endedAt === undefined &&
               (item.convId?.toLowerCase() === result.convId ||
-               (item.pid === row.pid && item.pidStartTime === row.pidStartTime && item.pidBootId === boot)))) continue;
+               (item.pid === row.pid && item.pidStartTime === row.pidStartTime && item.pidBootId === boot))) ||
+            !recheck()) continue;
         row.convId = result.convId;
         changed = true;
       }
