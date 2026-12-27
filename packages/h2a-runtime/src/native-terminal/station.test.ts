@@ -6440,7 +6440,8 @@ describe("S2 D guards, D2 rows and mixed fleet (plan 09-S2 steps 5-6)", () => {
         // A later automatic message stays deposited and visible, never automatic.
         expect(x.broker().deposit("h2a-k1", "wake")).toBe("refused-no-draft-adapter");
       },
-      tick, tick,
+      // A keystroke shortens the ticks (#796): wait for the next panel refresh.
+      h.waitUntil((x) => x.row("h2a-k1").extraRows?.some((row) => row.id === "refusal") === true, "refusal row", 20),
       (x) => {
         expect(x.row("h2a-k1").extraRows).toContainEqual({
           id: "refusal",
@@ -7959,6 +7960,25 @@ describe("pane copy fix: the session zone gestures, end to end in the station", 
       expect(api.writes.join("")).toBe(input);
     },
   );
+
+  it("reads the echo of a keystroke without waiting out the idle pause", async () => {
+    const { h, api } = inHistory();
+    let after = 0;
+    h.step(
+      h.waitUntil((x) => x.delays.at(-1) === 500, "idle cadence"),
+      (x) => {
+        const held = x.holdDelays((ms) => ms === 500);
+        after = x.delays.length;
+        // Typed once the loop is really paused; the timer only ends a failing run.
+        setImmediate(() => x.stdin.type("a"));
+        setTimeout(() => held.release(), 1_000).unref();
+      },
+      h.waitUntil(() => api.writes.join("") === "a", "key sent"),
+    );
+    await h.run();
+    // The idle pause under way, then the short read that paints the echo.
+    expect(h.delays.slice(after, after + 2)).toEqual([500, 10]);
+  });
 
   it("consumes only the Escape that closes the history view", async () => {
     const { h, api, actions, open } = inHistory();
