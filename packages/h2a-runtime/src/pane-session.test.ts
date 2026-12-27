@@ -1,7 +1,8 @@
 import { spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { buildAgentLaunchArgs } from "./agent-launch-args.js";
 import type { ProcProcessInfo } from "./native-terminal/active-writers.js";
 import { localResumeArgs, resolveStopTargetMetadata } from "./index.js";
 import {
@@ -56,14 +57,14 @@ describe("pane-session: pane-bound non-Claude conversation capture", () => {
     rmSync(root, { recursive: true, force: true });
   });
 
-  it.each(["codex", "agy", "vibe"] as const)(
+  it.each(["codex", "muse", "agy", "vibe"] as const)(
     "binds two %s panes in the same cwd to their own distinct session ids",
     (tool) => {
       const procs = [
         proc(100, 1, ["/bin/bash"]),
-        proc(101, 100, [tool]),
+        proc(101, 100, tool === "muse" ? ["muse", "exec", "--json"] : [tool]),
         proc(200, 1, ["/bin/bash"]),
-        proc(201, 200, [tool]),
+        proc(201, 200, tool === "muse" ? ["muse", "exec", "--json"] : [tool]),
       ];
       const fds = new Map<number, string[]>([
         [101, [storePathFor(tool, home, U1)]],
@@ -145,9 +146,9 @@ describe("pane-session: pane-bound non-Claude conversation capture", () => {
       { id: "pane-a", tool: "muse", kind: "local-native", cwd, source: "run", sessionClass: "human", convId: U1, pid: 101 },
       regPath,
     );
-    const { opts, serve, fds, sessionFds } = musePane();
+    const { opts, serve, fds, sessionFds } = musePane(100, ["resume", U1]);
     const entry = (loadRegistry(regPath) as { state: "ok"; entries: RegistryEntry[] }).entries[0]!;
-    const refresh = { ...opts, registryPath: regPath };
+    const refresh = { ...opts, registryPath: regPath, readBirthTime: () => 999_000 };
 
     expect(refreshPaneConvId(entry, [100], refresh)).toEqual({ state: "found", convId: U1, source: "fd", pid: 101 });
 
@@ -186,6 +187,35 @@ describe("pane-session: pane-bound non-Claude conversation capture", () => {
       },
     });
     expect(meta.convId).toBe(U2);
+  });
+
+  it.each(["interactive", "headless"])("stop replaces a stale %s Muse id with the live log id", async (mode) => {
+    const { opts, cli, serve, fds, sessionLog, sessionFds } = musePane(
+      100, mode === "headless" ? ["exec", "--json"] : ["--model", "fixture", "resume", U1],
+    );
+    const writer = mode === "headless" ? cli : serve;
+    const procs = mode === "headless" ? opts.procs.filter((p) => p !== serve) : opts.procs;
+    fds.set(writer.pid, sessionFds(U2));
+    mkdirSync(dirname(sessionLog(U2)), { recursive: true });
+    const row: RegistryEntry = {
+      id: "muse-stop", tool: "muse", kind: "local-native", tmuxSession: "h2a-muse-stop", cwd,
+      source: "run", sessionClass: "background", pid: 100, convId: U1,
+      enrolledAt: "2026-12-21T00:00:00Z", lastSeenAt: "2026-12-21T00:00:00Z",
+    };
+    const meta = await resolveStopTargetMetadata({
+      resolution: { state: "recorded", kind: "local-native", name: "h2a-muse-stop" },
+      first: row.id, targetSlug: row.id, entries: [row], home, env: {},
+      probes: {
+        nativeSessionPid: async () => 100,
+        listClaudeSessions: () => [],
+        listProcProcesses: () => procs,
+        readProcCwd: opts.readCwd,
+        readFdLinks: opts.readFdLinks,
+        readStartTime: opts.readStartTime,
+        bootTimeMs: mode === "headless" ? 0 : Number.MAX_SAFE_INTEGER,
+      },
+    });
+    expect(meta).toMatchObject({ matchedRow: row, convId: U2 });
   });
 
   it("refuses unknown or ambiguous ids instead of falling back to --last or -c", () => {
@@ -258,6 +288,9 @@ describe("pane-session: pane-bound non-Claude conversation capture", () => {
     expect(extractCliResumeId("codex", ["codex", "resume", "--last"])).toBeUndefined();
     expect(extractCliResumeId("muse", ["muse", "resume", U2])).toBe(U2);
     expect(extractCliResumeId("muse", ["muse", "resume", "latest"])).toBeUndefined();
+    expect(extractCliResumeId("muse", ["muse", "--model=fixture", "resume", U2])).toBe(U2);
+    expect(extractCliResumeId("muse", ["muse", "--model", "resume", U2])).toBeUndefined();
+    expect(extractCliResumeId("muse", ["muse", "exec", "resume", U2])).toBeUndefined();
     expect(extractCliResumeId("agy", ["agy", "--conversation", U3])).toBe(U3);
     expect(extractCliResumeId("vibe", ["vibe", "--resume", U1])).toBe(U1);
     expect(extractCliResumeId("vibe", ["vibe", "-c"])).toBeUndefined();
@@ -338,18 +371,47 @@ describe("pane-session: pane-bound non-Claude conversation capture", () => {
   it("binds a fresh Muse launch to the writable session log of its serve child", () => {
     const { opts } = musePane();
     expect(resolvePaneConvId(opts)).toEqual({ state: "found", convId: U1, source: "fd", pid: 101 });
-    expect(resolvePaneConvId({ ...opts, readBirthTime: () => 999_000 })).toMatchObject({ state: "unknown" });
+    expect(resolvePaneConvId({ ...opts, readBirthTime: () => 999_000 })).toEqual({
+      state: "found", convId: U1, source: "fd", pid: 101,
+    });
   });
 
-  it("binds a resumed Muse conversation only when its UUID matches the serve child's log", () => {
-    const { opts, fds, cli, serve, sessionLog, sessionFds } = musePane(100, ["resume", U1]);
+  it.each([
+    ["resume", U1],
+    buildAgentLaunchArgs({ profile: "muse", prompt: "fixture", model: "fixture", effort: "high", resumeId: U1 }),
+    ["--model", "fixture", "resume", "--last"],
+  ].map((args) => ({ args })))("binds the serve child's log for Muse argv $args", ({ args }) => {
+    const { opts, fds, cli, serve, sessionLog, sessionFds } = musePane(100, args);
+    expect(extractCliResumeId("muse", cli.argv)).toBe(args.includes("--last") ? undefined : U1);
     fds.set(cli.pid, [join(dirname(sessionLog(U1)), `cli-${U3}.log`)]);
     const resume = { ...opts, readBirthTime: () => 999_000 };
     expect(resolvePaneConvId(resume)).toEqual({ state: "found", convId: U1, source: "fd", pid: 101 });
     fds.set(serve.pid, sessionFds(U2));
-    expect(resolvePaneConvId(resume)).toMatchObject({ state: "unknown" });
+    expect(resolvePaneConvId(resume)).toEqual({ state: "found", convId: U2, source: "fd", pid: 101 });
+    expect(resolvePaneConvId({
+      ...resume, procs: [...opts.procs, proc(201, 200, ["muse", "--model", "fixture", "resume", U2])],
+    })).toMatchObject({ state: "unknown" });
     fds.delete(serve.pid);
     expect(resolvePaneConvId(resume)).toMatchObject({ state: "unknown" });
+  });
+
+  it("keeps launch and resume checks for a lone Muse process", () => {
+    const { opts, cli, sessionLog } = musePane(100, ["exec", "--json"]);
+    const single = {
+      ...opts,
+      procs: opts.procs.slice(0, 2),
+      readFdLinks: (pid: number) => pid === cli.pid ? [sessionLog(U1)] : [],
+    };
+    const older = { ...single, readBirthTime: () => 999_000 };
+    expect(resolvePaneConvId(older)).toMatchObject({ state: "unknown" });
+    const resume = (id: string) => ({
+      ...older, procs: [opts.procs[0]!, { ...cli, argv: ["muse", "--model", "fixture", "resume", id] }],
+    });
+    expect(resolvePaneConvId(resume(U1))).toEqual({ state: "found", convId: U1, source: "fd", pid: 101 });
+    expect(resolvePaneConvId(resume(U2))).toMatchObject({ state: "unknown" });
+    expect(resolvePaneConvId({
+      ...single, procs: [opts.procs[0]!, { ...cli, argv: ["muse", "--model", "fixture", "serve"] }],
+    })).toMatchObject({ state: "unknown" });
   });
 
   it("distinguishes two Muse panes in the same cwd and rejects extra Muse processes in the pane", () => {
@@ -389,6 +451,8 @@ describe("pane-session: pane-bound non-Claude conversation capture", () => {
       .toMatchObject({ state: "unknown" });
     expect(resolvePaneConvId({ ...opts, readCwd: (pid) => pid === serve.pid ? home : cwd }))
       .toMatchObject({ state: "unknown" });
+    expect(resolvePaneConvId({ ...opts, readCwd: () => `${cwd} (deleted)` }))
+      .toMatchObject({ state: "unknown" });
   });
 
   it.each([101, 102])("rechecks Muse PID %i after reading the serve child's descriptors", (pid) => {
@@ -404,17 +468,22 @@ describe("pane-session: pane-bound non-Claude conversation capture", () => {
     })).toMatchObject({ state: "unknown" });
   });
 
-  it("persists a Muse conversation created late on the first panel refresh after the cooldown", () => {
-    const { opts, serve, fds, sessionFds } = musePane();
-    fds.delete(serve.pid);
+  function pendingMuseFixture(pid: number, sessionClass: "human" | "background") {
+    const pane = musePane(pid);
     const bootId = U3;
     const entry: RegistryEntry = {
-      id: "muse-pane", tool: "muse", kind: "local-native", cwd, source: "run", sessionClass: "human",
+      id: "muse-pane", tool: "muse", kind: "local-native", cwd, source: "run", sessionClass,
       enrolledAt: "2026-12-21T00:00:00Z", lastSeenAt: "2026-12-21T00:00:00Z",
-      pid: 100, pidStartTime: 100, pidBootId: bootId,
+      pid, pidStartTime: 100, pidBootId: bootId,
     };
     writeFileSync(regPath, JSON.stringify({ version: 1, entries: [entry] }));
-    const refresh = { ...opts, registryPath: regPath, currentBootId: bootId };
+    const refresh = { ...pane.opts, registryPath: regPath, currentBootId: bootId };
+    return { ...pane, entry, refresh };
+  }
+
+  it("persists a Muse conversation created late on the first panel refresh after the cooldown", () => {
+    const { entry, refresh, serve, fds, sessionFds } = pendingMuseFixture(100, "human");
+    fds.delete(serve.pid);
     refreshPendingMuseConvIds({ ...refresh, nowMs: 0 });
     expect(loadRegistry(regPath)).toEqual({ state: "ok", entries: [entry], unreadable: [] });
 
@@ -427,6 +496,53 @@ describe("pane-session: pane-bound non-Claude conversation capture", () => {
 
     refreshPendingMuseConvIds({ ...refresh, nowMs: 5_000 });
     expect(loadRegistry(regPath)).toMatchObject({ state: "ok", entries: [{ ...entry, convId: U1 }] });
+  });
+
+  it("retries a background Muse binding after the registry lock is released", () => {
+    const { entry, refresh } = pendingMuseFixture(200, "background");
+    const lockPath = `${regPath}.lock`;
+    writeFileSync(lockPath, "", { flag: "wx" });
+    refreshPendingMuseConvIds({ ...refresh, nowMs: 0 });
+    expect(loadRegistry(regPath)).toEqual({ state: "ok", entries: [entry], unreadable: [] });
+    expect(existsSync(lockPath)).toBe(true);
+
+    rmSync(lockPath);
+    refreshPendingMuseConvIds({ ...refresh, nowMs: 5_000 });
+    expect(loadRegistry(regPath)).toMatchObject({ state: "ok", entries: [{ ...entry, convId: U1 }] });
+  });
+
+  it.each([
+    { change: "CLI start time", pid: 300, offset: 1 },
+    { change: "serve start time", pid: 400, offset: 2 },
+    { change: "held log path", pid: 500, offset: 0 },
+  ])("rejects a changed $change during the locked Muse recheck", ({ pid, offset }) => {
+    const { entry, refresh, serve, sessionLog } = pendingMuseFixture(pid, "background");
+    const lockPath = `${regPath}.lock`;
+    const locked = () => existsSync(lockPath);
+    refreshPendingMuseConvIds({
+      ...refresh, nowMs: 0,
+      readStartTime: (owner) => offset !== 0 && owner === pid + offset && locked() ? 999 : refresh.readStartTime(owner),
+      readFdLinks: (owner) => offset === 0 && owner === serve.pid && locked()
+        ? [resolve(sessionLog(U1), "../../..", "20", U1, "session.jsonl")]
+        : refresh.readFdLinks(owner),
+    });
+    expect(loadRegistry(regPath)).toEqual({ state: "ok", entries: [entry], unreadable: [] });
+
+    refreshPendingMuseConvIds({ ...refresh, nowMs: 5_000 });
+    expect(loadRegistry(regPath)).toMatchObject({ state: "ok", entries: [{ ...entry, convId: U1 }] });
+  });
+
+  it.each([
+    { startTime: undefined, pid: 600 },
+    { startTime: 999, pid: 700 },
+  ])("skips the process scan for an absent or reused Muse root ($startTime)", ({ startTime, pid }) => {
+    const { entry, refresh } = pendingMuseFixture(pid, "human");
+    refreshPendingMuseConvIds({
+      ...refresh, nowMs: 0,
+      readStartTime: () => startTime,
+      get procs(): readonly ProcProcessInfo[] { throw new Error("unexpected process scan for stale root"); },
+    });
+    expect(loadRegistry(regPath)).toEqual({ state: "ok", entries: [entry], unreadable: [] });
   });
 
   it.skipIf(process.platform !== "linux")("real fd probe: resolves a fixture session file held open by a live child", async () => {
