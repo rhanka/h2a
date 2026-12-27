@@ -20,11 +20,12 @@ describe("native visible screen",()=>{
  });
 });
 
-it("redacts a credential before last-line capture drops its first line", async () => {
-  const secret = "opaque-first-half\r\nopaque-second-half";
+it.each(["\n", "\r\n"])("redacts a credential with LF before last-line capture of %j output", async (newline) => {
+  const secret = "opaque-first-half\nopaque-second-half";
   vi.stubEnv("H2A_TEST_MULTILINE_SECRET", secret);
   try {
-    await expect(renderTerminalLastLine(`Failure: ${secret} expired\r\n`)).resolves.toBe("Failure: [REDACTED] expired");
+    const raw = `Failure: opaque-first-half${newline}opaque-second-half expired\r\n`;
+    await expect(renderTerminalLastLine(raw)).resolves.toBe("Failure: [REDACTED] expired");
   } finally {
     vi.unstubAllEnvs();
   }

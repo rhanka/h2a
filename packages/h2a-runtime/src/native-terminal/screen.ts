@@ -1,9 +1,15 @@
 import { redactCrashText } from "../crash-log.js";
 
-export function renderTerminalLastLine(raw: string): Promise<string> {
+export function renderTerminalLastLine(raw: string, gap = false): Promise<string> {
   // Redact credentials spanning more than one row before the renderer
   // discards any of those rows. The caller also redacts the rendered line.
-  return renderTerminalScreen(redactCrashText(raw, raw.length), undefined, undefined, true);
+  let redacted = redactCrashText(raw, raw.length, true);
+  if (gap) {
+    // The first retained line may start inside a credential lost to the gap.
+    const firstNewline = redacted.indexOf("\n");
+    redacted = firstNewline === -1 ? "" : redacted.slice(firstNewline + 1);
+  }
+  return redacted ? renderTerminalScreen(redacted, undefined, undefined, true) : Promise.resolve("");
 }
 
 /** Replay cursor moves/erasures before inspecting the current visible screen. */
