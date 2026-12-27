@@ -225,7 +225,7 @@ export type RightPanelDelegatedChild = Readonly<{
   /** Associated workspace / project path when known. */
   project?: string | undefined;
   workspace?: string | undefined;
-  state: "registered" | "pending" | "running" | "throttled" | "failed" | "done" | "unavailable";
+  state: "registered" | "pending" | "running" | "throttled" | "failed" | "done" | "cancelled" | "unavailable";
   origin: "mcp:h2a_run" | "cli:h2a-delegate" | "h2a-subagent" | "claude-subagent" | "web-queue" | "llm-mesh";
   /** Web-job display metadata (QA-4 row 9, r2 §4.1); `nativeBinding` stays undefined. */
   externalState?: import("../subcontractors/webjobs-schema.js").ExternalJobState | undefined;
@@ -1950,9 +1950,10 @@ export function isPersistentPortfolioWorkspace(ws: RightPanelWorkspace): boolean
 type TabHitSpan = Readonly<{ index: number; startCol: number; endCol: number }>;
 type ResizeHitSpan = Readonly<{ delta: number; startCol: number; endCol: number }>;
 type ViewHitSpan = Readonly<{ view: RightPanelView; startCol: number; endCol: number }>;
+type PanelRowHit = RightPanelAction | { type: "toggle-stopped-fold"; nodeKey: string };
 type RenderedListRow = Readonly<{
   text: string;
-  hit?: RightPanelAction;
+  hit?: PanelRowHit;
   foldHit?: RightPanelAction;
   foldCols?: Readonly<{ startCol: number; endCol: number }>;
   isSelected?: boolean;
@@ -2032,6 +2033,22 @@ function hasLiveSession(agent: UnifiedAgentNode): boolean {
     (agent.pin?.activeElsewhere !== undefined && agent.pin.activeElsewhere.source !== "unknown");
 }
 
+function hasActiveChild(agent: UnifiedAgentNode): boolean {
+  // Extra rows carry no lifecycle state, so keep them reachable from the repo.
+  return agent.extraRows.length > 0 || agent.delegatedChildren.some((child) =>
+    child.state !== "failed" && child.state !== "done" && child.state !== "cancelled");
+}
+
+function isStoppedLane(agent: UnifiedAgentNode): boolean {
+  const { pin, session } = agent;
+  const status = session?.status ?? pin?.status ?? agent.status;
+  const role = normalizeDisplayRole(pin?.role) ?? agent.role;
+  if (hasLiveSession(agent) || pin?.activeElsewhere || status === "running" || status === "waiting" ||
+      pin?.state === "launching" || pin?.state === "queued" || role === "control" || hasActiveChild(agent)) return false;
+  if (role === "conductor" && pin?.state === "failed" && (pin.relaunch || pin.ownerRestart?.state === "ready")) return false;
+  return pin !== undefined || session?.stoppedByOwner === true;
+}
+
 type TreeEntry =
   | Readonly<{
       nodeKey: string;
@@ -2097,6 +2114,15 @@ type TreeEntry =
       hasWorkspaceParent: boolean;
       child: RightPanelDelegatedChild;
       workspaceName?: string | undefined;
+    }>
+  | Readonly<{
+      nodeKey: string;
+      kind: "stopped-fold";
+      wsIndex: number;
+      groupKey: string;
+      repo: RepoBranch;
+      text: string;
+      hiddenNodeKeys: readonly string[];
     }>
   | Readonly<{
       nodeKey: string;
@@ -2564,7 +2590,7 @@ export class RightPanelController {
   #slashPrompt: string | undefined;
   #notice: string | undefined;
   #portfolioWriteError: string | undefined;
-  #hitRows = new Map<number, RightPanelAction>();
+  #hitRows = new Map<number, PanelRowHit>();
   #overlay: RightPanelOverlay | undefined;
   /** Selected extra row of the selected session, when the cursor is on one. */
   #selectedExtra: string | undefined;
@@ -3195,10 +3221,9 @@ export class RightPanelController {
   }
 
   #collectAgentsForWorkspace(ws: RightPanelWorkspace): UnifiedAgentNode[] {
-    // inc5-5 (gaps 1 and 3): pinned rows are always listed under their
-    // portfolio, live or not (an owner-stopped pin stays visible, paused). A
-    // live session that runs a pin is drawn on the pin row only, whichever
-    // workspace the session was grouped under.
+    // inc5-5 (gaps 1 and 3): pins stay under their portfolio. A live session
+    // that runs a pin is drawn on the pin row only, whichever workspace the
+    // session was grouped under.
     const liveById = new Map<string, RightPanelSession>();
     const pinnedSessionIds = new Set<string>();
     for (const other of this.#snapshot.workspaces) {
@@ -3496,6 +3521,8 @@ export class RightPanelController {
       for (const wsName of orderedWsNames) {
         const agents = agentsByWs.get(wsName) ?? [];
         if (agents.length === 0 && attachedLaneScopes.has(wsName) && !wsNamesWithTrackActivity.has(wsName)) continue;
+        const isDeclaredConductor = (agent: UnifiedAgentNode): boolean =>
+          ws.managerConvId !== undefined && agent.convId === ws.managerConvId;
         const candidates = agents.filter(isConductor);
         const liveCandidates = candidates.filter(hasLiveSession);
         const eligible = liveCandidates.length > 0 ? liveCandidates : candidates;
@@ -3522,8 +3549,9 @@ export class RightPanelController {
             if (agent === selectedOwner && owner) return [owner];
             if (!isConductor(agent)) return [agent];
             const live = hasLiveSession(agent);
-            if (!live && owner?.session?.unmanaged === true && agent.pin?.relaunch === undefined && agent.pin?.state !== "failed") return [];
             if (agent.role === "control" && !live) return [agent];
+            if (!live && owner?.session?.unmanaged === true && agent.pin === undefined &&
+                !isDeclaredConductor(agent) && !hasActiveChild(agent)) return [];
             return [{
               ...agent,
               role: DEFAULT_AGENT_ROLE,
@@ -3544,6 +3572,7 @@ export class RightPanelController {
           });
         }
         if (repo.expanded) {
+          const stopped: UnifiedAgentNode[] = [];
           for (const agent of repo.agents) {
             if (agent === owner) continue;
             const pin = agent.pin;
@@ -3558,8 +3587,22 @@ export class RightPanelController {
                 parentAgentKey: owner.agentKey, sessionId: owner.sessionId, hasWorkspaceParent: true,
                 extra: { id: pinFoldKey, text: `${open ? "▾" : "▸"} 1 ancienne conversation`, activatable: true } });
               if (!open) continue;
+            } else if (!isDeclaredConductor(agent) && isStoppedLane(agent)) {
+              stopped.push(agent);
+              continue;
             }
             emitAgentNode(agent, true);
+          }
+          if (stopped.length > 0) {
+            const pinFoldKey = `stopped:${collapseKey}`;
+            const open = this.#openChildFolds.has(pinFoldKey);
+            const label = stopped.length === 1 ? "conversation arrêtée" : "conversations arrêtées";
+            entries.push({
+              kind: "stopped-fold", nodeKey: pinFoldKey, wsIndex, groupKey, repo,
+              text: `${open ? "▾" : "▸"} ${stopped.length} ${label}`,
+              hiddenNodeKeys: open ? [] : stopped.map((agent) => `agent:${groupKey}:${agent.agentKey}`),
+            });
+            if (open) for (const agent of stopped) emitAgentNode(agent, true);
           }
         }
       }
@@ -3748,7 +3791,8 @@ export class RightPanelController {
     const groupKey = selected.groupKey;
     const portfolioScope = this.#portfolioScope(ws, selected.wsIndex, this.#collectAgentsForWorkspace(ws));
     const { projectsInPortfolio, workspaceNamesInPortfolio, ownerMap, portfolioWorkspaceOwners } = portfolioScope;
-    const repo = selected.kind === "workspace" || selected.kind === "agent" ? selected.repo : undefined;
+    const repo = selected.kind === "workspace" || selected.kind === "agent" || selected.kind === "stopped-fold"
+      ? selected.repo : undefined;
     let repoScope: ResolvedScopeContext | undefined;
     if (repo) {
       const wsProjectsInScope = new Set(repo.projects);
@@ -3783,7 +3827,7 @@ export class RightPanelController {
         portfolioWorkspaceOwners,
       };
     }
-    if (selected.kind === "workspace") return repoScope;
+    if (selected.kind === "workspace" || selected.kind === "stopped-fold") return repoScope;
 
     if (selected.kind === "agent" || selected.kind === "extra") {
       const targetAgentKey =
@@ -3948,8 +3992,14 @@ export class RightPanelController {
     }
 
     let nextIdx = -1;
+    let movedToFold = false;
     if (this.#selectedNodeKey !== undefined) {
       nextIdx = entries.findIndex((e) => e.nodeKey === this.#selectedNodeKey && isTreeEntrySelectable(e));
+      if (nextIdx < 0) {
+        const selectedNodeKey = this.#selectedNodeKey;
+        nextIdx = entries.findIndex((e) => e.kind === "stopped-fold" && e.hiddenNodeKeys.includes(selectedNodeKey));
+        movedToFold = nextIdx >= 0;
+      }
     }
     if (nextIdx < 0) {
       // Preserve parent portfolio / nearest selectable row if a leaf closed or vanished.
@@ -3977,6 +4027,7 @@ export class RightPanelController {
     this.#selectedBottomIndex =
       bottomCount === 0 ? 0 : Math.min(this.#selectedBottomIndex, bottomCount - 1);
     this.#selectedDecision = this.#selectedBottomIndex;
+    if (movedToFold) this.#ensureTreeSelectionVisible();
   }
 
   childCols(totalCols: number): number {
@@ -4584,6 +4635,16 @@ export class RightPanelController {
                 },
               }
             : {}),
+          isSelected,
+        });
+        return;
+      }
+
+      if (entry.kind === "stopped-fold") {
+        const prefix = groupIndent + (narrow ? "    " : "      ");
+        rows.push({
+          text: this.#styleSgr(truncate(`${prefix}${entry.text}`, width), rowSgr),
+          hit: { type: "toggle-stopped-fold", nodeKey: entry.nodeKey },
           isSelected,
         });
         return;
@@ -5918,6 +5979,7 @@ export class RightPanelController {
     if (cur.kind === "restorable-archive") {
       return this.#toggleRestorableArchive(cur.groupKey, cur.tab);
     }
+    if (cur.kind === "stopped-fold") return this.#toggleChildFold(cur.nodeKey);
     if (cur.kind === "extra") {
       if (cur.pinFoldKey) return this.#toggleChildFold(cur.pinFoldKey);
       return {
@@ -6236,6 +6298,11 @@ export class RightPanelController {
 
       const hit = this.#hitRows.get(event.y);
       if (hit) {
+        if (hit.type === "toggle-stopped-fold") {
+          this.#focusZone = "tree";
+          this.#selectTreeNode(hit.nodeKey);
+          return this.#toggleChildFold(hit.nodeKey);
+        }
         if (hit.type === "select-workspace") {
           const entry = this.#treeEntries().find(
             (e) =>

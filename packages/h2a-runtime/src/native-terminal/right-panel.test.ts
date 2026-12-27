@@ -1,8 +1,8 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { RegistryEntry } from "../registry.js";
-import { resolvePinnedRowsForGroup } from "./right-panel-snapshot.js";
+import { buildLiveRightPanelSnapshot, resolvePinnedRowsForGroup } from "./right-panel-snapshot.js";
 import { readPaneReceipts, writePortfolioPin } from "../portfolio-pin-writer.js";
 import { describe, expect, it } from "vitest";
 
@@ -21,7 +21,9 @@ import {
   routePanelMouse,
   sessionStatusGlyph,
   RightPanelController,
+  type RightPanelDelegatedChild,
   type RightPanelSnapshot,
+  type RightPanelWorkspace,
 } from "./right-panel.js";
 import {
   formatRightPanelBarMarker,
@@ -1316,6 +1318,185 @@ describe("L1 — collapsible portfolios (open: true|false)", () => {
   });
 });
 
+describe("stopped lane fold", () => {
+  const repo = { title: "Garden", members: ["orchard"], open: true, sessions: [] } satisfies RightPanelWorkspace;
+  const stoppedPin = { convId: "stopped", label: "Stopped lane", project: "orchard",
+    role: "builder", state: "ended" } as const;
+
+  function show(snapshot: RightPanelSnapshot) {
+    const out = new FakeOut();
+    out.columns = 180;
+    const panel = new RightPanelController({
+      stdout: out, snapshot, width: 68, side: "left", consultationMode: true,
+      clickActivates: true, isStatusBarActive: () => false,
+    });
+    panel.setOpen(true, { focus: true });
+    panel.paint();
+    return { out, panel };
+  }
+
+  it("folds unresolved pins and pins that exited without an owner stop", () => {
+    const exited = { convId: "11111111-1111-4111-8111-111111111111", label: "Exited on its own", role: "builder" };
+    const unresolved = { convId: "unresolved", label: "Unresolved lane", role: "builder" };
+    const now = "2026-01-01T00:00:00Z";
+    const { pinned } = resolvePinnedRowsForGroup({
+      home: "/example", group: { title: repo.title, projects: ["orchard"], pinned: [unresolved, exited] },
+      registryEntries: [{
+        id: "h2a-exited", convId: exited.convId, tool: "codex", kind: "local-native", cwd: "/example/src/orchard",
+        source: "run", enrolledAt: now, lastSeenAt: now, endedAt: now,
+      }],
+    });
+    expect(pinned[0]).toMatchObject({ reason: "unresolved-conversation" });
+    expect(pinned[0]?.state).toBeUndefined();
+    expect(pinned[0]?.relaunch).toBeUndefined();
+    expect(pinned[1]).toMatchObject({ state: "deferred", relaunch: { cwd: "/example/src/orchard" } });
+    expect(pinned[1]?.stoppedByOwner).toBeUndefined();
+    expect(pinned[1]?.sessionId).toBeUndefined();
+    const { out, panel } = show(buildRightPanelSnapshot({
+      groups: [{ ...repo, pinned: [...pinned,
+        { ...stoppedPin, convId: "launch", label: "Launching lane", state: "launching" },
+        { ...stoppedPin, convId: "queued", label: "Queued lane", state: "queued" },
+        { ...stoppedPin, convId: "waiting", label: "Waiting pin", status: "waiting" },
+        { ...stoppedPin, convId: "control", label: "Control lane", role: "control", state: undefined },
+      ] }],
+      decisions: [],
+    }));
+    const fold = rowOf(out, "▸ 2 conversations arrêtées");
+    for (const label of ["Launching lane", "Queued lane", "Waiting pin", "Control lane"]) {
+      expect(rowOf(out, label)).toBeLessThan(fold);
+    }
+    const collapsed = [...paintedRows(out).values()].join("\n");
+    expect(collapsed).not.toContain(unresolved.label);
+    expect(collapsed).not.toContain(exited.label);
+    expect(panel.handleInput(click(25, fold), INPUT).actions).toEqual([]);
+    panel.paint();
+    expect(rowOf(out, unresolved.label)).toBe(fold + 1);
+    expect(rowOf(out, exited.label)).toBe(fold + 2);
+    expect(paintedRows(out).get(fold + 2)).not.toContain("arrêt manuel");
+  });
+
+  it("keeps a stopped pin visible when its live MCP worker has no lazy attachment", async () => {
+    const home = mkdtempSync(join(tmpdir(), "right-panel-"));
+    try {
+      const h2aRoot = join(home, "h2a");
+      const store = join(h2aRoot, "registry");
+      const registryPath = join(home, "registry.json");
+      const cwd = join(home, "src", "orchard");
+      const now = "2026-01-01T00:00:00Z";
+      const convId = "22222222-2222-4222-8222-222222222222";
+      const common = { kind: "local-tmux", cwd, tool: "codex", source: "run", enrolledAt: now, lastSeenAt: now };
+      mkdirSync(store, { recursive: true });
+      writeFileSync(registryPath, JSON.stringify({ version: 1, entries: [
+        { ...common, id: "parent", tmuxSession: "h2a-parent", convId, restorePolicy: "manual" },
+        { ...common, id: "worker", tmuxSession: "h2a-worker", pid: 44007, sessionClass: "background", jobState: "running" },
+      ] }));
+      writeFileSync(join(store, "mcp-delegations.jsonl"), JSON.stringify({
+        version: 1, origin: "mcp:h2a_run", workerTmuxSession: "h2a-worker", workerPid: 44007,
+        delegatorTmuxSession: "h2a-parent", delegatorInstance: "codex:Garden:01", recordedAt: now,
+      }) + "\n");
+      const snapshot = await buildLiveRightPanelSnapshot({
+        home, h2aRoot, env: {}, registryPath, currentSessionId: "", consultationMode: true, trackSources: [],
+        config: { layout: { groups: [{ title: repo.title, open: true, projects: ["orchard"],
+          pinned: [{ convId, label: "Stopped parent", role: "builder" }],
+        }] } },
+        collectNative: async () => ({ complete: true, sessions: [], hosts: [] }),
+        listTmux: async () => ({ known: true, sessions: [{
+          name: "h2a-worker", slug: "worker", profile: "codex", path: cwd, attached: false,
+          tmuxId: "$1", tmuxCreatedAt: "1", tmuxServerPid: "44000", tmuxSocketPath: join(home, "tmux.sock"),
+        }] }),
+        listManagedTmuxPanes: async () => ({ known: true, panes: [] }),
+        unmanagedProbe: { listProcesses: () => [], readUid: () => undefined, readCwd: () => undefined },
+        activeWriterProbes: {
+          listTmuxPanes: async () => ({ known: true, panes: [] }), listProcProcesses: () => [], listClaudeSessions: () => [],
+        },
+      });
+      const workspace = snapshot.workspaces.find((ws) => ws.title === repo.title)!;
+      expect(workspace.pinned?.[0]).toMatchObject({
+        stoppedByOwner: true, delegatedChildren: [{ id: "worker", state: "unavailable", origin: "mcp:h2a_run" }],
+      });
+      expect(workspace.pinned?.[0]?.delegatedChildren?.[0]?.sessionId).toBeUndefined();
+      expect(snapshot.workspaces.flatMap((ws) => ws.sessions).map((session) => session.id)).not.toContain("h2a-worker");
+      const { out, panel } = show(snapshot);
+      const parent = rowOf(out, "Stopped parent");
+      panel.handleInput(click(25, parent), INPUT);
+      panel.handleInput("\x1b[C", INPUT);
+      panel.paint();
+      expect(rowOf(out, "h2a-worker")).toBe(parent + 1);
+    } finally {
+      rmSync(home, { recursive: true });
+    }
+  });
+
+  it("uses the repo scope when selecting the fold in a repo without a conductor", () => {
+    const { out, panel } = show(buildRightPanelSnapshot({
+      groups: [{ ...repo, pinned: [stoppedPin] }],
+      decisions: [{ id: "decision", title: "Orchard decision", kind: "decision", project: "orchard" }],
+      trackItems: [{ id: "item", title: "Orchard item", status: "todo", project: "orchard" }],
+    }));
+    const fold = rowOf(out, "▸ 1 conversation arrêtée");
+    expect(panel.handleInput(click(25, fold), INPUT).actions).toEqual([]);
+    panel.paint();
+    expect(panel.selectedScope()).toEqual({
+      kind: "workspace", label: "orchard", workspace: "orchard", wsIndex: 0, groupKey: "title:Garden",
+    });
+    expect(rowOf(out, "Suivi · orchard")).toBeGreaterThan(fold);
+    expect(rowOf(out, "Orchard decision")).toBeGreaterThan(fold);
+    panel.setBottomView("track");
+    expect(rowOf(out, "Orchard item")).toBeGreaterThan(fold);
+  });
+
+  it("keeps the declared conductor visible when all candidates are stopped", () => {
+    const managerConvId = "declared";
+    const now = "2026-01-01T00:00:00Z";
+    const { pinned } = resolvePinnedRowsForGroup({
+      home: "/example",
+      group: { title: repo.title, projects: ["orchard"], managerConvId, pinned: [
+        { convId: "other", label: "Role-less pin" }, { convId: managerConvId, label: "Declared conductor" },
+      ] },
+      registryEntries: ["other", managerConvId].map((convId) => ({
+        id: convId, convId, tool: "codex", kind: "local-native", cwd: "/example/src/orchard", source: "run",
+        enrolledAt: now, lastSeenAt: now, restorePolicy: "manual",
+      })),
+    });
+    expect(pinned.map(({ role, stoppedByOwner }) => ({ role, stoppedByOwner }))).toEqual([
+      { role: "conductor", stoppedByOwner: true }, { role: "conductor", stoppedByOwner: true },
+    ]);
+    const { out } = show(buildRightPanelSnapshot({
+      groups: [{ ...repo, managerConvId, pinned: [...pinned, stoppedPin] }], decisions: [],
+    }));
+    expect(rowOf(out, "Declared conductor")).toBeLessThan(rowOf(out, "▸ 1 conversation arrêtée"));
+  });
+
+  it.each(["failed", "done", "cancelled"] as const)("folds a parent whose %s child still has a session id", (state) => {
+    const { out } = show(buildRightPanelSnapshot({
+      groups: [{ ...repo, pinned: [{ ...stoppedPin, delegatedChildren: [
+        { id: "child", label: "Finished child", tool: "codex", origin: "h2a-subagent", state, sessionId: "old-session" },
+      ] }] }],
+      decisions: [],
+    }));
+    expect(rowOf(out, "▸ 1 conversation arrêtée")).toBeGreaterThan(0);
+    expect([...paintedRows(out).values()].join("\n")).not.toContain(stoppedPin.label);
+  });
+
+  it("moves the cursor onto the fold when its selected lane stops on refresh", () => {
+    const running = { id: "running", label: stoppedPin.label, project: "orchard", status: "running" } as const;
+    const neighbor = { id: "neighbor", label: "Neighbor lane", project: "orchard", status: "running" } as const;
+    const { out, panel } = show(buildRightPanelSnapshot({
+      groups: [{ ...repo, sessions: [running, neighbor], pinned: [{ ...stoppedPin, sessionId: running.id }] }],
+      decisions: [],
+    }));
+    panel.handleInput(click(25, rowOf(out, stoppedPin.label)), INPUT);
+    expect(panel.selectedScope()?.id).toBe(stoppedPin.convId);
+    panel.setSnapshot(buildRightPanelSnapshot({
+      groups: [{ ...repo, sessions: [neighbor], pinned: [stoppedPin] }], decisions: [],
+    }));
+    expect(panel.selectedScope()?.kind).toBe("workspace");
+    expect(panel.handleInput("\r", INPUT).actions).toEqual([]);
+    panel.paint();
+    expect(rowOf(out, stoppedPin.label)).toBe(rowOf(out, "▾ 1 conversation arrêtée") + 1);
+  });
+});
+
 describe("repo role profiles", () => {
   const oldPin = { convId: "former", label: "Former lead", role: "conductor" };
   const nextPin = { convId: "next", label: "Muse lead", role: "conductor" };
@@ -1333,7 +1514,120 @@ describe("repo role profiles", () => {
     for (const row of resolvePinnedRowsForGroup(options).pinned) expect(row).not.toHaveProperty("enrolledAtMs");
   });
 
-  it("unrelatedFailedWorkerRemainsVisible", () => {
+  it("folds 30 mixed stopped lanes under a live Muse conductor and preserves the fold on refresh", async () => {
+    const home = mkdtempSync(join(tmpdir(), "right-panel-"));
+    try {
+      const registryPath = join(home, "registry.json");
+      const tools = ["claude", "codex", "agy", "vibe"] as const;
+      const lanes = Array.from({ length: 30 }, (_, index) => {
+        const suffix = String(index).padStart(2, "0");
+        return {
+          id: `h2a-stopped-${suffix}`, convId: `11111111-1111-4111-8111-${suffix.padStart(12, "0")}`,
+          label: `Stopped lane ${suffix}`, tool: tools[index % tools.length]!,
+          kind: "local-native", cwd: join(home, "src", "orchard"), source: "run", sessionClass: "human",
+          enrolledAt: "2026-01-01T00:00:00Z", lastSeenAt: "2026-01-01T00:00:00Z", restorePolicy: "manual",
+        } satisfies RegistryEntry;
+      });
+      const registry = JSON.stringify({ version: 1, entries: lanes });
+      writeFileSync(registryPath, registry);
+      const pinned = lanes.slice(0, 12).map(({ convId, label }) => ({ convId, label, role: "builder" }));
+      const refresh = async (): Promise<RightPanelSnapshot> => {
+        const snapshot = await buildLiveRightPanelSnapshot({
+          currentSessionId: "", home, h2aRoot: join(home, "h2a"), env: {}, registryPath, consultationMode: true,
+          config: { layout: { groups: [{ title: "Garden", projects: ["orchard"], open: true, pinned }] } },
+          collectNative: async () => ({ complete: true, sessions: [], hosts: [] }),
+          listTmux: async () => ({ known: true, sessions: [] }), trackSources: [],
+          activeWriterProbes: {
+            listTmuxPanes: async () => ({ known: true, panes: [] }),
+            listProcProcesses: () => [],
+            listClaudeSessions: () => [],
+          },
+        });
+        const repo = snapshot.workspaces.find((ws) => ws.title === "Garden")!;
+        return { ...snapshot, workspaces: [{ ...repo, sessions: [{ ...live, tool: "muse" }, ...repo.sessions] }] };
+      };
+      const out = new FakeOut();
+      out.columns = 180;
+      out.rows = 100;
+      const panel = new RightPanelController({
+        stdout: out, snapshot: await refresh(), width: 68, side: "left", consultationMode: true,
+        clickActivates: true, isStatusBarActive: () => false,
+      });
+      panel.setOpen(true, { focus: true });
+      panel.paint();
+      const owner = rowOf(out, "orchard · Muse lead");
+      const fold = rowOf(out, "▸ 30 conversations arrêtées");
+      expect(fold).toBe(owner + 1);
+      const collapsed = [...paintedRows(out).values()].join("\n");
+      expect(collapsed).not.toContain("Stopped lane");
+      expect(collapsed.match(/conversations arrêtées/g)).toHaveLength(1);
+      expect(panel.handleInput(click(25, fold), INPUT).actions).toEqual([]);
+      panel.paint();
+      expect(rowOf(out, "Stopped lane 00")).toBe(fold + 1);
+      panel.setSnapshot(await refresh());
+      expect(rowOf(out, "▾ 30 conversations arrêtées")).toBe(fold);
+      for (const [index, lane] of lanes.entries()) {
+        const row = rowOf(out, lane.label);
+        expect(row).toBeGreaterThan(fold);
+        expect(panel.handleInput(click(25, row), INPUT).actions).toContainEqual(expect.objectContaining(
+          index < pinned.length
+            ? { type: "activate-pinned-session", convId: lane.convId }
+            : { type: "activate-session", sessionId: lane.id },
+        ));
+      }
+      expect(readFileSync(registryPath, "utf8")).toBe(registry);
+    } finally {
+      rmSync(home, { recursive: true });
+    }
+  });
+
+  it("keeps active children, waiting rows, controls, and relaunchable failed conductors above the stopped fold", () => {
+    const child = {
+      id: "running-child", label: "Running child", tool: "codex", origin: "h2a-subagent", state: "running",
+    } satisfies RightPanelDelegatedChild;
+    const out = new FakeOut();
+    out.columns = 180;
+    const snapshot = buildRightPanelSnapshot({
+      groups: [{ title: "Garden", members: ["orchard"], sessions: [
+        live,
+        { id: "waiting", label: "Waiting lane", project: "orchard", status: "waiting" },
+        { id: "live-paused", label: "Live paused lane", project: "orchard", status: "paused" },
+        { id: "parent", label: "Stopped parent", project: "orchard", status: "paused", stoppedByOwner: true,
+          delegatedChildren: [child] },
+        { id: "extra-parent", label: "Extra parent", project: "orchard", status: "paused", stoppedByOwner: true,
+          extraRows: [{ id: "child-row", text: "Active child row" }] },
+      ], pinned: [
+        { convId: "ended-parent", label: "Ended parent", project: "orchard", state: "ended",
+          delegatedChildren: [{ ...child, id: "waiting-child", label: "Waiting child", state: "pending" }] },
+        { convId: "control", label: "Stopped control", project: "orchard", role: "control", state: "ended" },
+        { convId: "failed", label: "Relaunchable lead", project: "orchard", role: "conductor", state: "failed",
+          relaunch: { args: ["run", "claude"], env: [], cwd: "/src/orchard" } },
+        { convId: "finished", label: "Finished lane", project: "orchard", state: "ended",
+          delegatedChildren: [{ ...child, state: "done" }] },
+      ] }],
+      decisions: [],
+    });
+    const panel = new RightPanelController({
+      stdout: out, snapshot, width: 68, side: "left", consultationMode: true,
+      clickActivates: true, isStatusBarActive: () => false,
+    });
+    panel.setOpen(true, { focus: true });
+    panel.paint();
+    const fold = rowOf(out, "▸ 1 conversation arrêtée");
+    for (const label of ["Waiting lane", "Live paused lane", "Stopped control", "Relaunchable lead", "Active child row"]) {
+      expect(rowOf(out, label)).toBeLessThan(fold);
+    }
+    for (const [parent, worker] of [["Stopped parent", "Running child"], ["Ended parent", "Waiting child"]] as const) {
+      const row = rowOf(out, parent);
+      expect(row).toBeLessThan(fold);
+      panel.handleInput(click(25, row), INPUT);
+      panel.handleInput("\x1b[C", INPUT);
+      panel.paint();
+      expect(rowOf(out, worker)).toBe(row + 1);
+    }
+  });
+
+  it("folds the unrelated failed worker and preserves the former lead fold", () => {
     const dir = mkdtempSync(join(tmpdir(), "garden-"));
     try {
       const configPath = join(dir, "config.json");
@@ -1348,7 +1642,10 @@ describe("repo role profiles", () => {
         const [former, next] = resolvePinnedRowsForGroup({
           ...options, group: { ...group, title }, registryEntries, paneReceipts,
         }).pinned;
-        const failed = { ...former!, state: "failed" as const, code: "exit-nonzero" };
+        const failed = {
+          ...former!, state: "failed" as const, code: "exit-nonzero",
+          relaunch: { args: ["run", "claude"], env: [], cwd: runs[0]!.cwd },
+        };
         const out = new FakeOut();
         out.columns = 180;
         const snapshot = buildRightPanelSnapshot({
@@ -1366,7 +1663,8 @@ describe("repo role profiles", () => {
         panel.setOpen(true, { focus: true });
         panel.paint();
         const screen = [...paintedRows(out).values()].join("\n");
-        expect(screen).toContain("Failed worker");
+        expect(screen).not.toContain("Failed worker");
+        expect(screen).toContain("▸ 1 conversation arrêtée");
         expect(screen).toContain("Older lead");
         return { out, panel, screen };
       };
@@ -1376,6 +1674,10 @@ describe("repo role profiles", () => {
       expect(panel.handleInput(click(25, fold), INPUT).actions).toEqual([]);
       panel.paint();
       expect(rowOf(out, "Former lead")).toBeGreaterThan(fold);
+      const stoppedFold = rowOf(out, "▸ 1 conversation arrêtée");
+      expect(panel.handleInput(click(25, stoppedFold), INPUT).actions).toEqual([]);
+      panel.paint();
+      expect(rowOf(out, "Failed worker")).toBeGreaterThan(stoppedFold);
       expect(show([]).screen).toContain("Former lead");
       expect(show(receipts, runs, "Elsewhere").screen).toContain("Former lead");
       for (const index of [0, 1]) for (const change of [{ id: "other" }, { cwd: "/other" }]) {
@@ -1428,6 +1730,10 @@ describe("repo role profiles", () => {
     });
     panel.setOpen(true, { focus: true });
     panel.paint();
+    const fold = rowOf(out, "▸ 1 conversation arrêtée");
+    expect([...paintedRows(out).values()].join("\n")).not.toContain("Previous lead");
+    expect(panel.handleInput(click(25, fold), INPUT).actions).toEqual([]);
+    panel.paint();
     const rows = paintedRows(out);
     const owner = rowOf(out, "orchard · Current lead");
     const previous = rowOf(out, "Previous lead");
@@ -1435,6 +1741,7 @@ describe("repo role profiles", () => {
     const featureOwner = rowOf(out, "orchard/feature · Feature lead");
     expect([...rows.values()].filter((row) => row.includes("orchard · "))).toEqual([rows.get(owner)]);
     expect(previous).toBeGreaterThan(owner);
+    expect(previous).toBeGreaterThan(fold);
     expect(rows.get(previous)).toContain("ancienne conversation");
     expect(rootLane).toBeGreaterThan(owner);
     expect(featureOwner).toBeGreaterThan(rootLane);

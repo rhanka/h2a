@@ -1143,7 +1143,7 @@ describe("main", () => {
         expect.any(Array),
         "proj",
         undefined,
-        { attachedTerminal: true, sessionClass: "background", refuseExisting: true },
+        { attachedTerminal: true, sessionClass: "background", refuseExisting: true, refreshDisplayEnv: true },
       );
       const err = stderrWrite.mock.calls.map((call) => String(call[0])).join("");
       expect(err).toContain("h2a resume proj --attach");
