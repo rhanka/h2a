@@ -65,6 +65,7 @@ import {
   type LaunchContext,
 } from "./launch-context.js";
 import { SESSION_CLASS_ENV, type SessionClass } from "./session-class.js";
+import { refreshInteractiveDisplayEnv } from "./interactive-display-env.js";
 import { PROVIDER_ACCOUNT_ADAPTERS } from "./lane-account-adapters.js";
 import { recordInjectionBestEffort } from "./injection-ledger.js";
 import {
@@ -667,6 +668,13 @@ export function tmuxEnvironmentArgs(sessionClass?: SessionClass): string[] {
   // list carries the session marker.
   if (sessionClass) args.push("-e", `${SESSION_CLASS_ENV}=${sessionClass}`);
   return args;
+}
+
+function tmuxDisplayEnvironmentArgs(sessionClass: SessionClass | undefined): string[] {
+  const displayEnv: NodeJS.ProcessEnv = {};
+  // tmux already inherits its own environment. Pass only fresh overrides.
+  refreshInteractiveDisplayEnv(displayEnv, sessionClass === "human", { sync: true });
+  return Object.entries(displayEnv).flatMap(([key, value]) => ["-e", `${key}=${value}`]);
 }
 
 function anthopicEnvUnsetCommandPrefix(): string[] {
@@ -1439,6 +1447,7 @@ export function respawnLocalSessionPane(
       "respawn-pane", "-k", "-t", agentPane, "-c", effectiveCwd,
       ...(isAgy ? ["-e", `PWD=${effectiveCwd}`] : []),
       ...tmuxEnvironmentArgs(sessionClass),
+      ...tmuxDisplayEnvironmentArgs(sessionClass),
       ...tmuxTempEnvironmentArgs(effectiveCwd, session),
       ...agentCommand,
     ],
@@ -1533,6 +1542,7 @@ export function startLocalSession(
         "#{pane_id}",
         ...(isAgy ? ["-e", `PWD=${effectiveCwd}`] : []),
         ...tmuxEnvironmentArgs(sessionClass),
+        ...(!attachedTerminal ? tmuxDisplayEnvironmentArgs(sessionClass) : []),
         ...tmuxTempEnvironmentArgs(effectiveCwd, name),
         ...(exitRecordDir ? ["-e", `H2A_EXIT_RECORD_DIR=${exitRecordDir}`] : []),
         "-s",
@@ -1584,6 +1594,7 @@ export function startLocalSession(
           effectiveCwd,
           ...(isAgy ? ["-e", `PWD=${effectiveCwd}`] : []),
           ...tmuxEnvironmentArgs(sessionClass),
+          ...tmuxDisplayEnvironmentArgs(sessionClass),
           ...tmuxTempEnvironmentArgs(effectiveCwd, name),
           ...agentCommand,
         ],

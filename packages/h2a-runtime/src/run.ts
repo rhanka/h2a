@@ -5,6 +5,7 @@ import {
 } from "./protocol-local.js";
 
 import { scrubCallerSessionEnv } from "./caller-session-env.js";
+import { refreshInteractiveDisplayEnv } from "./interactive-display-env.js";
 import { resolveProfile, withResume, type ProfileConfig } from "./profiles.js";
 import { nodePtySpawner, type PtyHandle, type PtySpawner } from "./pty.js";
 import { publishAttachReset } from "./native-terminal/attach-recovery.js";
@@ -112,6 +113,10 @@ export async function run(options: RunOptions): Promise<RunResult> {
   }
   // Caller-session markers never reach the launched CLI (caller-session-env.ts).
   scrubCallerSessionEnv(childEnv, options.profile);
+  await refreshInteractiveDisplayEnv(
+    childEnv,
+    options.env === undefined && stdin.isTTY === true && stdout.isTTY === true,
+  );
 
   const handle = spawner({
     command: profile.command,
