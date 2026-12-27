@@ -7683,19 +7683,19 @@ describe("pane copy fix: the session zone gestures, end to end in the station", 
   });
 
   /** The history view, one screen up: 80 numbered lines, two links after the 35th. */
-  const inHistory = (setup = ""): { h: Harness; api: FakeSession; actions: () => string[]; open: Step[] } => {
+  const inHistory = (setup = "", statusBar = false, linkLines?: string): { h: Harness; api: FakeSession; actions: () => string[]; open: Step[] } => {
     const h = new Harness({
       tty: true,
       columns: 120,
       rows: 30,
       statusBar: (stdout, id) =>
-        createNativeStatusBar(id, stdout as unknown as NodeJS.WriteStream, () => 0, { enabled: false }),
+        createNativeStatusBar(id, stdout as unknown as NodeJS.WriteStream, () => 0, { enabled: statusBar }),
     });
     const api = h.fleet.session("h2a-api");
     const url = `https://example.org/${"segment/".repeat(10)}fin?x=1`;
     let lines = "";
     for (let i = 1; i <= 35; i += 1) lines += `gel ligne ${String(i).padStart(3, "0")}\r\n`;
-    lines += `voir ${url}\r\nPR \x1b]8;id=pr;https://example.com/pull/42\x1b\\#42\x1b]8;;\x1b\\ ok\r\n`;
+    lines += linkLines ?? `voir ${url}\r\nPR \x1b]8;id=pr;https://example.com/pull/42\x1b\\#42\x1b]8;;\x1b\\ ok\r\n`;
     for (let i = 36; i <= 80; i += 1) lines += `gel ligne ${String(i).padStart(3, "0")}\r\n`;
     return {
       h,
@@ -7824,6 +7824,145 @@ describe("pane copy fix: the session zone gestures, end to end in the station", 
       () => {
         expect(h.copied).toEqual(["gel ligne 020"]);
         expect(actions()).toEqual(["open"]);
+      },
+    );
+    await h.run();
+    expect(api.writes).toEqual([]);
+  });
+
+  it("routes panel wheels and a separator gesture without moving or closing history", async () => {
+    const { h, api, actions, open } = inHistory();
+    h.step(
+      ...open,
+      (x) => {
+        const row = frozenRow(x, "gel ligne 045");
+        x.stdin.type(SGRM(65, 5, 5));
+        expect(frozenRow(x, "gel ligne 045")).toBe(row);
+        x.stdin.type(SGRM(0, 32, 5) + SGRM(32, 36, 5) + SGRM(0, 36, 5, true));
+        expect(actions()).toEqual(["open"]);
+      },
+      tick,
+      (x) => {
+        expect(x.persisted().state.panelWidth).toBe(36);
+        x.stdin.type(clickPanel(x, "[-] [+]", "[-]"));
+        expect(x.persisted().state.panelWidth).toBe(32);
+        expect(actions()).toEqual(["open"]);
+      },
+    );
+    await h.run();
+    expect(api.writes).toEqual([]);
+  });
+
+  it.each([66, 67])("keeps the viewport on the same rows for horizontal wheel button %d", async (button) => {
+    const { h, api, actions, open } = inHistory();
+    h.step(
+      ...open,
+      (x) => {
+        const row = frozenRow(x, "gel ligne 045");
+        x.stdin.type(SGRM(button, X0 + 5, 5));
+        expect(frozenRow(x, "gel ligne 045")).toBe(row);
+        expect(actions()).toEqual(["open"]);
+      },
+    );
+    await h.run();
+    expect(api.writes).toEqual([]);
+  });
+
+  it.each(["q", SGRM(64, X0 + 5, 5)])("ends selection motion before handling %j", async (input) => {
+    const { h, api, open } = inHistory();
+    h.step(
+      ...open,
+      (x) => {
+        x.stdin.type(SGRM(0, X0 + 1, 5) + SGRM(32, X0 + 8, 5));
+        const since = x.stdout.mark();
+        x.stdin.type(input);
+        expect(x.stdout.since(since)).toContain("\x1b[?1002l\x1b[?1000h");
+        x.stdin.type(SGRM(0, X0 + 8, 5, true));
+        expect(x.copied).toEqual([]);
+      },
+    );
+    await h.run();
+    expect(api.writes).toEqual([]);
+  });
+
+  it("consumes the separate release of a footer press and preserves its trailing input", async () => {
+    const { h, api, actions, open } = inHistory("\x1b[?1002h\x1b[?1006h");
+    open[3] = (x) => x.stdin.type("\x1b[5~");
+    h.step(
+      ...open,
+      (x) => x.stdin.type(SGRM(0, X0 + 5, 30)),
+      (x) => {
+        expect(actions()).toEqual(["open", "close"]);
+        x.stdin.type(SGRM(32, X0 + 5, 29) + SGRM(0, X0 + 5, 29, true) + "live");
+      },
+      tick,
+    );
+    await h.run();
+    expect(api.writes.join("")).toBe("live");
+  });
+
+  it("forwards the original bytes after the wheel reaches live in the same chunk", async () => {
+    const { h, api, actions, open } = inHistory();
+    h.step(
+      ...open,
+      (x) => x.stdin.type(SGRM(65, X0 + 5, 5).repeat(11) + "qé"),
+      tick,
+      () => expect(actions()).toEqual(["open", "close"]),
+    );
+    await h.run();
+    expect(api.writes.join("")).toBe("qé");
+  });
+
+  it("holds fragmented focus and mouse reports in history", async () => {
+    const { h, api, actions, open } = inHistory("\x1b[?1004h");
+    h.step(
+      ...open,
+      (x) => {
+        const row = frozenRow(x, "gel ligne 045");
+        for (const byte of "\x1b[O" + SGRM(0, X0, row) + SGRM(0, X0 + 12, row, true)) {
+          x.stdin.type(byte);
+          expect(actions()).toEqual(["open"]);
+        }
+        expect(x.copied).toEqual(["gel ligne 045"]);
+      },
+      tick,
+      () => expect(api.writes.join("")).toBe("\x1b[O"),
+    );
+    await h.run();
+  });
+
+  it("opens a collapsed panel through the status bar marker while history stays open", async () => {
+    const { h, api, actions, open } = inHistory("", true);
+    h.step(
+      ...open,
+      (x) => x.stdin.type(pressAt(2, 30)),
+      tick,
+      () => expect(api.resizes.at(-1)).toMatchObject({ cols: 119, rows: 29 }),
+      (x) => x.stdin.type(pressAt(2, 30)),
+      tick,
+      () => {
+        expect(api.resizes.at(-1)).toMatchObject({ cols: 88, rows: 29 });
+        expect(actions()).toEqual(["open"]);
+      },
+    );
+    await h.run();
+  });
+
+  it("opens the clicked URL even when identical text ends another row at the viewport edge", async () => {
+    const url = "https://a.io/12";
+    const edge = "edge ".padEnd(88 - url.length) + url;
+    const { h, api, open } = inHistory("", false, `first ${url}\r\n${edge}\r\n34/fin\r\n`);
+    const ctrlClick = (col: number, row: number): string => SGRM(16, col, row) + SGRM(16, col, row, true);
+    h.step(
+      ...open,
+      (x) => {
+        const row = frozenRow(x, edge);
+        x.stdin.type(ctrlClick(X0 + 87, row));
+        x.stdin.type("k".repeat(29 - row));
+        expect(frozenRow(x, edge)).toBe(29);
+        x.stdin.type(ctrlClick(X0 + 7, 28));
+        x.stdin.type(ctrlClick(X0 + 87, 29));
+        expect(x.opened).toEqual([url, url, url]);
       },
     );
     await h.run();
