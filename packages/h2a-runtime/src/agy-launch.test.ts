@@ -25,6 +25,11 @@ vi.mock("./onboarding-core.js", async original => ({
   inspectAgyAgentsSliceSync: () => ({ ok: true }),
   withAgyStartQueueSync: (start: () => { result: unknown }) => start().result,
 }));
+vi.mock("./run-trust.js", async original => ({
+  ...await original<typeof import("./run-trust.js")>(),
+  // The fixture already trusts the workspace. Keep the real trust checks and skip the mutation lock.
+  ensureRunWorkspaceTrustSync: () => undefined,
+}));
 vi.mock("./launch-guard.js", () => ({ startLaunchGuard: () => ({ stop: fake.stop, complete: fake.complete }) }));
 vi.mock("./registry.js", async original => ({...await original<object>(), enrollFromRun: vi.fn()}));
 vi.mock("./prompt-delivery.js", async original => ({...await original<object>(), deliverInitialPrompt: fake.delivery}));
