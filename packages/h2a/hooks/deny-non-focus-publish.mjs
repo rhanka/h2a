@@ -9,7 +9,7 @@
  * reaches the artifact host.
  */
 import process from "node:process";
-import { MAX_STDIN_BYTES, isFocusBuild, readPage } from "./focus-provenance.mjs";
+import { MAX_STDIN_BYTES, isFocusBuild, otherBuildVersion, readPage } from "./focus-provenance.mjs";
 
 const HTML = /\.html?$/i;
 const PAYLOADS = ["mcp__claude-artifacts__publish_files", "mcp__claude-artifacts__publish_version", "mcp__claude-artifacts__edit_version"];
@@ -86,7 +86,15 @@ const unreadable = unsheets.find((page) => page.html === undefined);
 if (unreadable) {
   deny(`Blocked artifact publish: ${unreadable.label} cannot be read (${unreadable.reason}). Build the page with h2a_focus_build first.`);
 }
-if (!unsheets.every((page) => isFocusBuild(page.html))) {
+const refused = unsheets.find((page) => !isFocusBuild(page.html));
+if (refused) {
+  const versions = otherBuildVersion(refused.html);
+  if (versions) {
+    deny(
+      `Blocked artifact publish: this page says it was built by h2a ${versions.page}, but the h2a plugin of Claude is ${versions.shipped}. ` +
+      "It cannot be checked. Update the h2a plugin to the installed h2a version, relaunch this session, then publish again.",
+    );
+  }
   deny(
     "Blocked artifact publish: this page is not a Focus build. Decision dossiers and reports are published only from a Focus build " +
     "(build with h2a_focus_build, see the decision-dossier skill); hand-written HTML is refused.",
