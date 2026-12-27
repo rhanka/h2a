@@ -4,6 +4,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 
 const REFRESH_MS = 30_000;
+const UNLISTED_RETENTION_MS = 5 * 60_000;
 const WORKERS = 4;
 const REPO_TIMEOUT_MS = 5_000;
 const batchTimeout = (count: number, timeout: number): number =>
@@ -182,6 +183,7 @@ export class ConductorSeatCache {
   readonly #paths = new Map<string, { repo?: Repo; attemptedAt: number }>();
   readonly #attempts = new Map<string, number>();
   readonly #values = new Map<string, Observation>();
+  readonly #unlistedSince = new Map<string, number>();
   #listedPaths: ReadonlySet<string> = new Set();
   #pending = false;
 
@@ -197,14 +199,24 @@ export class ConductorSeatCache {
     return { value: observation.value, stale: observation.stale };
   }
 
-  #pruneRepos(): void {
+  #pruneRepos(now: number): void {
     // A newly listed path may be another worktree of a cached repository.
-    if (this.#paths.size < this.#listedPaths.size) return;
+    const allPathsResolved = this.#paths.size === this.#listedPaths.size;
     const keys = new Set([...this.#paths.values()].map(entry => entry.repo?.key));
     for (const key of this.#attempts.keys()) {
-      if (keys.has(key)) continue;
+      if (keys.has(key)) {
+        this.#unlistedSince.delete(key);
+        continue;
+      }
+      const unlistedSince = this.#unlistedSince.get(key);
+      if (unlistedSince === undefined) {
+        if (allPathsResolved) this.#unlistedSince.set(key, now);
+        continue;
+      }
+      if (now - unlistedSince < UNLISTED_RETENTION_MS) continue;
       this.#attempts.delete(key);
       this.#values.delete(key);
+      this.#unlistedSince.delete(key);
     }
   }
 
@@ -215,20 +227,18 @@ export class ConductorSeatCache {
     if (signal?.aborted) return;
     this.#listedPaths = paths;
     for (const path of this.#paths.keys()) if (!paths.has(path)) this.#paths.delete(path);
+    this.#pruneRepos(now());
     if (this.#pending) return;
     if (![...paths].some(path => {
       const entry = this.#paths.get(path);
       return !entry || now() - entry.attemptedAt >= REFRESH_MS ||
         (entry.repo && now() - (this.#attempts.get(entry.repo.key) ?? -Infinity) >= REFRESH_MS);
-    })) {
-      this.#pruneRepos();
-      return;
-    }
+    })) return;
 
     this.#pending = true;
     setImmediate(() => {
       void this.#refresh(paths, bindings, now, signal).finally(() => {
-        this.#pruneRepos();
+        this.#pruneRepos(now());
         this.#pending = false;
       });
     });
@@ -260,7 +270,7 @@ export class ConductorSeatCache {
 
     const repos = new Map<string, Repo>();
     for (const { repo } of this.#paths.values()) if (repo) repos.set(repo.key, repo);
-    this.#pruneRepos();
+    this.#pruneRepos(now());
     const due = [...repos.values()].filter(({ key }) => now() - (this.#attempts.get(key) ?? -Infinity) >= REFRESH_MS);
     if (due.length === 0 || signal?.aborted) return;
     for (const { key } of due) this.#attempts.set(key, now());

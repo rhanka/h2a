@@ -1797,6 +1797,110 @@ describe("repo role profiles", () => {
     );
   });
 
+  it.each([
+    { name: "stopped conductor pin", project: "radar", alias: join(tmpdir(), "panel-fixture", "src/radar/.claude/worktrees/x") },
+    { name: "scoped worker lane", project: "h2a", alias: "h2a/tmp/worktrees/y" },
+    { name: "same-name member directory", project: "radar", alias: "radar/radar" },
+  ])("draws one repository head for a $name", ({ name, project, alias }) => {
+    const out = new FakeOut();
+    out.columns = 180;
+    const seat = { project, workspace: project, conductor: null, stale: false, projectAliases: [alias] };
+    const snapshot = buildRightPanelSnapshot({
+      groups: [{
+        title: "Portfolio", members: name === "same-name member directory" ? [project, alias] : [project],
+        conductorSeats: [seat],
+        pinned: name === "stopped conductor pin" ? [{
+          convId: "old", label: "Stopped lead", role: "conductor", stoppedByOwner: true, project: alias, workspace: project,
+        }] : [],
+        sessions: name === "scoped worker lane" ? [{
+          id: "worker", label: "Worker lane", project: alias, scope: `${alias}/task`, status: "running",
+        }] : [],
+      }],
+      decisions: [],
+    });
+    const panel = new RightPanelController({
+      stdout: out, snapshot, width: 68, side: "left", consultationMode: true, isStatusBarActive: () => false,
+    });
+    panel.setOpen(true, { focus: true });
+    panel.paint();
+    const head = rowOf(out, `${project} · conducteur inconnu`);
+    const footer = rowOf(out, "[Décisions]");
+    const tree = [...paintedRows(out)].filter(([row]) => row < footer);
+    if (name === "stopped conductor pin") {
+      expect(rowOf(out, "Stopped lead")).toBe(head + 1);
+      expect(tree.some(([, line]) => line.includes("radar · Stopped lead"))).toBe(false);
+    } else if (name === "scoped worker lane") {
+      expect(rowOf(out, "Worker lane")).toBe(head + 1);
+      const before = out.chunks.length;
+      expect(panel.handleInput(click(3, head), INPUT).actions).toContainEqual(
+        expect.objectContaining({ type: "toggle-workspace", workspace: project, expanded: false }),
+      );
+      panel.paint();
+      expect([...paintedRows(out, before).values()].some(line => line.includes("Worker lane"))).toBe(false);
+    } else {
+      expect(tree.filter(([, line]) => /\bradar(?: · conducteur inconnu)?\s*$/.test(line)))
+        .toEqual([[head, paintedRows(out).get(head)]]);
+    }
+  });
+
+  it.each([false, true])("keeps a placed pin in its project when its cwd drifts (holds the other seat: %s)", (holdsSeat) => {
+    const out = new FakeOut();
+    out.columns = 180;
+    const snapshot = buildRightPanelSnapshot({
+      groups: [{
+        title: "Portfolio", members: ["orchard", "garden"],
+        conductorSeats: [
+          { project: "orchard", workspace: "orchard", conductor: null, stale: false },
+          {
+            project: "garden", workspace: "garden", stale: false, cwdSessionIds: ["drifted"],
+            ...(holdsSeat ? { conductor: "agent:surch:garden", sessionId: "drifted" } : { conductor: null }),
+          },
+        ],
+        pinned: [{ convId: "pin", label: "Placed pin", project: "orchard", sessionId: "drifted" }],
+        sessions: [{
+          id: "drifted", label: "Live lane", project: "garden", workspace: "garden", scope: "garden/lane", status: "running",
+        }],
+      }],
+      decisions: [],
+    });
+    const panel = new RightPanelController({
+      stdout: out, snapshot, width: 68, side: "left", consultationMode: true, isStatusBarActive: () => false,
+    });
+    panel.setOpen(true, { focus: true });
+    panel.paint();
+    expect(rowOf(out, "Placed pin")).toBe(rowOf(out, "orchard · conducteur inconnu") + 1);
+    expect(rowOf(out, "Placed pin")).toBeLessThan(rowOf(out, holdsSeat ? "garden · Live lane" : "garden · conducteur inconnu"));
+  });
+
+  it("keeps the elected conductor pin under an unknown seat and folds other stopped pins", () => {
+    const out = new FakeOut();
+    out.columns = 180;
+    const snapshot = buildRightPanelSnapshot({
+      groups: [{
+        title: "Portfolio", members: ["orchard"], managerConvId: "old",
+        conductorSeats: [{ project: "orchard", workspace: "orchard", conductor: null, stale: false }],
+        workspaceAssignments: [{ targetWorkspaceId: "orchard", agentRef: "lead", assignmentRef: "lead" }],
+        pinned: [
+          { convId: "old", label: "Older lead", role: "conductor", project: "orchard" },
+          { convId: "lead", label: "Assigned lead", role: "conductor", project: "orchard" },
+        ],
+        sessions: [],
+      }],
+      decisions: [],
+    });
+    const panel = new RightPanelController({
+      stdout: out, snapshot, width: 68, side: "left", consultationMode: true, isStatusBarActive: () => false,
+    });
+    panel.setOpen(true, { focus: true });
+    panel.paint();
+    expect(rowOf(out, "Assigned lead")).toBe(rowOf(out, "orchard · conducteur inconnu") + 1);
+    expect([...paintedRows(out).values()].join("\n")).not.toContain("Older lead");
+    const fold = rowOf(out, "▸ 1 conversation arrêtée");
+    panel.handleInput(click(25, fold), INPUT);
+    panel.paint();
+    expect(rowOf(out, "Older lead")).toBe(fold + 1);
+  });
+
   it("draws and activates both repository holders when their display names collide", () => {
     const out = new FakeOut();
     out.columns = 180;
