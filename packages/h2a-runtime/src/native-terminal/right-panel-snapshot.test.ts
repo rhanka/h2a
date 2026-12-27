@@ -1,7 +1,7 @@
 import { execFile as execFileCb } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -139,6 +139,7 @@ it.each([false, true])("projects one seat for two worktrees without waiting for 
   const snapshot = await fixture.snapshot();
   expect(projectedSeats(snapshot)).toEqual([{
     project: "orchard", workspace: "orchard", conductor: fixture.conductor, sessionId: fixture.terminal, stale: false,
+    projectAliases: ["fruit", "seed"],
   }]);
   const holder = snapshot.workspaces.flatMap((group) => group.sessions).find((row) => row.id === fixture.terminal);
   expect(holder).toMatchObject({ id: fixture.terminal });
@@ -176,6 +177,7 @@ it("retains the last known holder across a timeout and rate limits retries", asy
   await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(2));
   expect(projectedSeats(await fixture.snapshot(31_000))).toEqual([{
     project: "orchard", workspace: "orchard", conductor: fixture.conductor, sessionId: fixture.terminal, stale: true,
+    projectAliases: ["fruit", "seed"],
   }]);
   expect(read).toHaveBeenCalledTimes(2);
 });
@@ -226,6 +228,30 @@ it("projects distinct checkout seats and repeats a shared holder across open and
   expect(seatsFor("Closed garden")).toEqual([parent]);
 });
 
+it("projects the same repository seat for checkout, subdirectory and linked-worktree projects", async () => {
+  const read = vi.fn<ConductorSeatReader>(async (_root, paths) => paths.map(() => ({ conductor: null, reason: "vacant" })));
+  const projects = ["radar", "radar/radar", "radar/.claude/worktrees/x", "radar/tmp/worktrees/y"];
+  const fixture = conductorFixture(read, false, [{ title: "Radar", projects, open: true }]);
+  const src = dirname(fixture.path);
+  const common = join(src, "radar", ".git");
+  mkdirSync(join(src, "radar", "radar"), { recursive: true });
+  for (const project of projects.slice(2)) {
+    const checkout = join(src, project);
+    const gitDir = join(common, "worktrees", basename(project));
+    mkdirSync(checkout, { recursive: true });
+    mkdirSync(gitDir, { recursive: true });
+    writeFileSync(join(checkout, ".git"), `gitdir: ${gitDir}\n`);
+    writeFileSync(join(gitDir, "commondir"), "../..\n");
+  }
+  await fixture.snapshot();
+  await vi.waitFor(() => expect(read).toHaveBeenCalledOnce());
+  const { workspaces } = await fixture.snapshot();
+  expect(workspaces.find(group => group.title === "Radar")?.conductorSeats).toEqual([{
+    project: "radar", workspace: "radar", conductor: null, stale: false,
+    projectAliases: projects.slice(1),
+  }]);
+});
+
 it("uses the live seat clock and waits 30 seconds from batch completion with fixed snapshot time", async () => {
   let finish!: (values: readonly ConductorSeat[]) => void;
   const read = vi.fn<ConductorSeatReader>()
@@ -274,7 +300,7 @@ it("aborts a running seat reader when the panel stops", async () => {
   expect(childSignal.aborted).toBe(true);
 });
 
-it("purges unlisted paths and keeps a repository cached while its subfolder is still listed", async () => {
+it("purges unlisted paths and retains an unlisted repository observation for five minutes", async () => {
   const root = makeTempDir("h2a-panel-seat-prune-");
   const checkout = join(root, "orchard");
   const subfolder = join(checkout, "subfolder");
@@ -290,8 +316,18 @@ it("purges unlisted paths and keeps a repository cached while its subfolder is s
   expect(cache.observe(key)?.value.conductor).toBe("agent:surch:orchard");
   cache.refresh(new Set(), [], () => 0);
   expect(cache.repo(subfolder)).toBeUndefined();
+  expect(cache.observe(key)?.value.conductor).toBe("agent:surch:orchard");
+  cache.refresh(new Set([subfolder]), [], () => 10_000);
+  await vi.waitFor(() => expect(cache.repo(subfolder)?.key).toBe(key));
+  await new Promise<void>(resolve => setImmediate(resolve));
+  expect(cache.observe(key)?.value.conductor).toBe("agent:surch:orchard");
+  expect(read).toHaveBeenCalledOnce();
+  cache.refresh(new Set(), [], () => 10_000);
+  cache.refresh(new Set(), [], () => 309_999);
+  expect(cache.observe(key)?.value.conductor).toBe("agent:surch:orchard");
+  cache.refresh(new Set(), [], () => 310_000);
   expect(cache.observe(key)).toBeUndefined();
-  cache.refresh(new Set([checkout]), [], () => 0);
+  cache.refresh(new Set([checkout]), [], () => 310_000);
   await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(2));
 });
 
