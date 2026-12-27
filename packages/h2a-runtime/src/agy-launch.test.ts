@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const fake = vi.hoisted(() => ({
   start: vi.fn(), headless: vi.fn(), pid: vi.fn(), stop: vi.fn(), complete: vi.fn(),
   delivery: vi.fn(), central: vi.fn(), sidecar: vi.fn(), hostCommand: vi.fn(),
+  refreshPaneConvId: vi.fn(),
   // The fake host's own state: a session is released only when its stop really
   // kills it, so a stop that merely *claims* success stays detectable.
   released: false, stopReleased: true, stopOk: true, created: false, hostUnknown: false,
@@ -32,6 +33,10 @@ vi.mock("./run-trust.js", async original => ({
 }));
 vi.mock("./launch-guard.js", () => ({ startLaunchGuard: () => ({ stop: fake.stop, complete: fake.complete }) }));
 vi.mock("./registry.js", async original => ({...await original<object>(), enrollFromRun: vi.fn()}));
+vi.mock("./pane-session.js", async original => ({
+  ...await original<typeof import("./pane-session.js")>(),
+  refreshPaneConvId: fake.refreshPaneConvId,
+}));
 vi.mock("./prompt-delivery.js", async original => ({...await original<object>(), deliverInitialPrompt: fake.delivery}));
 vi.mock("./tmux.js", async original => ({
   ...await original<object>(), tmuxAvailable: () => true, existingLocalSessionSlugs: () => [],
@@ -109,6 +114,7 @@ beforeEach(() => {
   fake.complete.mockReset();
   fake.central.mockReset();
   fake.sidecar.mockReset();
+  fake.refreshPaneConvId.mockReset().mockReturnValue({ state: "unknown", reason: "fixture log not open yet" });
   fake.delivery.mockReset().mockReturnValue({state:"provider-blocked",reason:"quota",capture:diagnostic,waitedMs:1,evidence:"composer-text"});
   stdout=vi.spyOn(process.stdout,"write").mockImplementation(()=>true);
   stderr=vi.spyOn(process.stderr,"write").mockImplementation(()=>true);
@@ -174,6 +180,21 @@ describe.each(["native", "tmux"])("Muse bookkeeping on a fake %s host", host => 
     expect(process.exitCode).toBe(0);
     expect(fake.start).toHaveBeenCalledTimes(1);
     expect(fake.headless).not.toHaveBeenCalled();
+  });
+
+  it("probes for a conversation at background launch with the attached terminal disabled", async () => {
+    vi.stubEnv("H2A_SESSION_HOST", host);
+    fake.start.mockImplementationOnce(() => {
+      fake.created = true;
+      return { name: "h2a-muse-fixture", slug: "muse-fixture", agentPane: "%1" };
+    });
+    await main([process.execPath, "h2a", "run", "muse", ws, "--name", "muse-fixture",
+      "--background", "--no-attach", "--no-attached-terminal", "--no-gw", "--no-h2a"]);
+    expect(process.exitCode).toBe(0);
+    expect(fake.start).toHaveBeenCalledTimes(1);
+    expect(fake.refreshPaneConvId).toHaveBeenCalledExactlyOnceWith(
+      { id: "muse-fixture", tool: "muse", cwd: ws, pid: process.pid }, [process.pid],
+    );
   });
 
   if (host === "tmux") {
@@ -336,6 +357,9 @@ describe.each(["native", "tmux"])("Muse bookkeeping on a fake %s host", host => 
     expect(fake.headless).toHaveBeenCalledTimes(1);
     expect(fake.sidecar).not.toHaveBeenCalled();
     expect(fake.stop).not.toHaveBeenCalled();
+    expect(fake.refreshPaneConvId).toHaveBeenCalledExactlyOnceWith(
+      { id: "muse-fixture", tool: "muse", cwd: ws, pid: process.pid }, [process.pid],
+    );
   });
 
   it("reports rollback when the started receipt cannot be published after brief delivery", async () => {

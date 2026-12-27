@@ -57,6 +57,7 @@ import { NativeTerminalClient, NativeTerminalRequestTimeoutError } from "./clien
 import { refreshInteractiveDisplayEnv } from "../interactive-display-env.js";
 import { coreSpawnTarget } from "../identity-operator-break.js";
 import { loadRegistry, registryEntriesForNativeTarget, unreadableRowsForTarget } from "../registry.js";
+import { refreshPendingMuseConvIds } from "../pane-session.js";
 import {
   NATIVE_TERMINAL_AUTOMATION_ACTIVITY_FLOOR_MS,
   NATIVE_TERMINAL_INTERACTIVE_READ_TIMEOUT_MS,
@@ -2408,6 +2409,11 @@ export async function runAttach(
           if (opt?.loadSnapshot) {
             return await opt.loadSnapshot();
           }
+          refreshPendingMuseConvIds({
+            registryPath: opt?.snapshotOptions?.registryPath,
+            home: opt?.snapshotOptions?.home,
+            env: opt?.snapshotOptions?.env ?? panelEnv,
+          });
           return buildLiveRightPanelSnapshot({
             ...opt?.snapshotOptions,
             currentSessionId: id,
