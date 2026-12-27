@@ -636,6 +636,13 @@ export type NativeLaunchMetadata = {
   readonly credentialInjection?: LaneCredentialInjection;
 };
 
+function interactiveDisplayArgs(metadata: NativeLaunchMetadata): string[] {
+  // Materialized seats supply a closed launch environment.
+  return metadata.sessionClass === "human" && !metadata.seat
+    ? ["--refresh-display-env", "true"]
+    : [];
+}
+
 /** Non-secret H2A_CRED_* metadata only; the ambient credential and its conflicting vars never reach the PTY env. */
 function applyCredentialEnv(env: Record<string, string>, cred: LaneCredentialInjection | undefined): void {
   if (!cred) return;
@@ -777,6 +784,7 @@ function launchNativeSession(
         isAgy ? "agy" : "default",
         "--session-class",
         effectiveSessionClass,
+        ...interactiveDisplayArgs(metadata),
         "--env-file",
         envFile,
         ...(metadata.credentialInjection ? ["--redact-file", metadata.credentialInjection.redactFile] : []),
@@ -914,6 +922,7 @@ async function launchNativeSessionSingleShot(
         isAgy ? "agy" : "default",
         "--session-class",
         effectiveSessionClass,
+        ...interactiveDisplayArgs(metadata),
         "--env-file",
         envFile,
         ...(metadata.credentialInjection ? ["--redact-file", metadata.credentialInjection.redactFile] : []),
@@ -1239,6 +1248,7 @@ export function softRespawnNativeSessionIfIncarnation(
         fence.incarnation,
         "--cwd",
         effectiveCwd,
+        ...interactiveDisplayArgs(metadata),
         "--env-file",
         envFile,
         "--",

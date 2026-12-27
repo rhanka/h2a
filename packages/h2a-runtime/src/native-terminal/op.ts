@@ -54,6 +54,7 @@ import {
   type NativeSessionClass,
 } from "../onboarding-core.js";
 import { NativeTerminalClient, NativeTerminalRequestTimeoutError } from "./client.js";
+import { refreshInteractiveDisplayEnv } from "../interactive-display-env.js";
 import { coreSpawnTarget } from "../identity-operator-break.js";
 import { loadRegistry, registryEntriesForNativeTarget, unreadableRowsForTarget } from "../registry.js";
 import {
@@ -3071,6 +3072,8 @@ export async function runNativeTerminalOp(
           );
       if (parsed.command.length === 0) throw new Error("create requires -- command");
       try {
+        await refreshInteractiveDisplayEnv(env, parsed.flags.get("refresh-display-env") === "true");
+        checkDeadline();
         const state = await client.create({
           ...(parsed.flags.has("incarnation") ? { launchFence: {
             generation: required(parsed, "generation"), incarnation: required(parsed, "incarnation"),
@@ -3193,6 +3196,7 @@ export async function runNativeTerminalOp(
               ),
             );
         if (parsed.command.length === 0) throw new Error("launch requires -- command");
+        await refreshInteractiveDisplayEnv(env, parsed.flags.get("refresh-display-env") === "true");
         checkDeadline();
         let state: Awaited<ReturnType<typeof client.create>>;
         try {
@@ -3535,6 +3539,8 @@ export async function runNativeTerminalOp(
           appendCrashLog("cli", { event: "refusal", sessionId: id, instanceId: generation, reason: "stale-terminal-session-incarnation" });
           throw new Error("stale terminal session incarnation");
         }
+        await refreshInteractiveDisplayEnv(env, parsed.flags.get("refresh-display-env") === "true");
+        checkDeadline();
         const after = await client.respawnIfIncarnation({
           id,
           generation,
