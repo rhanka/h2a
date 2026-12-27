@@ -6947,7 +6947,8 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
         // #1135 (D2 kept): a detached resume of a recorded-human row is
         // downgraded to background; say so before the repo silently loses
         // its claimable conductor.
-        if (opts.attach !== true && registryEntry?.sessionClass === "human") {
+        const detachedHumanResume = opts.attach !== true && registryEntry?.sessionClass === "human";
+        if (detachedHumanResume) {
           const conv = explicitProfile && entry.convId ? ` --${explicitProfile} ${entry.convId}` : "";
           process.stderr.write(
             `[h2a] warning: ${resumeSlug} was recorded as a human session; this detached resume relaunches it as background, so the repository will have no claimable conductor.\n` +
@@ -6999,6 +7000,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
                 resumeSlug,
                 {
                   sessionClass,
+                  ...(detachedHumanResume ? { refreshDisplayEnv: true } : {}),
                   refuseExisting: true,
                   ...(entry.convId ? { resumeId: entry.convId } : {}),
                 },
@@ -7010,7 +7012,12 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
                 resumeArgs,
                 resumeSlug,
                 undefined,
-                { sessionClass, attachedTerminal: true, refuseExisting: true },
+                {
+                  sessionClass,
+                  ...(detachedHumanResume ? { refreshDisplayEnv: true } : {}),
+                  attachedTerminal: true,
+                  refuseExisting: true,
+                },
               );
         enrollFromRun({
           profile,
@@ -7811,6 +7818,9 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
                 headless: opts.headless === true,
                 humanTerminal: opts.attachedTerminal !== false,
               });
+        // The panel also restores AGY via run --no-attach.
+        const refreshDisplayEnv = profile === "agy" && opts.attach === false &&
+          !opts.background && !opts.headless && !opts.promptStdin && count === 1;
         let trustPreflight: ProfileTrustPreflight | undefined;
         if (profile === "agy") {
           // Best-effort version warning only: building its scoped launch env
@@ -8138,6 +8148,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
                   launchGuard = startLaunchGuard(join(cwd, ".h2a", "runs", slugify(label ?? cwd)), launchOwnership);
                 } } : {}),
                 sessionClass,
+                ...(refreshDisplayEnv ? { refreshDisplayEnv: true } : {}),
                 ...(launchBudgetMs !== undefined ? { launchBudgetMs } : {}),
               },
             ));
@@ -8161,6 +8172,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
                 ...(structuredLaunch ? { refuseExisting: true } : {}),
                 attachedTerminal: opts.attachedTerminal !== false,
                 sessionClass,
+                ...(refreshDisplayEnv ? { refreshDisplayEnv: true } : {}),
                 ...(launchBudgetMs !== undefined ? { launchBudgetMs } : {}),
               },
             ));
@@ -10851,7 +10863,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
               ...(nativeEntry.convId ? { resumeId: nativeEntry.convId } : {}),
               ...(nativeEntry.sessionClass !== undefined
                 ? { sessionClass: nativeEntry.sessionClass }
-                : {}),
+                : { refreshDisplayEnv: true }),
             },
           );
           enrollFromRun({

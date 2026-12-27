@@ -4505,7 +4505,12 @@ describe("durable stopped-row projection (#997 D)", () => {
             revision: stoppedEntry.stopIntent?.revision,
             convId: S2C1,
           });
-          expect(panelTreeRows(x).some((line) => line.includes("unpinned-lane"))).toBe(true);
+          expect(panelTreeRows(x).some((line) => line.includes("unpinned-lane"))).toBe(false);
+          x.walkTo((line) => line.includes("▸ 1 conversation arrêtée"), "stopped conversations");
+          x.stdin.type("\r");
+        },
+        reopened.waitUntil((x) => panelTreeRows(x).some((line) => line.includes("unpinned-lane")), "expanded stopped lane"),
+        (x) => {
           x.selectRow(name);
           x.stdin.type(DETACH);
         },
@@ -4679,6 +4684,11 @@ describe("durable stopped-row projection (#997 D)", () => {
         expect(unpinnedRow.relaunch).toBeUndefined();
         expect(unpinnedRow.ownerRestart).toMatchObject({ state: "ready", convId: S2C2 });
 
+        x.walkTo((line) => line.includes("▸ 1 conversation arrêtée"), "stopped conversations");
+        x.stdin.type("\r");
+      },
+      h.waitUntil((x) => panelTreeRows(x).some((line) => line.includes("unpinned-stopped")), "expanded stopped lane"),
+      (x) => {
         cardsBefore = x.of("card").length;
         x.selectRow("h2a-unpinned-stopped");
         x.stdin.type("\r");
@@ -4980,6 +4990,11 @@ describe("durable stopped-row projection (#997 D)", () => {
           revision: 1,
         });
         collidingRowId = stoppedRow!.id;
+        x.walkTo((line) => line.includes("▸ 1 conversation arrêtée"), "stopped conversations");
+        x.stdin.type("\r");
+      },
+      hLive.waitUntil((x) => panelTreeRows(x).some((line) => line.includes("▾ 1 conversation arrêtée")), "expanded collision"),
+      (x) => {
         liveCardsBefore = x.of("card").length;
         x.selectRow(collidingRowId);
         x.stdin.type("\r");
@@ -5111,6 +5126,11 @@ describe("durable stopped-row projection (#997 D)", () => {
         });
         histRow1Id = r1!.id;
         histRow2Id = r2!.id;
+        x.walkTo((line) => line.includes("▸ 2 conversations arrêtées"), "stopped conversations");
+        x.stdin.type("\r");
+      },
+      hHist.waitUntil((x) => panelTreeRows(x).some((line) => line.includes("▾ 2 conversations arrêtées")), "expanded history"),
+      (x) => {
         histCardsBefore = x.of("card").length;
         x.selectRow(histRow1Id);
         x.stdin.type("\r");
