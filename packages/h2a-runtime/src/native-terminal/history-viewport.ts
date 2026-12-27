@@ -74,7 +74,8 @@ export function readHistoryViewportInput(input: string): { command: HistoryViewp
   if (key) return { command: key[1], length: key[0].length };
   // A second Escape can start a mouse report immediately after the close key.
   if (/^\x1b{1,2}(?:O|\[[\x20-\x3f]{0,61})?$/.test(input)) return undefined;
-  if (input[0] === "\x1b" && input[1] !== "[" && input[1] !== "O") {
+  // Only that case is a lone Escape: Alt+key and terminal replies stay whole.
+  if (input.startsWith("\x1b\x1b[<")) {
     return { command: { kind: "escape" }, length: 1 };
   }
   // While the panel has focus, leave any following escape sequence available
