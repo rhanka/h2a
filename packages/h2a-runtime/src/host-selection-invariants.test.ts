@@ -1079,11 +1079,14 @@ describe("#784 — resume --replace is disabled (fail-closed)", () => {
   it("EXPLICIT_NAME_HONOURED_ON_THE_SAME_COMMAND_WITHOUT_REPLACE", async () => {
     // The exact #784 command minus --replace: same --claude conv, same --gw,
     // same --remote-control, same attested workspace-derived row (dead host).
-    const workspaceName = slugify(process.cwd());
+    // D2 reads checkout-local permission settings, so use a private workspace.
+    const workspace = join(scratch, "explicit-name-workspace");
+    mkdirSync(workspace);
+    const workspaceName = slugify(workspace);
     const requestedName = "wanted-name";
     writeRegistry([
       nativeRow(workspaceName, {
-        cwd: process.cwd(),
+        cwd: workspace,
         launchConfigCapturedAt: iso,
         remoteControlName: workspaceName,
       }),
@@ -1096,13 +1099,18 @@ describe("#784 — resume --replace is disabled (fail-closed)", () => {
     expect(before?.kind).toBe("local-native");
     expect(before?.tool).toBe("claude");
     expect(before?.convId).toBe(CONV_ID);
-    expect(before?.cwd).toBe(process.cwd());
+    expect(before?.cwd).toBe(workspace);
     expect(before?.remoteControlName).toBe(workspaceName);
     expect(requestedName).not.toBe(workspaceName);
 
-    const code = await main(["node", "h2a", "resume", "--claude", CONV_ID, "--gw", "--remote-control", requestedName]);
+    const cwd = vi.spyOn(process, "cwd").mockReturnValue(workspace);
+    try {
+      const code = await main(["node", "h2a", "resume", "--claude", CONV_ID, "--gw", "--remote-control", requestedName]);
 
-    expect(code).toBe(0);
+      expect(code, stderrLines.join("")).toBe(0);
+    } finally {
+      cwd.mockRestore();
+    }
     expect(startNativeSession).toHaveBeenCalledTimes(1);
     const argv = startNativeSession.mock.calls[0]?.[3] as string[];
     // This resume is PROXIED (`--gw`), so the argv carries #783's D2 manual
