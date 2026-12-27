@@ -1699,9 +1699,9 @@ describe("repo role profiles", () => {
   });
 
   it.each([
-    { seat: { conductor: "muse:surch:harvest", sessionId: "native-muse", stale: false }, heading: "orchard · Muse lead" },
-    { seat: { conductor: "muse:surch:harvest", sessionId: "native-muse", stale: true }, heading: "orchard · Muse lead" },
-    { seat: { conductor: "muse:surch:harvest", reason: "terminal-keeper-unverified", stale: false }, heading: "orchard · terminal inconnu · muse:surch:harvest" },
+    { seat: { conductor: "muse:meadow:harvest", sessionId: "native-muse", stale: false }, heading: "orchard · Muse lead" },
+    { seat: { conductor: "muse:meadow:harvest", sessionId: "native-muse", stale: true }, heading: "orchard · Muse lead" },
+    { seat: { conductor: "muse:meadow:harvest", reason: "terminal-keeper-unverified", stale: false }, heading: "orchard · terminal inconnu · muse:meadow:harvest" },
     { seat: { conductor: null, stale: false }, heading: "orchard · conducteur inconnu" },
     { seat: undefined, heading: "orchard · Pinned lead" },
   ])("shows $heading on the repo line", ({ seat, heading }) => {
@@ -1770,7 +1770,7 @@ describe("repo role profiles", () => {
     }
   });
 
-  it.each(["agent:surch:unbound", null])("keeps the only live conductor when the seat is %s", (conductor) => {
+  it.each(["agent:meadow:unbound", null])("keeps the only live conductor when the seat is %s", (conductor) => {
     const out = new FakeOut();
     out.columns = 180;
     const snapshot = buildRightPanelSnapshot({
@@ -1853,7 +1853,7 @@ describe("repo role profiles", () => {
           { project: "orchard", workspace: "orchard", conductor: null, stale: false },
           {
             project: "garden", workspace: "garden", stale: false, cwdSessionIds: ["drifted"],
-            ...(holdsSeat ? { conductor: "agent:surch:garden", sessionId: "drifted" } : { conductor: null }),
+            ...(holdsSeat ? { conductor: "agent:meadow:garden", sessionId: "drifted" } : { conductor: null }),
           },
         ],
         pinned: [{ convId: "pin", label: "Placed pin", project: "orchard", sessionId: "drifted" }],
@@ -1908,8 +1908,8 @@ describe("repo role profiles", () => {
       groups: [{
         title: "Garden", members: ["a", "a/a"],
         conductorSeats: [
-          { project: "a", workspace: "a", conductor: "agent:surch:parent", sessionId: "parent", stale: false },
-          { project: "a/a", workspace: "a", conductor: "agent:surch:nested", sessionId: "nested", stale: false },
+          { project: "a", workspace: "a", conductor: "agent:meadow:parent", sessionId: "parent", stale: false },
+          { project: "a/a", workspace: "a", conductor: "agent:meadow:nested", sessionId: "nested", stale: false },
         ],
         sessions: [
           { id: "parent", label: "Parent lead", project: "a", status: "running" },
@@ -1940,7 +1940,7 @@ describe("repo role profiles", () => {
         {
           title: "Closed garden", members: ["orchard"], open: false, sessions: [holder],
           conductorSeats: [{
-            project: "orchard", workspace: "orchard", conductor: "agent:surch:lead", sessionId: holder.id, stale: false,
+            project: "orchard", workspace: "orchard", conductor: "agent:meadow:lead", sessionId: holder.id, stale: false,
           }],
         },
         { title: "Open garden", members: ["orchard"], open: true, sessions: [holder] },
