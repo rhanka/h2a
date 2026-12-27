@@ -98,6 +98,7 @@ import {
   resolveRegistryPath,
   type RegistryEntry,
 } from "../registry.js";
+import { refreshPendingMuseConvIds } from "../pane-session.js";
 import {
   AMBIGUOUS_PIN_REASON,
   O2_PENDING_REASON,
@@ -1788,6 +1789,11 @@ class Station {
       if (useProgressive) this.#progressiveLoadStarted = true;
       const gen = this.#hydrationGen;
       let latestPartial: RightPanelSnapshot | undefined;
+      refreshPendingMuseConvIds({
+        registryPath: panel?.snapshotOptions?.registryPath,
+        home: panel?.snapshotOptions?.home,
+        env,
+      });
       snapshot = await buildLiveRightPanelSnapshot({
         ...panel?.snapshotOptions,
         ...(effectiveConfig !== undefined ? { config: effectiveConfig } : {}),

@@ -8452,7 +8452,9 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
             ...(opts.effort && profile === "muse" ? { effort: opts.effort } : {}),
             ...(enrollmentBare !== undefined ? { bare: enrollmentBare } : {}),
           });
-          if (opts.resume === undefined && isNonClaudePaneTool(profile) && (workerPid ?? pid) !== undefined) {
+          // Muse can create its conversation on the first prompt. The live
+          // panel refreshes its registry binding without delaying launch.
+          if (opts.resume === undefined && profile !== "muse" && isNonClaudePaneTool(profile) && (workerPid ?? pid) !== undefined) {
             const paneRoot = workerPid ?? pid!;
             refreshPaneConvId({ id: slug, tool: profile, cwd, pid: paneRoot }, [paneRoot]);
           }
