@@ -1,3 +1,11 @@
+import { redactCrashText } from "../crash-log.js";
+
+export function renderTerminalLastLine(raw: string): Promise<string> {
+  // Redact credentials spanning more than one row before the renderer
+  // discards any of those rows. The caller also redacts the rendered line.
+  return renderTerminalScreen(redactCrashText(raw, raw.length), undefined, undefined, true);
+}
+
 /** Replay cursor moves/erasures before inspecting the current visible screen. */
 export async function renderTerminalScreen(raw: string, cols = 160, rows = 48, lastLineOnly = false): Promise<string> {
   const { default: xterm } = await import("@xterm/headless");

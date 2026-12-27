@@ -1,5 +1,5 @@
-import {describe,it,expect} from "vitest";
-import {renderTerminalScreen} from "./screen.js";
+import {describe,it,expect,vi} from "vitest";
+import {renderTerminalLastLine,renderTerminalScreen} from "./screen.js";
 
 describe("native visible screen",()=>{
  it("should preserve cursor-positioned rows and spaces instead of concatenating a Codex composer",async()=>{
@@ -18,4 +18,14 @@ describe("native visible screen",()=>{
   expect(screen).toContain("❯");
   expect(screen).toContain("muse-spark-1.3-contributor · xhigh · ~/repo");
  });
+});
+
+it("redacts a credential before last-line capture drops its first line", async () => {
+  const secret = "opaque-first-half\r\nopaque-second-half";
+  vi.stubEnv("H2A_TEST_MULTILINE_SECRET", secret);
+  try {
+    await expect(renderTerminalLastLine(`Failure: ${secret} expired\r\n`)).resolves.toBe("Failure: [REDACTED] expired");
+  } finally {
+    vi.unstubAllEnvs();
+  }
 });

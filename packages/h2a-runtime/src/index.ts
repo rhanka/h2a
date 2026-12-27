@@ -186,6 +186,7 @@ import {
   slugify,
   cleanupHeadlessPromptFile,
   sessionExitOutput,
+  interactiveExitRecordDir,
   startH2aWindow,
   startH2aWindowVerified,
   startHeadlessSession,
@@ -8234,6 +8235,8 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
             const startNativeSidecar = () => startNativeH2aSidecar(name, cwd, h2a.command, {
               onCreateAttempt,
               ...(structuredLaunch ? { verified: true, onFailure: onReadinessFailure } : {}),
+              ...(structuredLaunch && initialPrompt !== undefined && !opts.headless
+                ? { exitTailPath: join(interactiveExitRecordDir(cwd, slug), "exit.tail") } : {}),
               ...(launchGuard && launchOwnership?.host === "native" ? { beforeCreate: (owned: NativeLaunchOwnership) => {
                 if (launchOwnership?.host === "native") {
                   launchOwnership.sessions.push(owned);
