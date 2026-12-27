@@ -47,6 +47,7 @@ vi.mock("./proc-cpu.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./proc-cpu.js")>()),
   readPtyProcess,
 }));
+vi.mock("./interactive-display-env.js", () => ({ refreshInteractiveDisplayEnv: vi.fn() }));
 
 vi.mock("./tmux.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./tmux.js")>();
@@ -71,6 +72,7 @@ vi.mock("./native-host.js", async (importOriginal) => {
     nativeSessionLiveness,
     nativeSessionState,
     nativeSessionStateAsync: async (name: string) => nativeSessionState(name),
+    nativeTreeCpuMs: () => undefined,
     nativeHostAvailable,
     startNativeSession,
     attachNativeSession,
@@ -584,13 +586,16 @@ describe("D2 — resume session class (attach + tty are both required)", () => {
 
   const DOWNGRADE_WARNING = "will have no claimable conductor";
 
-  it("detached_resume_of_human_row_warns (#1135)", async () => {
+  it.each(["native", "tmux"])("refreshes the display and warns on detached resume of a human %s row (#1135)", async (host) => {
     const slug = `w-human-detached-${process.pid}`;
-    writeRegistry([nativeRow(slug, { cwd: scratch })]);
+    const native = host === "native";
+    writeRegistry([(native ? nativeRow : tmuxRow)(slug, { cwd: scratch })]);
     nativeSessionLiveness.mockReturnValue(false);
     const code = await withResumeEnv(undefined, () => main(["node", "h2a", "resume", slug]));
     expect(code).toBe(0);
-    expect(startNativeSession.mock.calls[0]?.[5]).toMatchObject({ sessionClass: "background" });
+    const metadata = native ? startNativeSession.mock.calls[0]?.[5] : startLocalSession.mock.calls[0]?.[6];
+    expect(metadata).toMatchObject({ sessionClass: "background", refreshDisplayEnv: true });
+    expect(loadEntries().find((e) => e.id === slug)).toMatchObject({ sessionClass: "background" });
     const err = stderrLines.join("");
     expect(err).toContain(DOWNGRADE_WARNING);
     expect(err).toContain(`recorded as a human session`);
@@ -771,6 +776,20 @@ describe("--tmux stays a permanent first-class creation switch", () => {
     const row = loadEntries().find((e) => e.id === slug);
     expect(row?.kind).toBe("local-tmux");
   });
+});
+
+it("refreshes the display when relaunching a legacy native row enrolled as human", async () => {
+  const slug = "legacy-native-relaunch";
+  writeRegistry([nativeRow(slug, { cwd: scratch, sessionClass: undefined })]);
+  nativeSessionLiveness.mockReturnValue(true);
+
+  expect(await main(["node", "h2a", "relaunch", slug, "--apply"])).toBe(0);
+
+  expect(killNativeSessionTree).toHaveBeenCalledExactlyOnceWith(`h2a-${slug}`);
+  const metadata = startNativeSession.mock.calls[0]?.[5];
+  expect(metadata).toMatchObject({ refreshDisplayEnv: true });
+  expect(metadata).not.toHaveProperty("sessionClass");
+  expect(loadEntries().find((e) => e.id === slug)).toMatchObject({ sessionClass: "human" });
 });
 
 describe("dead legacy tmux row relaunch policy — NAMED DEBT, not covered", () => {

@@ -32,10 +32,11 @@ it("ignores other names and rejects literal and escaped control characters", () 
   expect(env).toEqual({ DISPLAY: ":0", WAYLAND_DISPLAY: "wayland-0" });
 });
 
-it("leaves headless, SSH and non-Linux environments untouched", () => {
+it("leaves headless, background, SSH and non-Linux environments untouched", () => {
   const env = { DISPLAY: "localhost:10.0" };
   const run = vi.fn(() => "DISPLAY=:2");
   refreshInteractiveDisplayEnv(env, false, { ...localLinux, run });
+  refreshInteractiveDisplayEnv(env, true, { ...localLinux, launcherEnv: { H2A_SESSION_CLASS: "background" }, run });
   refreshInteractiveDisplayEnv(env, true, { ...localLinux, launcherEnv: { SSH_CONNECTION: "ssh" }, run });
   refreshInteractiveDisplayEnv(env, true, { ...localLinux, platform: "darwin", run });
   expect(run).not.toHaveBeenCalled();

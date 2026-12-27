@@ -1,4 +1,5 @@
 import { execFile, execFileSync } from "node:child_process";
+import { SESSION_CLASS_ENV } from "./session-class.js";
 
 const systemctl = "systemctl";
 const args = ["--user", "show-environment"];
@@ -63,7 +64,8 @@ export function refreshInteractiveDisplayEnv(
       : readDisplayEnvironment,
   }: { sync?: boolean; platform?: NodeJS.Platform; launcherEnv?: NodeJS.ProcessEnv; run?: Runner } = {},
 ): void | Promise<void> {
-  if (!interactive || platform !== "linux" || launcherEnv.SSH_CONNECTION || launcherEnv.SSH_CLIENT || launcherEnv.SSH_TTY) return;
+  if (!interactive || platform !== "linux" || launcherEnv[SESSION_CLASS_ENV] === "background" ||
+      launcherEnv.SSH_CONNECTION || launcherEnv.SSH_CLIENT || launcherEnv.SSH_TTY) return;
   try {
     const output = run();
     if (typeof output === "string") {
