@@ -25,7 +25,9 @@ import type { NativeInventory } from "./fleet.js";
 import type { NativeTerminalClient } from "./client.js";
 import type { NativeTerminalSessionState } from "./host.js";
 import { buildRightPanelSnapshot, type RightPanelSession } from "./right-panel.js";
-import { ConductorSeatCache, type ConductorSeat, type ConductorSeatReader } from "./right-panel-conductor-seats.js";
+import {
+  ConductorSeatCache, seatBatch, type ConductorSeat, type ConductorSeatReader,
+} from "./right-panel-conductor-seats.js";
 import type {
   DiscoveredSession,
   HostViewSnapshot,
@@ -47,7 +49,10 @@ import {
   type SiblingExecFn,
 } from "./right-panel-snapshot.js";
 
-function conductorFixture(readConductorSeats: ConductorSeatReader, consultationMode = false) {
+function conductorFixture(
+  readConductorSeats: ConductorSeatReader, consultationMode = false,
+  extraGroups: readonly { title: string; projects: string[]; open: boolean }[] = [],
+) {
   const home = makeTempDir("h2a-panel-seat-");
   const h2aRoot = join(home, ".h2a");
   const registryPath = join(home, "registry.json");
@@ -84,10 +89,12 @@ function conductorFixture(readConductorSeats: ConductorSeatReader, consultationM
     }] : [];
   });
   writeRegistry(registryPath, entries);
+  let clockOffset = 0;
   const opts = {
     currentSessionId: terminal, home, h2aRoot, registryPath, consultationMode,
     config: { layout: { maxPerWindow: 12, sharedWindows: 2, groups: [
       { title: "Garden", projects: ["orchard", "fruit", "seed"], open: true },
+      ...extraGroups,
     ] } },
     collectNative: async () => makeInventory(entries.map(({ id }) => makeNativeState(id))),
     listTmux: async () => ({ known: true as const, sessions: [] }),
@@ -101,10 +108,15 @@ function conductorFixture(readConductorSeats: ConductorSeatReader, consultationM
     },
     trackSources: [],
     readConductorSeats,
+    conductorSeatClock: () => seen.getTime() + clockOffset,
   };
   return {
     conductor, terminal, path, h2aRoot,
-    snapshot: (offset = 0) => buildLiveRightPanelSnapshot({ ...opts, nowMs: seen.getTime() + offset }),
+    setClock: (offset: number) => { clockOffset = offset; },
+    snapshot: (offset = 0, signal?: AbortSignal) => {
+      clockOffset = offset;
+      return buildLiveRightPanelSnapshot({ ...opts, nowMs: seen.getTime(), ...(signal ? { signal } : {}) });
+    },
   };
 }
 
@@ -126,7 +138,7 @@ it.each([false, true])("projects one seat for two worktrees without waiting for 
   await new Promise<void>((resolve) => setImmediate(resolve));
   const snapshot = await fixture.snapshot();
   expect(projectedSeats(snapshot)).toEqual([{
-    workspace: "orchard", conductor: fixture.conductor, sessionId: fixture.terminal, stale: false,
+    project: "orchard", workspace: "orchard", conductor: fixture.conductor, sessionId: fixture.terminal, stale: false,
   }]);
   const holder = snapshot.workspaces.flatMap((group) => group.sessions).find((row) => row.id === fixture.terminal);
   expect(holder).toMatchObject({ id: fixture.terminal });
@@ -163,7 +175,7 @@ it("retains the last known holder across a timeout and rate limits retries", asy
   expect(projectedSeats(await fixture.snapshot(30_000))[0]?.stale).toBe(false);
   await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(2));
   expect(projectedSeats(await fixture.snapshot(31_000))).toEqual([{
-    workspace: "orchard", conductor: fixture.conductor, sessionId: fixture.terminal, stale: true,
+    project: "orchard", workspace: "orchard", conductor: fixture.conductor, sessionId: fixture.terminal, stale: true,
   }]);
   expect(read).toHaveBeenCalledTimes(2);
 });
@@ -184,10 +196,148 @@ it("publishes a successful repo while a peer read is pending", async () => {
   const cache = new ConductorSeatCache(root, read);
   cache.refresh(new Set(paths), [], () => 0);
   await vi.waitFor(() => expect(read).toHaveBeenCalledOnce());
-  expect(cache.observe(cache.repo(paths[0]!)!.key, 0)?.value).toEqual({ conductor });
-  expect(cache.observe(cache.repo(paths[1]!)!.key, 0)).toBeUndefined();
+  expect(cache.observe(cache.repo(paths[0]!)!.key)?.value).toEqual({ conductor });
+  expect(cache.observe(cache.repo(paths[1]!)!.key)).toBeUndefined();
   finish();
 });
+
+it("projects distinct checkout seats and repeats a shared holder across open and closed portfolios", async () => {
+  const read = vi.fn<ConductorSeatReader>();
+  const fixture = conductorFixture(read, false, [
+    { title: "Other garden", projects: ["orchard", "orchard/orchard"], open: true },
+    { title: "Closed garden", projects: ["orchard"], open: false },
+  ]);
+  const nested = join(fixture.path, "orchard");
+  mkdirSync(join(nested, ".git"), { recursive: true });
+  read.mockImplementation(async (_root, paths) => paths.map(path => path === nested
+    ? { conductor: "agent:surch:nested" }
+    : { conductor: fixture.conductor, terminal: fixture.terminal }));
+  await fixture.snapshot();
+  await vi.waitFor(() => expect(read).toHaveBeenCalledOnce());
+  expect(read.mock.calls[0]?.[1]).toEqual(expect.arrayContaining([fixture.path, nested]));
+  const { workspaces } = await fixture.snapshot();
+  const seatsFor = (title: string) => workspaces.find(group => group.title === title)?.conductorSeats;
+  const parent = expect.objectContaining({ project: "orchard", sessionId: fixture.terminal });
+  expect(seatsFor("Garden")).toEqual([parent]);
+  expect(seatsFor("Other garden")).toEqual(expect.arrayContaining([
+    parent, expect.objectContaining({ project: "orchard/orchard", conductor: "agent:surch:nested" }),
+  ]));
+  expect(seatsFor("Other garden")).toHaveLength(2);
+  expect(seatsFor("Closed garden")).toEqual([parent]);
+});
+
+it("uses the live seat clock and waits 30 seconds from batch completion with fixed snapshot time", async () => {
+  let finish!: (values: readonly ConductorSeat[]) => void;
+  const read = vi.fn<ConductorSeatReader>()
+    .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
+    .mockResolvedValue([]);
+  const fixture = conductorFixture(read);
+  await fixture.snapshot();
+  await vi.waitFor(() => expect(read).toHaveBeenCalledOnce());
+  fixture.setClock(5_000);
+  finish([{ conductor: fixture.conductor }]);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  await fixture.snapshot(34_999);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  expect(read).toHaveBeenCalledOnce();
+  await fixture.snapshot(35_000);
+  await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+});
+
+it("marks an old observation stale only after the running refresh completes", async () => {
+  let finish!: () => void;
+  const read = vi.fn<ConductorSeatReader>();
+  const fixture = conductorFixture(read);
+  read.mockResolvedValueOnce([{ conductor: fixture.conductor }]).mockImplementationOnce(
+    () => new Promise(resolve => { finish = () => resolve([]); }),
+  );
+  await fixture.snapshot();
+  await vi.waitFor(() => expect(read).toHaveBeenCalledOnce());
+  expect(projectedSeats(await fixture.snapshot(120_000))[0]?.stale).toBe(false);
+  await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+  expect(projectedSeats(await fixture.snapshot(180_000))[0]?.stale).toBe(false);
+  finish();
+  await new Promise<void>(resolve => setImmediate(resolve));
+  expect(projectedSeats(await fixture.snapshot(180_000))[0]?.stale).toBe(true);
+});
+
+it("aborts a running seat reader when the panel stops", async () => {
+  const stopped = new AbortController();
+  const read = vi.fn<ConductorSeatReader>((_root, _paths, _bindings, signal) =>
+    new Promise(resolve => signal.addEventListener("abort", () => resolve([]), { once: true })));
+  const fixture = conductorFixture(read);
+  await fixture.snapshot(0, stopped.signal);
+  await vi.waitFor(() => expect(read).toHaveBeenCalledOnce());
+  const childSignal = read.mock.calls[0]![3];
+  expect(childSignal.aborted).toBe(false);
+  stopped.abort();
+  expect(childSignal.aborted).toBe(true);
+});
+
+it("purges unlisted paths and keeps a repository cached while its subfolder is still listed", async () => {
+  const root = makeTempDir("h2a-panel-seat-prune-");
+  const checkout = join(root, "orchard");
+  const subfolder = join(checkout, "subfolder");
+  mkdirSync(join(checkout, ".git"), { recursive: true });
+  mkdirSync(subfolder);
+  const read = vi.fn<ConductorSeatReader>().mockResolvedValue([{ conductor: "agent:surch:orchard" }]);
+  const cache = new ConductorSeatCache(root, read);
+  cache.refresh(new Set([checkout, subfolder]), [], () => 0);
+  await vi.waitFor(() => expect(read).toHaveBeenCalledOnce());
+  const key = cache.repo(checkout)!.key;
+  cache.refresh(new Set([subfolder]), [], () => 0);
+  expect(cache.repo(checkout)).toBeUndefined();
+  expect(cache.observe(key)?.value.conductor).toBe("agent:surch:orchard");
+  cache.refresh(new Set(), [], () => 0);
+  expect(cache.repo(subfolder)).toBeUndefined();
+  expect(cache.observe(key)).toBeUndefined();
+  cache.refresh(new Set([checkout]), [], () => 0);
+  await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+});
+
+// The test confinement probe refuses children started with Node's read-only permissions,
+// so this covers the batch script itself, not the permission flags of the real launch.
+it("the seat batch keeps a successful result next to a failing and a timed-out worker", async () => {
+  const payload = {
+    paths: ["failure", "timeout", "success"], permissions: [], workers: 1, timeout: 1_000,
+    source: `import { parentPort, workerData } from "node:worker_threads";
+      if (workerData.checkout === "failure") throw new Error("fixture read failed");
+      if (workerData.checkout === "timeout") Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);
+      parentPort.postMessage({ conductor: workerData.checkout });`,
+  };
+  const { error, stdout } = await new Promise<{ error: unknown; stdout: string }>(resolve => {
+    const child = execFileCb(process.execPath, ["--input-type=module", "--eval", seatBatch, "8000"],
+      { timeout: 9_000 }, (error, stdout) => resolve({ error, stdout }));
+    child.stdin?.on("error", () => {});
+    child.stdin?.write(JSON.stringify(payload) + "\n");
+  });
+  expect(error).toBeNull();
+  expect(stdout.trim().split("\n").map(line => JSON.parse(line)))
+    .toEqual([{ index: 2, value: { conductor: "success" } }]);
+}, 10_000);
+
+it.each(["stdin closed", "deadline"])("the batch exits on its own when %s", async (stop) => {
+  const deadline = stop === "deadline" ? "1000" : "5000";
+  const payload = {
+    paths: ["fixture"], permissions: [], workers: 1, timeout: 10_000,
+    source: `import { parentPort } from "node:worker_threads";
+      parentPort.postMessage({ conductor: "fixture" });
+      setInterval(() => {}, 1000);`,
+  };
+  const { code, stdout } = await new Promise<{ code: string | number | null | undefined; stdout: string }>(resolve => {
+    const child = execFileCb(process.execPath, ["--input-type=module", "--eval", seatBatch, deadline],
+      { timeout: 4_000 }, (error, stdout) => resolve({ code: error?.code, stdout }));
+    child.stdin?.on("error", () => {});
+    if (stop === "stdin closed") child.stdout?.once("data", () => child.stdin?.end());
+    child.stdin?.write(JSON.stringify(payload) + "\n");
+  });
+  if (stop === "stdin closed") {
+    expect(stdout).toContain('"conductor":"fixture"');
+    expect(code).toBeUndefined();
+  } else {
+    expect(code).toBe(1);
+  }
+}, 8_000);
 
 describe("pane role profiles", () => {
   it("should resolve each pin field independently and keep the explicit CONTROL supervisor role", () => {
