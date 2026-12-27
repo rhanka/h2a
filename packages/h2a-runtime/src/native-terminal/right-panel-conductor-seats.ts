@@ -154,7 +154,7 @@ async function findRepo(path: string): Promise<Repo | undefined> {
   }
 }
 
-type Observation = { value: ConductorSeat; fresh: boolean };
+type Observation = { value: ConductorSeat; readAt: number; failed: boolean };
 
 export class ConductorSeatCache {
   readonly #paths = new Map<string, { repo?: Repo; attemptedAt: number }>();
@@ -171,9 +171,9 @@ export class ConductorSeatCache {
   observe(key: string, nowMs: number): { value: ConductorSeat; stale: boolean } | undefined {
     const observation = this.#values.get(key);
     if (!observation) return undefined;
-    const stale = !observation.fresh || nowMs - (this.#attempts.get(key) ?? -Infinity) >= REFRESH_MS;
-    observation.fresh = false;
-    return { value: observation.value, stale };
+    // A value waiting for its regular refresh is current. Mark it only after a
+    // failed read, or when no read has succeeded for two refresh periods.
+    return { value: observation.value, stale: observation.failed || nowMs - observation.readAt >= 2 * REFRESH_MS };
   }
 
   refresh(paths: ReadonlySet<string>, bindings: readonly NativeBinding[], now: () => number): void {
@@ -214,18 +214,17 @@ export class ConductorSeatCache {
 
     const due = [...repos.values()].filter(({ key }) => now() - (this.#attempts.get(key) ?? -Infinity) >= REFRESH_MS);
     if (due.length === 0) return;
-    for (const { key } of due) {
-      this.#attempts.set(key, now());
-      const previous = this.#values.get(key);
-      if (previous) previous.fresh = false;
-    }
+    for (const { key } of due) this.#attempts.set(key, now());
+    const stored = new Set<string>();
 
     const abort = new AbortController();
     const timeout = 1_000 + Math.ceil(due.length / WORKERS) * (REPO_TIMEOUT_MS + 250);
     let finished = false;
     const store = (index: number, value: ConductorSeat): void => {
       const repo = due[index];
-      if (!finished && repo) this.#values.set(repo.key, { value, fresh: true });
+      if (finished || !repo) return;
+      stored.add(repo.key);
+      this.#values.set(repo.key, { value, readAt: now(), failed: false });
     };
     let timer: NodeJS.Timeout | undefined;
     try {
@@ -235,7 +234,7 @@ export class ConductorSeatCache {
           timer = setTimeout(() => {
             abort.abort();
             // Give execFile a chance to drain its final output.
-            timer = setTimeout(done, 250);
+            timer = setTimeout(() => done(undefined), 250);
           }, timeout);
           timer.unref();
         }),
@@ -247,7 +246,11 @@ export class ConductorSeatCache {
       finished = true;
       // A worker may have started late in the batch. Use completion as the
       // lower bound for its next attempt.
-      for (const { key } of due) this.#attempts.set(key, now());
+      for (const { key } of due) {
+        this.#attempts.set(key, now());
+        const previous = this.#values.get(key);
+        if (previous && !stored.has(key)) previous.failed = true;
+      }
       clearTimeout(timer);
     }
   }

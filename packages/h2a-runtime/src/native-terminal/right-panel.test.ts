@@ -1738,7 +1738,9 @@ describe("repo role profiles", () => {
     }
     if (seat?.stale) expect(rows.get(head)).toContain("dernier état connu");
     if (seat?.sessionId) {
-      expect([...rows.values()].filter((row) => row.includes("Muse lead"))).toHaveLength(1);
+      // The footer below the tree also names the selected conversation.
+      const footer = rowOf(out, "[Décisions]");
+      expect([...rows].filter(([y, row]) => y < footer && row.includes("Muse lead"))).toHaveLength(1);
       expect(panel.handleInput(click(25, head), INPUT).actions).toContainEqual(
         expect.objectContaining({ type: "activate-session", sessionId: "native-muse" }),
       );
