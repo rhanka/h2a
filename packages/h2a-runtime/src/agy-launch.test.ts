@@ -354,7 +354,7 @@ it("reports a Codex headless exit when the agent PID is gone", async () => {
     return { name: "h2a-codex-fixture", slug: "codex-fixture" };
   });
   fake.pid.mockImplementation(() => {
-    writeFileSync(join(runDir, "output.log"), "earlier output\nfixture provider error\n");
+    writeFileSync(join(runDir, "output.log"), "earlier output\nfixture provider error token=fixture-secret\n");
     writeFileSync(resultPath, JSON.stringify({ state: "failed", exitCode: 23 }));
     return undefined;
   });
@@ -362,7 +362,8 @@ it("reports a Codex headless exit when the agent PID is gone", async () => {
     "--prompt-stdin", "--background", "--no-attach", "--no-h2a", "--no-gw", "--json", "--headless"]);
   const result = JSON.parse(stdout.mock.calls.map(call => String(call[0])).join(""));
   expect(result).toMatchObject({ kind: "h2a.run.failure", version: 1, state: "failed", exitCode: 23,
-    launchId: "codex-fixture", error: "codex run failed (exit code 23): fixture provider error" });
+    launchId: "codex-fixture", error: "codex run failed (exit code 23): fixture provider error [REDACTED]",
+    lastLine: "fixture provider error [REDACTED]" });
   expect(fake.stop).not.toHaveBeenCalled();
   expect(process.exitCode).toBe(1);
 });
