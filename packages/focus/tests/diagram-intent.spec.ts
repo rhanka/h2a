@@ -26,6 +26,7 @@ describe("legacy workflow drawing", () => {
     ["legacy records under an allowed profile ref", { ...legacy, scene: { ...legacy.scene, profileRefs: ["generic@2"] } }],
     ["Mermaid flowchart", untyped],
     ["Mermaid graph with a comment", { ...untyped, source: '%% Workflow\r\n  graph LR\r\n  a["Alpha"]' }],
+    ["Mermaid flowchart inside a multi-line directive", { ...untyped, source: '%%{\nflowchart LR\n%% }%%\na["Alpha"]\nb["Beta"]\na -->|then| b' }],
     ["legacy flowchart scene", { ...legacy, scene: { ...sceneSection("generic@1", "node").scene, flowchart: true } }],
     ["scene without profile refs", { ...legacy, scene: { entities: {} }, source: untyped.source }],
   ] as const)("refuses %s through the artifact gate", (_name, section) => {

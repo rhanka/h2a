@@ -1464,8 +1464,11 @@ var EXPLICIT_FLOWCHART_PROFILES = /* @__PURE__ */ new Set([
 ]);
 function isMermaidFlowchart(section) {
   if (section.syntax !== "mermaid") return false;
-  const header = section.source?.trim().replace(/^---[^\S\n]*\n[\s\S]*?\n---[^\S\n]*(?:\n|$)/, "").replace(/%%\{[\s\S]*?\}%%/g, "").split(/\r?\n/).map((line) => line.trim()).find((line) => line && !line.startsWith("%%"));
-  return /^(?:flowchart|graph)\b/i.test(header ?? "");
+  const source = section.source?.trim() ?? "";
+  const isFlowchart = (text2) => /^(?:flowchart|graph)\b/i.test(
+    text2.split(/\r?\n/).map((line) => line.trim()).find((line) => line && !line.startsWith("%%")) ?? ""
+  );
+  return isFlowchart(source) || isFlowchart(source.replace(/^---[^\S\n]*\n[\s\S]*?\n---[^\S\n]*(?:\n|$)/, "").replace(/%%\{[\s\S]*?\}%%/g, ""));
 }
 function refuseLegacyWorkflow(section, path) {
   const scene = section.scene;

@@ -37,7 +37,7 @@
     "../../focus/src/model.ts": "df0b7f53b74f63cb97eee4e17bc6bad98d94376a98fb81b6c504097d6f820252",
     "../../focus/src/validation/readability.ts": "59e2ce44af621f4ba7b56e97251bba2d00eed8f3f748f23b7abf7e63b6a603ed",
     "../../focus/src/validation/index.ts": "e161c978ed30386f946ff150ccdeb7267c4599c4d8b6ca0f1deabbc605d0851c",
-    "../../focus/src/validation/diagram-intent.ts": "81c7f3b961073d2184838dff9a6e8e9d14210863090cf979dc7f8ad1b48fad56",
+    "../../focus/src/validation/diagram-intent.ts": "91da1d2941439b4508442105ca6cf1145a1e38ab43e2979fff87d830f8ea492e",
     "../../focus/src/render/presentation.ts": "c03d55184c1652d5147448b73a41460afdb4ade8681da35ac38e6c360c8a564c",
     "../../focus-interactive/src/response-line.ts": "8e8b7709b5bb10dba3017fd284d2546086f220a00cb8a5ef745a3c202ab02c1e",
     "../../focus/src/render/evidence.ts": "a1dc9dab018773645cd3cbe5adc1622fcb670b4931352b1878f92e7b1411bfe0",
@@ -46,8 +46,8 @@
     "../../focus/src/render/evidence-figures.ts": "372f6866b152567d3567f1840fd07b8e03cfc245d5e456ef73fd3fb2a8331b43",
     "../../../scripts/build-focus-vue.mjs": "882d619c29333adeb866c6f907bbebfd777abe0fce74a74baffb4fc406d12f02"
   },
-  "html": "24cf3164854fe2d8371a9141a448d36fb84dbdea925943d7cf11a302c3b250ee",
-  "validator": "e23dfc38b6ff58cae26ff062d3bd77fc87f04596b0013a406794743d3306bc1c",
+  "html": "90f0c7ae7fc9479e3788005da181687f3898dcf120bf3367416618a147992216",
+  "validator": "b451b4e8699507dee36d1b74facf0b6d2f76cf4c67d8dce73a1b6b79fe3b7f98",
   "modules": [
     "\u0000plugin-vue:export-helper",
     "App.vue",
