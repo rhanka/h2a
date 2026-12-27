@@ -1363,6 +1363,7 @@ export type PanelLiveSession = Readonly<{
   role?: string | undefined;
   profile?: string | undefined;
   mtimeMs: number;
+  lastActivityAt?: number;
   status: RightPanelSessionStatus;
   displayedHere: boolean;
   controlledElsewhere: boolean;
@@ -1417,6 +1418,7 @@ export function groupPanelSessions(
     draftCapability: s.draftCapability,
     draftRecovery: s.draftRecovery,
     mtimeMs: s.mtimeMs,
+    ...activityTime(s.lastActivityAt),
     ...(s.resumeConversationVerified !== undefined
       ? { resumeConversationVerified: s.resumeConversationVerified }
       : {}),
@@ -1976,6 +1978,7 @@ export function resolvePinnedRowsForGroup(args: {
         ...(linked && { previousConvId: receipt.convId }),
         sessionId: live.id,
         status: live.status,
+        ...activityTime(live.lastActivityAt),
         ...(live.displayedHere !== undefined ? { displayedHere: live.displayedHere } : {}),
         ...(live.controlledElsewhere !== undefined
           ? { controlledElsewhere: live.controlledElsewhere }
@@ -2414,6 +2417,7 @@ function diskSnapshot(snapshot: RightPanelSnapshot): RightPanelSnapshot {
         sessions: sessions.map((session) => {
           const {
             mtimeMs: _mtimeMs,
+            lastActivityAt: _lastActivityAt,
             identityDetails: _identityDetails,
             delegatedChildren: _delegatedChildren,
             delegatedNames: _delegatedNames,
@@ -2428,6 +2432,7 @@ function diskSnapshot(snapshot: RightPanelSnapshot): RightPanelSnapshot {
         ...(pinned === undefined ? {} : {
           pinned: pinned.map((pin) => {
             const {
+              lastActivityAt: _lastActivityAt,
               delegatedChildren: _delegatedChildren,
               delegatedDegraded: _delegatedDegraded,
               delegatedDegradedReason: _delegatedDegradedReason,
@@ -3537,6 +3542,7 @@ export function resolveUnmanagedRows(args: {
         label: lane.text,
         ...(lane.fallback ? { laneFallback: lane.text } : {}),
         status: "idle",
+        ...activityTime(s.startedAt),
         project,
         workspace: conductorWorkspace(role, args.srcRoot, s.cwd) ?? formatWorkspaceRepoName(project),
         ...(role !== undefined ? { role } : {}),
@@ -3558,6 +3564,25 @@ function registeredConversation(entry: RegistryEntry | undefined): TranscriptTar
   return entry?.convId ? { tool: entry.tool, cwd: entry.cwd, conversationId: entry.convId } : null;
 }
 
+function activityTime(at: number | undefined): { lastActivityAt?: number } {
+  return at !== undefined && at > 0 && Number.isFinite(at) ? { lastActivityAt: at } : {};
+}
+
+function projectChildrenWithActivity(args: Parameters<typeof projectChildrenForConductor>[0]) {
+  const projected = projectChildrenForConductor(args);
+  return {
+    ...projected,
+    children: projected.children.map((child) => {
+      const binding = child.nativeBinding;
+      if (binding === undefined) return child;
+      const session = args.nativeInventory.sessions.find((s) =>
+        s.id === binding.sessionId && s.socketPath === binding.socketPath &&
+        s.generation === binding.generation && s.incarnation === binding.incarnation);
+      return { ...child, ...activityTime(session?.startedAt) };
+    }),
+  };
+}
+
 /** Exported for tests: the Claude subagent rows of one parent conversation. */
 export function localClaudeChildren(
   tool: string | undefined, cwd: string | undefined, convId: string | undefined,
@@ -3573,6 +3598,7 @@ export function localClaudeChildren(
       id: `claude-subagent:${target.parentConversationId}:${target.conversationId}`,
       label: subagentDisplayName(name, target.conversationId),
       tool: "claude", state: subagentLifecycle({ lastProgressAt }, nowMs).lifecycle === "live" ? "registered" : "done",
+      ...activityTime(lastProgressAt),
       origin: "claude-subagent", transcriptTarget: target, ...(folded ? { folded: true } : {}),
     };
   };
@@ -3698,7 +3724,7 @@ export function resolveUnpinnedLiveSession(args: {
   tmuxView: HostViewSnapshot["tmux"];
   /** Boot id already read by the caller (absent: read for this row). */
   currentBootId?: string | undefined;
-}): { id: string; project: string; controlled: boolean } | undefined {
+}): { id: string; project: string; controlled: boolean; startedAt?: number | undefined } | undefined {
   const { entry } = args;
   if (!isManagedLocalKind(entry.kind)) return undefined;
   if (
@@ -3719,7 +3745,7 @@ export function resolveUnpinnedLiveSession(args: {
   if (entry.kind === "local-native") {
     const owner = resolveNativeOwner(id, args.nativeInventory);
     if (owner.state !== "found" || owner.session.status !== "running") return undefined;
-    return { id, project, controlled: owner.session.controlled === true };
+    return { id, project, controlled: owner.session.controlled === true, startedAt: owner.session.startedAt };
   }
   if (!args.tmuxView.known || !args.tmuxView.sessions.some((s) => s.name === id)) {
     return undefined;
@@ -3921,6 +3947,7 @@ export async function buildLiveRightPanelSnapshot(
             mission: lane.text,
             ...(lane.fallback ? { laneFallback: lane.text } : {}),
             status: "running",
+            ...activityTime(owner.session.startedAt),
             ...(proj !== undefined ? { project: proj, workspace: conductorWorkspace(role, srcRootConsult, entry.cwd) ?? formatWorkspaceRepoName(proj) } : {}),
             scope: workspaceScopeForCwd(srcRootConsult, entry.cwd),
             ...(role !== undefined ? { role } : {}),
@@ -3966,6 +3993,7 @@ export async function buildLiveRightPanelSnapshot(
             mission: lane.text,
             ...(lane.fallback ? { laneFallback: lane.text } : {}),
             status: "running",
+            ...activityTime(nativeState.startedAt),
             scope: workspaceScopeForCwd(srcRootConsult, entry?.cwd),
             ...(role !== undefined ? { role } : {}),
             ...sessionProfile(consultRoles, nativeSessionId, convId),
@@ -4096,6 +4124,7 @@ export async function buildLiveRightPanelSnapshot(
             tool: entry.tool,
             ...(entry.kind === "local-tmux" ? { readOnlyConversation: registeredConversation(entry) } : {}),
             mtimeMs: Number.isFinite(Date.parse(entry.lastSeenAt)) ? Date.parse(entry.lastSeenAt) : 0,
+            ...activityTime(live.startedAt),
             },
           });
           consultCandidates.push({
@@ -4167,7 +4196,7 @@ export async function buildLiveRightPanelSnapshot(
           const registeredParent = registryEntries.find((entry) => entry.convId === convId);
           const parentSessionId = live?.id ?? registeredParent?.tmuxSession;
           if (!parentSessionId) continue;
-          const deleg = projectChildrenForConductor({
+          const deleg = projectChildrenWithActivity({
               parentSessionId,
               parentConversationId: convId,
               parentInstances: consultPresenceBySession.get(parentSessionId) ?? [],
@@ -4191,7 +4220,7 @@ export async function buildLiveRightPanelSnapshot(
           const process = u.row.unmanagedProcess;
           const cwd = process?.cwd ?? (u.registryId ? consultRegistryById.get(u.registryId)?.cwd : undefined);
           const children = localClaudeChildren(u.row.tool, cwd, u.convId, process, { home, env }, nowMs);
-          const deleg = u.row.unmanaged === true ? { children, degraded: false } : projectChildrenForConductor({
+          const deleg = u.row.unmanaged === true ? { children, degraded: false } : projectChildrenWithActivity({
             parentSessionId: u.row.id,
             ...(u.convId !== undefined ? { parentConversationId: u.convId } : {}),
             parentInstances: consultPresenceBySession.get(u.row.id) ?? [],
@@ -4685,6 +4714,7 @@ export async function buildLiveRightPanelSnapshot(
       role?: string | undefined;
       profile?: string | undefined;
       mtimeMs: number;
+      lastActivityAt?: number;
       ambiguous: boolean;
       displayedHere: boolean;
       controlledElsewhere: boolean;
@@ -4720,6 +4750,7 @@ export async function buildLiveRightPanelSnapshot(
       id: string,
       ambiguous: boolean,
       controlled: boolean,
+      startedAt?: number,
     ): void => {
       if (seenSessionIds.has(id)) return;
       seenSessionIds.add(id);
@@ -4755,6 +4786,7 @@ export async function buildLiveRightPanelSnapshot(
         ...(resolvedRole !== undefined ? { role: resolvedRole } : {}),
         ...sessionProfile(roleMaps, id, registryConvId),
         mtimeMs: session.mtimeMs,
+        ...activityTime(startedAt),
         ambiguous,
         displayedHere: id === opts.currentSessionId,
         controlledElsewhere: controlled && id !== opts.currentSessionId,
@@ -4782,6 +4814,7 @@ export async function buildLiveRightPanelSnapshot(
             session.managedName,
             false,
             owner.session.controlled === true,
+            owner.session.startedAt,
           );
         } else if (owner.state === "ambiguous-owner") {
           pushCandidate(session, session.managedName, true, false);
@@ -4838,6 +4871,7 @@ export async function buildLiveRightPanelSnapshot(
         ...(role !== undefined ? { role } : {}),
         ...sessionProfile(roleMaps, live.id, entry.convId),
         mtimeMs: Number.isFinite(seen) ? seen : 0,
+        ...activityTime(live.startedAt),
         ambiguous: false,
         displayedHere: live.id === opts.currentSessionId,
         controlledElsewhere: live.controlled && live.id !== opts.currentSessionId,
@@ -4881,6 +4915,7 @@ export async function buildLiveRightPanelSnapshot(
         ...(u.row.role !== undefined ? { role: u.row.role } : {}),
         ...(u.row.profile !== undefined ? { profile: u.row.profile } : {}),
         mtimeMs: 0,
+        ...activityTime(u.row.lastActivityAt),
         ambiguous: false,
         displayedHere: false,
         controlledElsewhere: false,
@@ -5004,7 +5039,7 @@ export async function buildLiveRightPanelSnapshot(
     >();
     for (const c of liveCandidates) {
       const children = localClaudeChildren(c.tool, c.cwd, c.convId, c.unmanagedProcess, { home, env }, nowMs);
-      const projected = c.unmanaged === true ? { children, degraded: false } : projectChildrenForConductor({
+      const projected = c.unmanaged === true ? { children, degraded: false } : projectChildrenWithActivity({
         parentSessionId: c.id,
         parentConversationId: c.convId,
         parentInstances: c.instances,
@@ -5153,6 +5188,7 @@ export async function buildLiveRightPanelSnapshot(
           ...(c.role !== undefined ? { role: c.role } : {}),
           ...(c.profile !== undefined ? { profile: c.profile } : {}),
           mtimeMs: c.mtimeMs,
+          ...activityTime(c.lastActivityAt),
           status,
           displayedHere: c.displayedHere,
           controlledElsewhere: c.controlledElsewhere,
@@ -5190,6 +5226,7 @@ export async function buildLiveRightPanelSnapshot(
           id: managedName,
           label: entry.label ?? managedName,
           status: "running",
+          ...activityTime(owner.session.startedAt),
           ...(proj !== undefined ? { project: proj, workspace: conductorWorkspace(roleMaps.roleByConvId.get(entry.convId), srcRoot, entry.cwd) ?? formatWorkspaceRepoName(proj) } : {}),
           scope: workspaceScopeForCwd(srcRoot, entry.cwd),
           ...sessionProfile(roleMaps, managedName, entry.convId),
@@ -5209,6 +5246,7 @@ export async function buildLiveRightPanelSnapshot(
           convId: s.convId,
           label: s.label,
           status: s.status,
+          ...activityTime(s.lastActivityAt),
           project: s.project,
           workspace: s.workspace ?? formatWorkspaceRepoName(s.project),
           scope: s.scope,

@@ -226,6 +226,8 @@ export type RightPanelDelegatedChild = Readonly<{
   project?: string | undefined;
   workspace?: string | undefined;
   state: "registered" | "pending" | "running" | "throttled" | "failed" | "done" | "cancelled" | "unavailable";
+  /** Last known progress or session start, in epoch milliseconds. */
+  lastActivityAt?: number;
   origin: "mcp:h2a_run" | "cli:h2a-delegate" | "h2a-subagent" | "claude-subagent" | "web-queue" | "llm-mesh";
   /** Web-job display metadata (QA-4 row 9, r2 §4.1); `nativeBinding` stays undefined. */
   externalState?: import("../subcontractors/webjobs-schema.js").ExternalJobState | undefined;
@@ -279,6 +281,8 @@ export type RightPanelSession = Readonly<{
   mission?: string;
   status: RightPanelSessionStatus;
   delegated?: boolean;
+  /** Last known progress or session start, in epoch milliseconds. */
+  lastActivityAt?: number;
   /** Last activity of the session, for "most recent of the first group" (S1). */
   mtimeMs?: number;
   /** Pre-localised badges appended after the built-in ones (station, S1). */
@@ -355,6 +359,8 @@ export type RightPanelRestorableRow = Readonly<{
   state: RightPanelRestorableState;
   /** Localised state line (station-decorated; the renderer prefers it). */
   stateText?: string | undefined;
+  /** Last known progress or session start, in epoch milliseconds. */
+  lastActivityAt?: number;
   /** Issue code of a failed relaunch. */
   code?: string | undefined;
   /** True when sourced from a local snapshot cache (non-authorizing until freshly revalidated; `ARCH.md §1 L3.3`). */
@@ -382,6 +388,8 @@ export type RightPanelPinnedRow = Readonly<{
   sessionId?: string | undefined;
   /** Live session status if already running. */
   status?: RightPanelSessionStatus | undefined;
+  /** Last known progress or session start, in epoch milliseconds. */
+  lastActivityAt?: number;
   displayedHere?: boolean | undefined;
   controlledElsewhere?: boolean | undefined;
   /** True when durably stopped by the owner (`ARCH.md §1 L3.1`); blocks restore and clicks even on P0. */
@@ -1606,6 +1614,8 @@ export type RightPanelHandleInputOptions = Readonly<{
   bracketedPasteEnabled?: boolean;
   kittyKeyboardEnabled?: boolean;
   statusBarActive?: boolean;
+  /** The session zone shows a local view (history): its mouse is never the session's. */
+  localMain?: boolean;
   /** True when a cell of the session zone (0-based) holds a link (pane link fix). */
   sessionLinkAt?: (row: number, col: number) => boolean;
 }>;
@@ -2612,7 +2622,7 @@ export class RightPanelController {
   /** Drag of the vertical separator (panel width) in progress (inc5-4 B). */
   #widthDrag: { motion: boolean } | undefined;
   /** Selection drag in the session zone; `motion` as for the separators. */
-  #sessionDrag: { motion: boolean } | undefined;
+  #sessionDrag: { motion: boolean; cancelled?: boolean } | undefined;
   /**
    * Ctrl+click on a link of a session that reads the mouse: the press was
    * kept from the session, so are its motions and its release.
@@ -3061,6 +3071,12 @@ export class RightPanelController {
 
   hasPendingEscape(): boolean {
     return this.#parser.hasPendingEscape();
+  }
+
+  /** End a local gesture and keep its remaining motion and release local. */
+  cancelSessionDrag(holdRelease = false): void {
+    if (this.#sessionDrag?.motion) this.#stdout.write(GESTURE_MOTION_END);
+    if (this.#sessionDrag || holdRelease) this.#sessionDrag = { motion: false, cancelled: true };
   }
 
   statusBarMarker(): RightPanelBarMarkerState {
@@ -6078,11 +6094,13 @@ export class RightPanelController {
     forwardedMouse?: RightPanelForwardedMouse;
   } {
     const effectiveMode: MouseTrackingMode | null =
-      opts.cliMouseMode !== undefined
-        ? opts.cliMouseMode
-        : opts.cliMouseEnabled
-          ? 1000
-          : null;
+      opts.localMain === true
+        ? null
+        : opts.cliMouseMode !== undefined
+          ? opts.cliMouseMode
+          : opts.cliMouseEnabled
+            ? 1000
+            : null;
     const effectiveEncoding: MouseEncoding = opts.cliMouseEncoding ?? "sgr";
     const statusBarActive =
       opts.statusBarActive !== undefined
@@ -6124,19 +6142,22 @@ export class RightPanelController {
       const isMotion = (event.button & 32) !== 0;
       return this.#dragWidthTo(event.x, !isMotion);
     }
-    if (this.#sessionDrag) {
+    if (this.#sessionDrag && !(event.wheel && (opts.localMain || this.#sessionDrag.cancelled))) {
       // A session selection owns the mouse until its release, wherever it goes.
       if (event.wheel) return { dirty: false, actions: [] };
       const isMotion = (event.button & 32) !== 0;
       const cell = this.#sessionCell(event, geom, statusBarActive);
       if (isMotion) {
-        return { dirty: false, actions: [{ type: "session-select", phase: "extend", ...cell }] };
+        return {
+          dirty: false,
+          actions: this.#sessionDrag.cancelled ? [] : [{ type: "session-select", phase: "extend", ...cell }],
+        };
       }
       const drag = this.#sessionDrag;
       this.#sessionDrag = undefined;
       if (drag.motion) this.#stdout.write(GESTURE_MOTION_END);
       if (event.release) {
-        return { dirty: false, actions: [{ type: "session-select", phase: "end", ...cell }] };
+        return { dirty: false, actions: drag.cancelled ? [] : [{ type: "session-select", phase: "end", ...cell }] };
       }
       // A new press means the release was lost: the selection is dropped and
       // the press is routed as usual (panel, marker, session).
