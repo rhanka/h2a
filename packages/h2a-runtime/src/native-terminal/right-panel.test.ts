@@ -1698,6 +1698,63 @@ describe("repo role profiles", () => {
     }
   });
 
+  it.each([
+    { seat: { conductor: "muse:surch:harvest", sessionId: "native-muse", stale: false }, heading: "orchard · Muse lead" },
+    { seat: { conductor: "muse:surch:harvest", sessionId: "native-muse", stale: true }, heading: "orchard · Muse lead" },
+    { seat: { conductor: "muse:surch:harvest", stale: false }, heading: "orchard · terminal inconnu" },
+    { seat: { conductor: null, stale: false }, heading: "orchard · conducteur inconnu" },
+    { seat: undefined, heading: "orchard · Pinned lead" },
+  ])("shows $heading on the repo line", ({ seat, heading }) => {
+    const out = new FakeOut();
+    out.columns = 180;
+    const snapshot = buildRightPanelSnapshot({
+      groups: [{
+        title: "Garden", members: ["orchard"],
+        ...(seat ? { conductorSeats: [{ workspace: "orchard", ...seat }] } : {}),
+        pinned: [{ convId: "pin", label: "Pinned lead", project: "orchard", role: "conductor" }],
+        sessions: [
+          { id: "native-muse", label: "Muse lead", status: "running", project: "orchard", tool: "muse" },
+          ...(seat ? [{
+            id: "control", label: "Other live control", status: "running" as const, role: "control", project: "orchard",
+          }] : []),
+          { id: "stopped-worker", label: "Stopped lane", status: "paused", project: "orchard", stoppedByOwner: true },
+        ],
+      }],
+      decisions: [],
+    });
+    const panel = new RightPanelController({
+      stdout: out, snapshot, width: 68, side: "left", consultationMode: true,
+      clickActivates: true, isStatusBarActive: () => false,
+    });
+    panel.setOpen(true, { focus: true });
+    panel.paint();
+    const rows = paintedRows(out);
+    const head = rowOf(out, heading);
+    if (seat) {
+      const control = rowOf(out, "Other live control");
+      expect(control).toBeGreaterThan(head);
+      expect(rows.get(control)).toContain("conflit de conduite");
+      expect(rows.get(control)).not.toContain("ancienne conversation");
+    }
+    if (seat?.stale) expect(rows.get(head)).toContain("dernier état connu");
+    if (seat?.sessionId) {
+      expect([...rows.values()].filter((row) => row.includes("Muse lead"))).toHaveLength(1);
+      expect(panel.handleInput(click(25, head), INPUT).actions).toContainEqual(
+        expect.objectContaining({ type: "activate-session", sessionId: "native-muse" }),
+      );
+      const before = out.chunks.length;
+      panel.handleInput(click(3, head), INPUT);
+      panel.paint();
+      expect(rowOf(out, heading, before)).toBe(head);
+      expect([...paintedRows(out, before).values()].some((row) => row.includes("Other live control"))).toBe(false);
+    } else if (seat) {
+      expect(panel.handleInput(click(25, head), INPUT).actions).toContainEqual(
+        expect.objectContaining({ type: "select-workspace", workspace: "orchard" }),
+      );
+      expect(rows.get(head)).not.toContain("Pinned lead");
+    }
+  });
+
   it.each([false, true])("keeps one workspace owner and distinguishes the other conversations (conflict: %s)", (conflict) => {
     const out = new FakeOut();
     out.columns = 180;
