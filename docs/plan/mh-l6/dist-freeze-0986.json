@@ -421,13 +421,13 @@
     },
     {
       "name": "native-host.js",
-      "local": "039bd60703a742f3",
+      "local": "6a053f18400b3726",
       "published": "91ea3d984755a64e",
       "outcome": "differing"
     },
     {
       "name": "native-terminal/op.js",
-      "local": "5ff7f3ec45a02b27",
+      "local": "475de15d658d4aa9",
       "published": "e0f4efc4318ef16d",
       "outcome": "differing"
     },
