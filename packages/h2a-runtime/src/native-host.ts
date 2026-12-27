@@ -1301,9 +1301,10 @@ export function probeNativeOutputSince(
   name: string,
   afterSeq: number,
   socketPath?: string,
+  format: "screen" | "last-line" = "screen",
 ): NativeOutputSinceProbe | undefined {
   const { status, payload } = runOp(
-    ["capture-since", "--id", name, "--after-seq", String(afterSeq)],
+    ["capture-since", "--id", name, "--after-seq", String(afterSeq), ...(format === "last-line" ? ["--format", format] : [])],
     { allowFailure: true, socketPath },
   );
   if (status !== 0 || !payload || typeof payload !== "object") return undefined;
@@ -1693,11 +1694,11 @@ export function startNativeH2aSidecar(
           let detail = `the agent session ${name} exited during sidecar readiness`;
           if (current.state === "found" && parent.state === "found") {
             try {
-              const output = probeNativeOutputSince(name, 0, ownerSocket);
+              const output = probeNativeOutputSince(name, 0, ownerSocket, "last-line");
               if (output?.status === "exited" && output.generation === parent.session.generation &&
                 output.incarnation === parent.session.incarnation) {
-                const lastLine = output.text.trimEnd().split("\n").at(-1)?.trim();
-                if (lastLine) detail += `: ${redactCrashText(lastLine)}`;
+                const lastLine = redactCrashText(output.text, output.text.length).trim().slice(0, 160);
+                if (lastLine) detail += `: ${lastLine}`;
               }
             } catch {
               // Best-effort diagnostic. Preserve the confirmed exit if capture fails.
