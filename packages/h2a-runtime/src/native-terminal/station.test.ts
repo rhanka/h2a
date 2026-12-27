@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 import xtermMod from "@xterm/headless";
+import { frameFromRetained } from "@sentropic/cluster-mesh/workstation/terminal";
 
 import type { RemoteCliConfig } from "../config.js";
 import { paneLaneIdentifiers } from "../pane-core/sessions.js";
@@ -26,6 +27,7 @@ import type {
   NativeTerminalSessionState,
 } from "./host.js";
 import { createNativeStatusBar } from "./op.js";
+import { loadHeadlessTerminal } from "./headless-terminal.js";
 import { NativeTerminalRemoteError, type NativePaneStopFence } from "./protocol.js";
 import {
   buildRightPanelSnapshot,
@@ -263,6 +265,8 @@ class FakeHost {
   readonly sessions = new Map<string, FakeSession>();
   readonly clients = new Set<FakeClient>();
   hooks: FakeHostHooks = {};
+  snapshot?: StationHostClient["snapshot"];
+  readHistory?: StationHostClient["readHistory"];
   onPaneStop?: (fence: NativePaneStopFence) => void;
   /** Fails every request of every connection (host muted or restarting). */
   down = false;
@@ -320,9 +324,13 @@ class FakeClient implements StationHostClient {
   deleteDraft?: StationHostClient["deleteDraft"];
   stopPaneIfCurrent?: (fence: NativePaneStopFence) => Promise<NativeTerminalSessionState>;
   stopIfIncarnation?: () => Promise<NativeTerminalSessionState>;
+  snapshot?: StationHostClient["snapshot"];
+  readHistory?: StationHostClient["readHistory"];
 
   constructor(host: FakeHost) {
     this.host = host;
+    this.snapshot = host.snapshot;
+    this.readHistory = host.readHistory;
     if (host.onPaneStop !== undefined) {
       this.stopPaneIfCurrent = async (fence) => {
         this.#guard();
@@ -406,6 +414,7 @@ class FakeClient implements StationHostClient {
       generation: this.host.generation,
       hostPid: this.host.hostPid,
       protocolVersion: 1 as const,
+      ...(this.snapshot !== undefined ? { screenSnapshot: true } : {}),
       ...(this.host.composerBrokerVersion !== undefined
         ? { composerBrokerVersion: this.host.composerBrokerVersion }
         : {}),
@@ -7716,7 +7725,7 @@ describe("pane copy fix: the session zone gestures, end to end in the station", 
   };
   /** Outer row (1-based) where the frozen view shows `text`, from the last full frame. */
   const frozenRow = (h: Harness, text: string): number => {
-    const frames = h.stdout.text().split("\x1b[?2026h").filter((frame) => frame.includes("History · lines"));
+    const frames = h.stdout.text().split("\x1b[?2026h").filter((frame) => frame.includes("History · "));
     const at = frames.at(-1)!.indexOf(text);
     if (at < 0) throw new Error(`not in the frozen view: ${text}`);
     const moves = [...frames.at(-1)!.slice(0, at).matchAll(/\x1b\[(\d+);\d+H/g)];
@@ -7846,6 +7855,138 @@ describe("pane copy fix: the session zone gestures, end to end in the station", 
         expect(x.persisted().state.panelWidth).toBe(36);
         x.stdin.type(clickPanel(x, "[-] [+]", "[-]"));
         expect(x.persisted().state.panelWidth).toBe(32);
+        expect(actions()).toEqual(["open"]);
+      },
+    );
+    await h.run();
+    expect(api.writes).toEqual([]);
+  });
+
+  it("gives history keys to the focused panel and restores them on a session click", async () => {
+    const { h, api, actions, open } = inHistory();
+    h.step(
+      ...open,
+      (x) => {
+        const row = frozenRow(x, "gel ligne 045");
+        const mark = x.stdout.mark();
+        // The empty part of the panel header gives focus without activating a row.
+        x.stdin.type(pressAt(1, 1) + "/v");
+        expect(plain(x.stdout.since(mark))).toContain("commande inconnue : /v");
+        x.stdin.type("itejkgGq" + "\x1b[A\x1b[B\x1b[5~\x1b[6~\x1b[H\x1b[F" + "/g");
+        expect(plain(x.stdout.since(mark))).toContain("/g_");
+        expect(frozenRow(x, "gel ligne 045")).toBe(row);
+        x.stdin.type("\x1b");
+      },
+      tick,
+      (x) => {
+        expect(actions()).toEqual(["open"]);
+        const row = frozenRow(x, "gel ligne 045");
+        x.stdin.type(pressAt(X0 + 5, row) + "k");
+        expect(frozenRow(x, "gel ligne 045")).toBe(row + 1);
+        x.stdin.type("q");
+        expect(actions()).toEqual(["open", "close"]);
+      },
+    );
+    await h.run();
+    expect(api.writes).toEqual([]);
+  });
+
+  it("refuses a URL cut at a host history row or at the frozen screen junction", async () => {
+    const { h, api, actions } = inHistory();
+    const interior = "https://example.org/interior/" + "a".repeat(88 - "https://example.org/interior/".length);
+    const junction = "https://example.org/junction/" + "b".repeat(88 - "https://example.org/junction/".length);
+    const frame = await frameFromRetained(
+      "screen-continuation\r\nhttps://example.org/complete\r\n", 1, 88, 30, undefined, await loadHeadlessTerminal(),
+    );
+    if (!frame) throw new Error("missing snapshot fixture");
+    api.host.snapshot = async () => ({
+      generation: api.host.generation, incarnation: api.incarnation, latestSeq: 1, ageMs: 60_000,
+      frame: { ...frame, normalWrapped: [true, ...(frame.normalWrapped?.slice(1) ?? [])] },
+    });
+    const rows = [...Array<string>(37).fill("fixture row\x1b[K"), interior, "history-continuation\x1b[K", junction];
+    const readHistory = vi.fn<NonNullable<StationHostClient["readHistory"]>>(async (_id, { beforeLine = rows.length, count }) => {
+      const from = Math.max(0, beforeLine - count);
+      return { generation: api.host.generation, incarnation: api.incarnation, seq: 1, total: rows.length, from, lines: rows.slice(from, beforeLine) };
+    });
+    api.host.readHistory = readHistory;
+    h.step(
+      (x) => x.stdin.type(SGRM(64, X0 + 5, 5)),
+      h.waitUntil((x) => plain(x.stdout.text()).includes("of 70"), "host history page"),
+      (x) => {
+        expect(readHistory).toHaveBeenCalled();
+        for (const url of [interior, junction]) {
+          const row = frozenRow(x, url);
+          const mark = x.stdout.mark();
+          x.stdin.type(SGRM(16, X0 + 5, row) + SGRM(16, X0 + 5, row, true));
+          expect(x.opened).toEqual([]);
+          expect(plain(x.stdout.since(mark))).toContain("URL may be cut");
+        }
+        const row = frozenRow(x, "https://example.org/complete");
+        x.stdin.type(SGRM(16, X0 + 5, row) + SGRM(16, X0 + 5, row, true));
+        expect(x.opened).toEqual(["https://example.org/complete"]);
+        expect(actions()).toEqual(["open"]);
+      },
+    );
+    await h.run();
+    expect(api.writes).toEqual([]);
+  });
+
+  it.each(["\x1b[", "\x1bO"])("times out a standalone %j without taking the next key", async (alt) => {
+    const { h, api, actions, open } = inHistory();
+    h.step(
+      ...open,
+      (x) => x.stdin.type(alt),
+      // The input pump writes on its own turn: wait for the bytes themselves.
+      h.waitUntil(() => api.writes.join("") === alt, "Alt key sent alone"),
+      () => expect(actions()).toEqual(["open", "close"]),
+      (x) => x.stdin.type("z"),
+    );
+    await h.run();
+    expect(api.writes.join("")).toBe(alt + "z");
+  });
+
+  it("consumes only the Escape that closes the history view", async () => {
+    const { h, api, actions, open } = inHistory();
+    h.step(
+      ...open,
+      (x) => {
+        x.stdin.type("\x1b");
+        x.stdin.type("\x1b");
+      },
+      tick,
+      () => expect(actions()).toEqual(["open", "close"]),
+    );
+    await h.run();
+    expect(api.writes.join("")).toBe("\x1b");
+  });
+
+  it("keeps a fragmented mouse gesture following the closing Escape local", async () => {
+    const { h, api, actions, open } = inHistory("\x1b[?1002h\x1b[?1006h");
+    open[3] = (x) => x.stdin.type("\x1b[5~");
+    h.step(
+      ...open,
+      (x) => {
+        x.stdin.type("\x1b");
+        for (const byte of SGRM(0, X0 + 5, 5)) x.stdin.type(byte);
+        expect(actions()).toEqual(["open", "close"]);
+        x.stdin.type(SGRM(32, X0 + 6, 5) + SGRM(0, X0 + 6, 5, true) + "live");
+      },
+      tick,
+    );
+    await h.run();
+    expect(api.writes.join("")).toBe("live");
+  });
+
+  it("repaints the frozen history footer on a terminal resize", async () => {
+    const { h, api, actions, open } = inHistory();
+    h.step(
+      ...open,
+      (x) => {
+        const mark = x.stdout.mark();
+        x.stdout.rows = 27;
+        x.resizeListener?.();
+        // The relay moves and erases by session column, so only the row is fixed.
+        expect(x.stdout.since(mark)).toMatch(/\x1b\[27;\d+H(?:\x1b\[[\d;]*[A-Za-z])*History · lines/);
         expect(actions()).toEqual(["open"]);
       },
     );
