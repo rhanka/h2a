@@ -4,7 +4,8 @@
  * the session area. Nothing here reaches the session: these frames are
  * painted locally, the session never receives a byte from them.
  */
-import { plainRow } from "@sentropic/cluster-mesh/workstation/terminal";
+import { HistoryRender, plainRow, type HeadlessCtor, type HeadlessTerminal } from "@sentropic/cluster-mesh/workstation/terminal";
+import type { ParsedSgrMouseEvent } from "./panel-input.js";
 
 const SYNC_BEGIN = "\x1b[?2026h";
 const SYNC_END = "\x1b[?2026l";
@@ -17,11 +18,14 @@ export type HistoryViewportCommand =
   | Readonly<{ kind: "page"; pages: number }>
   | Readonly<{ kind: "top" }>
   | Readonly<{ kind: "close" }>
+  | Readonly<{ kind: "escape" }>
   | Readonly<{ kind: "pour" }>
-  /** A mouse event that is not a wheel notch: the panel decides. */
-  | Readonly<{ kind: "mouse"; raw: string; x: number; y: number; release: boolean }>
+  /** Mouse coordinates stay available for routing before scrolling. */
+  | ({ readonly kind: "mouse" } & ParsedSgrMouseEvent)
+  /** A focus report of the outer terminal: the viewport stays as it is. */
+  | Readonly<{ kind: "focus" }>
   /** Anything else: the viewport closes and the bytes go their usual way. */
-  | Readonly<{ kind: "other"; raw: string }>;
+  | Readonly<{ kind: "other" }>;
 
 const SGR_MOUSE = /^\x1b\[<(\d+);(\d+);(\d+)([Mm])/;
 const KEYS: ReadonlyArray<readonly [string, HistoryViewportCommand]> = [
@@ -50,42 +54,60 @@ const KEYS: ReadonlyArray<readonly [string, HistoryViewportCommand]> = [
   ["V", { kind: "pour" }],
 ];
 
-/** Commands of one input chunk received while the viewport is open. */
-export function parseHistoryViewportInput(chunk: string): HistoryViewportCommand[] {
-  const out: HistoryViewportCommand[] = [];
-  let rest = chunk;
-  if (rest === "\x1b") return [{ kind: "close" }];
-  while (rest.length > 0) {
-    const mouse = SGR_MOUSE.exec(rest);
-    if (mouse) {
-      const button = Number(mouse[1]);
-      const x = Number(mouse[2]);
-      const y = Number(mouse[3]);
-      const release = mouse[4] === "m";
-      if ((button & 64) !== 0 && (button & 32) === 0) {
-        out.push({ kind: "scroll", lines: (button & 1) === 0 ? -HISTORY_WHEEL_LINES : HISTORY_WHEEL_LINES });
-      } else {
-        out.push({ kind: "mouse", raw: mouse[0], x, y, release });
-      }
-      rest = rest.slice(mouse[0].length);
-      continue;
-    }
-    const key = KEYS.find(([bytes]) => rest.startsWith(bytes));
-    if (key) {
-      out.push(key[1]);
-      rest = rest.slice(key[0].length);
-      continue;
-    }
-    out.push({ kind: "other", raw: rest });
-    break;
+/** Read one command from byte-aligned input. An incomplete escape needs more bytes. */
+export function readHistoryViewportInput(input: string): { command: HistoryViewportCommand; length: number } | undefined {
+  const mouse = SGR_MOUSE.exec(input);
+  if (mouse) {
+    const button = Number(mouse[1]);
+    return {
+      length: mouse[0].length,
+      command: {
+        kind: "mouse", button, x: Number(mouse[2]), y: Number(mouse[3]), release: mouse[4] === "m",
+        wheel: (button & 64) !== 0, shift: (button & 4) !== 0,
+      },
+    };
   }
-  return out;
+  if (input.startsWith("\x1b[I") || input.startsWith("\x1b[O")) {
+    return { command: { kind: "focus" }, length: 3 };
+  }
+  const key = KEYS.find(([bytes]) => input.startsWith(bytes));
+  if (key) return { command: key[1], length: key[0].length };
+  // A second Escape can start a mouse report immediately after the close key.
+  if (/^\x1b{1,2}(?:O|\[[\x20-\x3f]{0,61})?$/.test(input)) return undefined;
+  // Only that case is a lone Escape: Alt+key and terminal replies stay whole.
+  if (input.startsWith("\x1b\x1b[<")) {
+    return { command: { kind: "escape" }, length: 1 };
+  }
+  // While the panel has focus, leave any following escape sequence available
+  // for mouse routing even if the preceding input was ordinary text.
+  const nextEscape = input.indexOf("\x1b", 1);
+  return { command: { kind: "other" }, length: nextEscape < 0 ? input.length : nextEscape };
 }
 
 /** True when a chunk is a key that opens the history viewport (PgUp). */
 export function opensHistoryViewport(chunk: string, shiftOnly: boolean): boolean {
   if (chunk === "\x1b[5;2~") return true;
   return !shiftOnly && chunk === "\x1b[5~";
+}
+
+/** Keep the real soft-wrap flags when the station renders retained output locally. */
+export class LocalHistoryRender extends HistoryRender {
+  readonly #terminal: HeadlessTerminal | undefined;
+
+  constructor(Terminal: HeadlessCtor, cols: number, rows: number) {
+    let terminal: HeadlessTerminal | undefined;
+    super(class extends Terminal {
+      constructor(options: ConstructorParameters<HeadlessCtor>[0]) {
+        super(options);
+        terminal = this;
+      }
+    }, cols, rows);
+    this.#terminal = terminal;
+  }
+
+  isWrapped(row: number): boolean {
+    return this.#terminal?.buffer.normal.getLine(row)?.isWrapped === true;
+  }
 }
 
 export type HistoryViewportLabels = Readonly<{
@@ -97,22 +119,28 @@ export type HistoryViewportLabels = Readonly<{
 /**
  * One frame of the viewport: `viewRows` lines of the combined history and
  * screen, then the footer on the last row. Rows are overwritten in place,
- * inside synchronized output.
+ * inside synchronized output. Proven soft wraps preserve visible logical lines.
  */
 export function historyViewportFrame(options: {
   lines: ReadonlyArray<string | undefined>;
   rows: number;
   cols: number;
+  wrapped?: readonly boolean[];
   footer: string;
   loading: string;
 }): string {
   const viewRows = Math.max(1, options.rows - 1);
-  let out = `${SYNC_BEGIN}\x1b[0m`;
+  let out = `${SYNC_BEGIN}\x1b[0m\x1b[?7h`;
   for (let r = 0; r < viewRows; r += 1) {
     const line = options.lines[r];
-    out += `\x1b[${r + 1};1H${line ?? `\x1b[2m${clip(options.loading, options.cols)}\x1b[0m\x1b[K`}`;
+    // A short serialized row ends in an erase, so it cannot trigger autowrap.
+    const previous = options.lines[r - 1];
+    const continued = line !== undefined && options.wrapped?.[r] === true &&
+      previous !== undefined && !previous.endsWith("\x1b[K");
+    // Clearing a hard row also clears the mirror's wrap flag from the last frame.
+    out += `${continued ? "" : `\x1b[${r + 1};1H\x1b[2K`}${line ?? `\x1b[2m${clip(options.loading, options.cols)}\x1b[0m\x1b[K`}`;
   }
-  out += `\x1b[${options.rows};1H\x1b[0;7m${pad(options.footer, options.cols)}\x1b[0m${SYNC_END}`;
+  out += `\x1b[${options.rows};1H\x1b[2K\x1b[0;7m${pad(options.footer, options.cols)}\x1b[0m${SYNC_END}`;
   return out;
 }
 

@@ -42,7 +42,6 @@ import type {
   NativeTerminalSessionState,
 } from "./host.js";
 import {
-  HistoryRender,
   activeRows,
   frameFromRetained,
   retainedText,
@@ -51,11 +50,12 @@ import {
 import { loadHeadlessTerminal } from "./headless-terminal.js";
 import {
   HISTORY_WHEEL_LINES,
+  LocalHistoryRender,
   historyViewportFrame,
   lastTextLines,
   launchCardFrame,
   opensHistoryViewport,
-  parseHistoryViewportInput,
+  readHistoryViewportInput,
 } from "./history-viewport.js";
 import {
   NATIVE_TERMINAL_INTERACTIVE_READ_TIMEOUT_MS,
@@ -63,6 +63,7 @@ import {
   type NativeTerminalPing,
   type NativePaneStopFence,
 } from "./protocol.js";
+import { isOuterColInChild } from "./panel-geometry.js";
 import type { PanelInputEvent } from "./panel-input.js";
 import {
   RightPanelController,
@@ -71,6 +72,7 @@ import {
   groupRestorableRows,
   isPersistentPortfolioWorkspace,
   panelDisplayColumns,
+  routePanelMouse,
   workspaceKeyOf,
   type PanelGeometry,
   type PanelSide,
@@ -98,6 +100,7 @@ import {
   resolveRegistryPath,
   type RegistryEntry,
 } from "../registry.js";
+import { refreshPendingMuseConvIds } from "../pane-session.js";
 import {
   AMBIGUOUS_PIN_REASON,
   O2_PENDING_REASON,
@@ -264,6 +267,8 @@ const FOCUS_OUT = `${ESC}[O`;
 const SENTINEL_REPLY_BYTES = Buffer.from(STATION_SENTINEL_REPLY, "latin1");
 const LATE_TAIL_FLUSH_MS = 25;
 const PANEL_ESCAPE_FLUSH_MS = 25;
+/** Pause before the one early read that follows a keystroke (#796). */
+const ECHO_POLL_MS = 10;
 const IDLE_POLL_MIN_MS = 100;
 const IDLE_POLL_MAX_MS = 500;
 const ACTIVE_POLL_MS = 100;
@@ -404,11 +409,17 @@ export type StationStatusBar = SessionViewStatusBar & {
   setSessionSelection?(selection: SessionSelection | undefined): string;
   selectionText?(selection: SessionSelection): string;
   /** Link under a cell of the session zone (pane link fix), raw. */
-  linkAt?(point: SessionPoint): string | undefined;
+  linkAt?(point: SessionPoint, guard?: HistoryLinkGuard): string | undefined;
   /** Gate of the idle pass that links wrapped plain URLs. */
   setLinkifyGate?(gate: (() => boolean) | undefined): void;
   /** The idle linking pass itself (what to write), for the gate holder and tests. */
   linkifyWrappedUrls?(): string;
+};
+
+export type HistoryLinkGuard = {
+  /** Exclusive column of a possibly cut row, relative to the visible history. */
+  uncertainEndColumn(row: number): number | undefined;
+  onCut(): void;
 };
 
 /** S2 effect port: one detached `h2a` call, tokens after the binary. */
@@ -620,12 +631,18 @@ type HistoryViewport = {
   lines: Map<number, string>;
   /** Rows of the screen at opening: the bottom of the scrollable range. */
   screen: readonly string[];
+  screenWrapped?: readonly boolean[] | undefined;
+  screenCols?: number;
   /** Lines scrolled up from the bottom of history + screen. */
   offset: number;
   /** Pages being read, by their `beforeLine` (-1: the last page). */
   loading: Map<number, Promise<void>>;
   /** Compatibility rendering when the host has no `read-history`. */
-  local?: HistoryRender;
+  local?: LocalHistoryRender;
+  uncertainLineEnd?: Array<number | undefined>;
+  linkMayBeCut?: boolean;
+  pendingInput?: Buffer | undefined;
+  pendingEscapeAt?: number | undefined;
 };
 
 type RelaunchEntry = {
@@ -855,6 +872,14 @@ class StationCardOverlay implements RightPanelOverlay {
   }
 }
 
+/** Pointer motion forwarded to a CLI: it has no echo worth an early read. */
+function isMouseMotion(bytes: Buffer): boolean {
+  const text = bytes.toString("latin1");
+  const sgr = /^\x1b\[<(\d+);/.exec(text);
+  const button = sgr ? Number(sgr[1]) : text.startsWith("\x1b[M") ? text.charCodeAt(3) - 32 : 0;
+  return (button & 32) !== 0;
+}
+
 class Station {
   readonly #runtime: StationRuntime;
   readonly #options: StationOptions;
@@ -922,6 +947,8 @@ class Station {
   #discardedStatusText: string | undefined;
   #pendingEscapeAt: number | undefined;
   #idlePollMs = IDLE_POLL_MIN_MS;
+  /** A key was sent: the next pause is short, once (#796). */
+  #echoRead = false;
   #statePollMs = STATE_POLL_MS;
   #nextStatePollAt = 0;
   #reconnectDelayMs = RECONNECT_MIN_MS;
@@ -1788,6 +1815,11 @@ class Station {
       if (useProgressive) this.#progressiveLoadStarted = true;
       const gen = this.#hydrationGen;
       let latestPartial: RightPanelSnapshot | undefined;
+      refreshPendingMuseConvIds({
+        registryPath: panel?.snapshotOptions?.registryPath,
+        home: panel?.snapshotOptions?.home,
+        env,
+      });
       snapshot = await buildLiveRightPanelSnapshot({
         ...panel?.snapshotOptions,
         ...(effectiveConfig !== undefined ? { config: effectiveConfig } : {}),
@@ -3130,6 +3162,7 @@ class Station {
       bracketedPasteEnabled: this.#transcript !== undefined || (view?.modes.isBracketedPasteEnabled() ?? false),
       kittyKeyboardEnabled: view?.modes.isKittyKeyboardEnabled() ?? false,
       statusBarActive: this.#bar?.isActive() ?? false,
+      localMain: this.#history !== undefined,
       sessionLinkAt: (row: number, col: number): boolean =>
         this.#transcript === undefined && this.#history === undefined && this.#bar?.linkAt?.({ row, col }) !== undefined,
     };
@@ -3260,7 +3293,7 @@ class Station {
     }
     if (this.#history !== undefined) {
       const rest = this.#historyInput(chunk);
-      if (rest === undefined || rest.length === 0) return;
+      if (rest.length === 0) return;
       chunk = rest;
     }
     if (this.#launch !== undefined && this.#launchInput(chunk)) return;
@@ -3279,6 +3312,10 @@ class Station {
         return;
       }
     }
+    this.#dispatchPanelInput(chunk);
+  }
+
+  #dispatchPanelInput(chunk: Buffer): void {
     const handled = this.#panel.handleInputBytes(chunk, this.#inputContext());
     this.#pendingEscapeAt = this.#panel.hasPendingEscape() ? this.#runtime.now() : undefined;
     this.#applyPanelResult(handled);
@@ -3295,6 +3332,7 @@ class Station {
         this.#bar?.onRightPanelGeometryChange();
         this.#liveView()?.sendChildResize();
         this.#refreshTranscript(true);
+        if (this.#history) this.#moveHistory(this.#history);
       } else if (action.type === "open-chat") {
         let pane = this.#chats.get(action.cwd);
         if (!pane?.hasTurn()) {
@@ -3354,6 +3392,7 @@ class Station {
         this.#liveView()?.sendChildResize();
         this.#panel.paint();
         this.#refreshTranscript(true);
+        if (this.#history) this.#moveHistory(this.#history);
       } else if (
         action.type === "toggle-restorable-expander" ||
         action.type === "toggle-restorable-archive" ||
@@ -3423,9 +3462,14 @@ class Station {
 
   #sessionSelect(phase: "start" | "extend" | "end", point: SessionPoint, ctrl = false): void {
     const bar = this.#bar;
-    // The history viewport owns the session area while it is open.
+    // An open history viewport is what the bar mirrors: its frozen lines are
+    // selected like the live screen, without its footer.
     const transcript = this.#transcript;
-    if (!transcript && (!this.#liveView() || !bar?.setSessionSelection || this.#history !== undefined)) return;
+    if (!transcript && (!this.#liveView() || !bar?.setSessionSelection)) return;
+    if (this.#history !== undefined) {
+      const { viewRows } = this.#historyGeometry(this.#history.view);
+      point = { row: Math.min(point.row, viewRows - 1), col: point.col };
+    }
     if (phase === "start") {
       this.#clearSessionSelection();
       this.#selection = { sel: { anchor: point, head: point }, moved: false, ctrl, dragging: true };
@@ -3467,7 +3511,14 @@ class Station {
    * reaches the session.
    */
   #openSessionLink(point: SessionPoint): void {
-    const url = this.#bar?.linkAt?.(point);
+    const history = this.#history;
+    const url = this.#bar?.linkAt?.(point, history && {
+      uncertainEndColumn: (row) => history.uncertainLineEnd?.[row],
+      onCut: () => {
+        history.linkMayBeCut = true;
+        this.#renderHistory(history);
+      },
+    });
     if (url === undefined) return;
     let opened = false;
     try {
@@ -3519,7 +3570,17 @@ class Station {
       this.#emit({ type: "input-dropped", bytes: bytes.length, reason: "closed" });
       return;
     }
-    if (view.enqueueInput(bytes, ATTACH_PENDING_INPUT_MAX_BYTES)) return;
+    if (view.enqueueInput(bytes, ATTACH_PENDING_INPUT_MAX_BYTES)) {
+      // The echo is read as soon as it lands, not after the idle pause (#796).
+      // One early read only: the host counts reads before it answers a cursor
+      // query itself. A reconnection keeps its own delay.
+      if (view.active !== undefined && !isOnlyFocusReports(bytes) && !isMouseMotion(bytes)) {
+        this.#echoRead = true;
+        this.#idlePollMs = IDLE_POLL_MIN_MS;
+        this.#wakeLoop();
+      }
+      return;
+    }
     // Queue saturated during a reconnection: purge with a notice; the input
     // reopens once the session is reacquired (never a silent detach).
     const dropped = view.purgePendingInput() + bytes.length;
@@ -3537,6 +3598,22 @@ class Station {
   }
 
   #flushPanelEscape(): void {
+    const history = this.#history;
+    const historyEscapeAt = history?.pendingEscapeAt;
+    if (history?.pendingInput && historyEscapeAt !== undefined && this.#runtime.now() - historyEscapeAt >= PANEL_ESCAPE_FLUSH_MS) {
+      const pending = history.pendingInput;
+      history.pendingInput = undefined;
+      history.pendingEscapeAt = undefined;
+      if (this.#panel.hasPanelFocus()) {
+        this.#dispatchPanelInput(pending);
+      } else {
+        this.#closeHistory();
+        const tail = pending[1] === 0x1b ? pending.subarray(1) : pending;
+        if (pending.length > 1) this.#dispatchPanelInput(tail);
+      }
+      this.#pendingEscapeAt = undefined;
+      this.#applyPanelResult(this.#panel.flushPending(this.#inputContext()));
+    }
     if (
       this.#pendingEscapeAt === undefined ||
       this.#runtime.now() - this.#pendingEscapeAt < PANEL_ESCAPE_FLUSH_MS
@@ -5318,10 +5395,7 @@ class Station {
     const current = view.active;
     const displayed = this.#displayed;
     if (this.#launch?.view === view) this.#launch = undefined;
-    if (this.#history?.view === view) {
-      this.#history.local?.dispose();
-      this.#history = undefined;
-    }
+    if (this.#history?.view === view) this.#discardHistory(this.#history);
     // The screen left behind is the provisional image of the next return.
     if (displayed !== undefined) this.#refreshFrameOnLeave(view.sessionId, this.#links.get(displayed.socketPath));
     if (current !== undefined && view.transportFailure === undefined) {
@@ -5896,10 +5970,13 @@ class Station {
       total: 0,
       lines: new Map(),
       screen: frame ? activeRows(frame) : [],
+      ...(frame ? { screenCols: frame.cols, screenWrapped: frame.alternate ? frame.alternateWrapped : frame.normalWrapped } : {}),
       offset: Math.max(1, initialLines),
       loading: new Map(),
     };
     this.#history = history;
+    this.#panel.cancelSessionDrag();
+    this.#clearSessionSelection();
     view.flushRelay();
     this.#emit({ type: "history", sessionId: view.sessionId, action: "open" });
     void (async () => {
@@ -5908,7 +5985,11 @@ class Station {
       if (link?.screenSnapshot && link.client.snapshot) {
         try {
           const snapshot = await link.client.snapshot(view.sessionId);
-          if (this.#history === history) history.screen = activeRows(snapshot.frame);
+          if (this.#history === history) {
+            history.screen = activeRows(snapshot.frame);
+            history.screenCols = snapshot.frame.cols;
+            history.screenWrapped = snapshot.frame.alternate ? snapshot.frame.alternateWrapped : snapshot.frame.normalWrapped;
+          }
         } catch {
           /* the last frame stays the bottom */
         }
@@ -5950,7 +6031,7 @@ class Station {
           const replay = await history.view.active?.client.readOutput(sessionId, 0, NATIVE_TERMINAL_INTERACTIVE_READ_TIMEOUT_MS);
           if (replay === undefined) return;
           const { cols, rows } = this.#historyGeometry(history.view);
-          const render = new HistoryRender(await loadHeadlessTerminal(), cols, rows);
+          const render = new LocalHistoryRender(await loadHeadlessTerminal(), cols, rows);
           await render.feed(retainedText(replay), replay.latestSeq);
           if (this.#history !== history) {
             render.dispose();
@@ -5984,8 +6065,20 @@ class Station {
     const end = span - offset;
     const start = end - viewRows;
     const lines: Array<string | undefined> = [];
+    const wrapped: boolean[] = [];
+    const uncertainLineEnd: Array<number | undefined> = [];
     let missingBefore: number | undefined;
     for (let i = start; i < end; i += 1) {
+      wrapped.push(i >= history.total
+        ? i > history.total && history.screenCols === cols && history.screenWrapped?.[i - history.total] === true
+        : i > 0 && history.local?.cols === cols && history.local.isWrapped(i));
+      // Host pages omit wrap flags. The first screen row belongs to a separate
+      // capture, so its flag cannot establish a boundary with the history page.
+      const nextHard = i >= history.total
+        ? history.screenCols === cols && history.screenWrapped?.[i + 1 - history.total] === false
+        : i + 1 < history.total && history.local?.cols === cols && !history.local.isWrapped(i + 1);
+      const sourceCols = i < history.total ? history.local?.cols ?? history.screenCols : history.screenCols;
+      uncertainLineEnd.push(nextHard ? undefined : Math.min(cols, sourceCols ?? cols));
       if (i < 0) lines.push("\x1b[K");
       else if (i >= history.total) lines.push(screen[i - history.total] ?? "\x1b[K");
       else {
@@ -5994,32 +6087,53 @@ class Station {
         lines.push(line);
       }
     }
+    history.uncertainLineEnd = uncertainLineEnd;
     const first = Math.max(1, start + 1);
     view.paintOverlay(
       historyViewportFrame({
         lines,
+        wrapped,
         rows,
         cols,
         loading: this.#t("station.history.loading"),
-        footer: this.#t("station.history.footer", {
+        footer: this.#t(history.linkMayBeCut ? "station.history.linkMayBeCut" : "station.history.footer", {
           from: first.toLocaleString(this.#locale),
           to: Math.max(first, end).toLocaleString(this.#locale),
           total: span.toLocaleString(this.#locale),
         }),
       }),
     );
+    // A page that arrives during a drag repaints the rows: highlight them again.
+    if (this.#selection?.moved === true) {
+      const frame = this.#bar?.setSessionSelection?.(this.#selection.sel);
+      if (frame) this.#stdout.write(frame);
+    }
     if (missingBefore !== undefined) {
       const before = Math.min(history.total, missingBefore + viewRows);
       void this.#loadHistoryPage(history, before, viewRows * 3).then(() => this.#renderHistory(history));
     }
   }
 
+  /** Move the viewport: a selection belongs to the lines that were shown. */
+  #moveHistory(history: HistoryViewport): void {
+    history.linkMayBeCut = false;
+    this.#panel.cancelSessionDrag();
+    this.#clearSessionSelection();
+    this.#renderHistory(history);
+  }
+
+  #discardHistory(history: HistoryViewport): void {
+    this.#panel.cancelSessionDrag();
+    this.#clearSessionSelection();
+    this.#history = undefined;
+    history.local?.dispose();
+  }
+
   /** Close the viewport: the current screen comes back in one paint, then live. */
   #closeHistory(): void {
     const history = this.#history;
     if (history === undefined) return;
-    this.#history = undefined;
-    history.local?.dispose();
+    this.#discardHistory(history);
     this.#catchUpPending = true;
     this.#emit({ type: "history", sessionId: history.view.sessionId, action: "close" });
     this.#wakeLoop();
@@ -6055,45 +6169,97 @@ class Station {
     this.#bar?.paint(true);
   }
 
-  /** Input while the viewport is open: it scrolls, closes or pours. */
-  #historyInput(chunk: Buffer): Buffer | undefined {
+  /** Input while the viewport is open: it scrolls, selects, closes or pours. */
+  #historyInput(chunk: Buffer): Buffer {
     const history = this.#history;
     if (history === undefined) return chunk;
-    const { viewRows } = this.#historyGeometry(history.view);
-    const commands = parseHistoryViewportInput(chunk.toString("utf8"));
-    let rest: Buffer | undefined;
-    for (const command of commands) {
-      if (this.#history !== history) break;
-      if (command.kind === "scroll" || command.kind === "page") {
-        const delta = command.kind === "scroll" ? command.lines : command.pages * Math.max(1, viewRows - 1);
-        history.offset -= delta;
-        if (history.offset <= 0) {
-          this.#closeHistory();
-          break;
+    const bytes = history.pendingInput ? Buffer.concat([history.pendingInput, chunk]) : chunk;
+    history.pendingInput = undefined;
+    history.pendingEscapeAt = undefined;
+    // Latin-1 keeps offsets byte-aligned even when the live tail contains UTF-8.
+    const input = bytes.toString("latin1");
+    let at = 0;
+    while (at < bytes.length && this.#history === history) {
+      const token = readHistoryViewportInput(input.slice(at));
+      if (!token) {
+        history.pendingInput = bytes.subarray(at);
+        if (/^\x1b{1,2}(?:\[|O)?$/.test(input.slice(at))) {
+          history.pendingEscapeAt = this.#runtime.now();
+          this.#wakeLoop();
         }
-        this.#renderHistory(history);
+        return bytes.subarray(bytes.length);
+      }
+      const { command, length } = token;
+      const raw = bytes.subarray(at, at + length);
+      if (this.#panel.hasPanelFocus() && command.kind !== "mouse" && command.kind !== "focus") {
+        this.#dispatchPanelInput(raw);
+        if (command.kind === "escape") {
+          this.#pendingEscapeAt = undefined;
+          this.#applyPanelResult(this.#panel.flushPending(this.#inputContext()));
+        }
+        at += length;
+        continue;
+      }
+      if (command.kind === "other") {
+        this.#closeHistory();
+        break;
+      }
+      at += length;
+      const { rows, viewRows } = this.#historyGeometry(history.view);
+      if (command.kind === "mouse") {
+        if (command.wheel && (command.button & 2) !== 0) continue;
+        const geom = this.#panel.geometry();
+        const route = routePanelMouse(command, {
+          ...geom,
+          totalRows: this.#stdout.rows ?? 0,
+          open: geom.panelOpen,
+          statusBarMarker: this.#panel.statusBarMarker(),
+        }, { cliMouseEnabled: false });
+        const press = !command.release && (command.button & 32) === 0;
+        if (route.zone !== "cli") {
+          this.#dispatchPanelInput(raw);
+        } else if (command.wheel) {
+          if (press) this.#scrollHistory(history, (command.button & 1) === 0 ? -HISTORY_WHEEL_LINES : HISTORY_WHEEL_LINES);
+        } else if (press && command.y === rows && isOuterColInChild(geom, command.x)) {
+          this.#panel.cancelSessionDrag(true);
+          this.#closeHistory();
+        } else if (!press || (command.y < rows && (command.button & 3) === 0)) {
+          this.#dispatchPanelInput(raw);
+        }
+      } else if (command.kind === "scroll" || command.kind === "page") {
+        this.#scrollHistory(history, command.kind === "scroll" ? command.lines : command.pages * Math.max(1, viewRows - 1));
       } else if (command.kind === "top") {
         history.offset = Number.MAX_SAFE_INTEGER;
-        this.#renderHistory(history);
+        this.#moveHistory(history);
+      } else if (command.kind === "escape") {
+        // Reports already arriving with the closing Escape belong to history.
+        for (;;) {
+          const next = readHistoryViewportInput(input.slice(at));
+          if (next?.command.kind !== "mouse") break;
+          const { button, release, wheel } = next.command;
+          if (!wheel && (button & 32) === 0) {
+            this.#panel.cancelSessionDrag(true);
+            if (release) this.#dispatchPanelInput(bytes.subarray(at, at + next.length));
+          }
+          at += next.length;
+        }
+        this.#closeHistory();
       } else if (command.kind === "close") {
         this.#closeHistory();
       } else if (command.kind === "pour") {
         void this.#pourHistory(history);
-      } else if (command.kind === "mouse") {
-        const geom = this.#panel.geometry(this.#stdout.columns ?? 0, this.#stdout.rows ?? 0);
-        const inPanel =
-          geom.reservedCols > 0 && command.x >= geom.panelStartCol && command.x <= geom.panelEndCol;
-        // A click on the panel closes the viewport and acts as usual; a click
-        // in the session area only closes it.
-        if (!command.release) this.#closeHistory();
-        if (inPanel) rest = Buffer.concat([rest ?? Buffer.alloc(0), Buffer.from(command.raw, "utf8")]);
-      } else {
-        this.#closeHistory();
-        rest = Buffer.concat([rest ?? Buffer.alloc(0), Buffer.from(command.raw, "utf8")]);
-        break;
+      } else if (command.kind === "focus") {
+        this.#observeOuterFocus(raw);
+        this.#dispatchPanelInput(raw);
       }
     }
-    return rest;
+    return bytes.subarray(at);
+  }
+
+  #scrollHistory(history: HistoryViewport, lines: number): void {
+    history.offset -= lines;
+    if (history.offset <= 0) this.#closeHistory();
+    else this.#moveHistory(history);
   }
 
   #delegatedTranscript(parentId: string, childId: string, child: RightPanelDelegatedChild | undefined): TranscriptTarget | undefined {
@@ -6146,7 +6312,7 @@ class Station {
         (this.#transcript.reader?.target && "process" in this.#transcript.reader.target &&
           this.#transcript.reader.target.process.startTimeTicks === target.process.startTimeTicks))) return;
     this.#transcript?.dispose();
-    this.#history = undefined;
+    if (this.#history) this.#discardHistory(this.#history);
     this.#launch = undefined;
     this.#panel.setOverlay(undefined);
     const options = this.#options.panel?.snapshotOptions;
@@ -6220,10 +6386,7 @@ class Station {
     const view = this.#view;
     if (!view) return;
     if (this.#launch?.view === view) this.#launch = undefined;
-    if (this.#history?.view === view) {
-      this.#history.local?.dispose();
-      this.#history = undefined;
-    }
+    if (this.#history?.view === view) this.#discardHistory(this.#history);
     const sessionId = view.sessionId;
     view.detached = true;
     view.terminalEnded = true;
@@ -6889,6 +7052,7 @@ class Station {
       view?.statusBar.onResize();
       this.#panel.onResize();
       this.#refreshTranscript(true);
+      if (this.#history !== undefined) this.#moveHistory(this.#history);
       view?.saveReset();
     };
 
@@ -7152,6 +7316,15 @@ class Station {
         if (this.#ended || this.#request !== undefined) continue;
         this.#tickRelaunchProgress();
         this.#emit({ type: "idle" });
+        const historyEscapeAt = this.#history?.pendingEscapeAt;
+        if (historyEscapeAt !== undefined) {
+          pauseMs = Math.min(pauseMs, Math.max(0, historyEscapeAt + PANEL_ESCAPE_FLUSH_MS - this.#runtime.now()));
+        }
+        if (this.#echoRead) {
+          // Also covers a key typed while the previous read was under way.
+          this.#echoRead = false;
+          pauseMs = Math.min(pauseMs, ECHO_POLL_MS);
+        }
         await this.#pause(pauseMs);
       }
     } finally {

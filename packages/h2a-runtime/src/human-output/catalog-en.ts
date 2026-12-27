@@ -100,6 +100,7 @@ export const strings: Record<string, string> = {
   "station.launch.empty": "nothing printed yet",
   "station.history.loading": "loading…",
   "station.history.footer": "History · lines {from}–{to} of {total} · PgUp/PgDn, wheel · End, Esc: live · v: pour into the terminal",
+  "station.history.linkMayBeCut": "History · URL may be cut · lines {from}–{to} of {total}",
   "station.badge.manualPin": "manual-only",
   "station.row.draftKept": "Draft kept — restitution to resume",
   "station.row.guardRelease": "release the guard",

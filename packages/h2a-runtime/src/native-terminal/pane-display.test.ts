@@ -38,7 +38,7 @@ import {
   lastTextLines,
   launchCardFrame,
   opensHistoryViewport,
-  parseHistoryViewportInput,
+  readHistoryViewportInput,
 } from "./history-viewport.js";
 
 const XtermTerminal = (
@@ -231,23 +231,25 @@ describe("subject 2 — history on demand, page by page", () => {
   });
 
   it("reads the viewport keys: wheel, PgUp/PgDn, arrows, Home/End, Esc, q and v", () => {
-    expect(parseHistoryViewportInput("\x1b[<64;50;10M")).toEqual([{ kind: "scroll", lines: -3 }]);
-    expect(parseHistoryViewportInput("\x1b[<65;50;10M\x1b[<65;50;10M")).toEqual([
-      { kind: "scroll", lines: 3 },
-      { kind: "scroll", lines: 3 },
-    ]);
-    expect(parseHistoryViewportInput("\x1b[5~")).toEqual([{ kind: "page", pages: -1 }]);
-    expect(parseHistoryViewportInput("\x1b[6~")).toEqual([{ kind: "page", pages: 1 }]);
-    expect(parseHistoryViewportInput("\x1b[A")).toEqual([{ kind: "scroll", lines: -1 }]);
-    expect(parseHistoryViewportInput("\x1b[H")).toEqual([{ kind: "top" }]);
-    expect(parseHistoryViewportInput("\x1b[F")).toEqual([{ kind: "close" }]);
-    expect(parseHistoryViewportInput("\x1b")).toEqual([{ kind: "close" }]);
-    expect(parseHistoryViewportInput("q")).toEqual([{ kind: "close" }]);
-    expect(parseHistoryViewportInput("v")).toEqual([{ kind: "pour" }]);
-    expect(parseHistoryViewportInput("\x1b[<0;3;4M")).toEqual([
-      { kind: "mouse", raw: "\x1b[<0;3;4M", x: 3, y: 4, release: false },
-    ]);
-    expect(parseHistoryViewportInput("ls\r")).toEqual([{ kind: "other", raw: "ls\r" }]);
+    for (const [input, command] of [
+      ["\x1b[<64;50;10M", { kind: "mouse", button: 64, x: 50, y: 10, release: false, wheel: true, shift: false }],
+      ["\x1b[<65;50;10M", { kind: "mouse", button: 65, x: 50, y: 10, release: false, wheel: true, shift: false }],
+      ["\x1b[5~", { kind: "page", pages: -1 }],
+      ["\x1b[6~", { kind: "page", pages: 1 }],
+      ["\x1b[A", { kind: "scroll", lines: -1 }],
+      ["\x1b[H", { kind: "top" }],
+      ["\x1b[F", { kind: "close" }],
+      ["q", { kind: "close" }],
+      ["v", { kind: "pour" }],
+      ["\x1b[<0;3;4M", { kind: "mouse", button: 0, x: 3, y: 4, release: false, wheel: false, shift: false }],
+      ["\x1b[O", { kind: "focus" }],
+      ["\x1b[I", { kind: "focus" }],
+    ] as const) {
+      expect(readHistoryViewportInput(input + input)).toEqual({ command, length: input.length });
+    }
+    expect(readHistoryViewportInput("\x1b")).toBeUndefined();
+    expect(readHistoryViewportInput("\x1b[<65;50;")).toBeUndefined();
+    expect(readHistoryViewportInput("ls\r")).toEqual({ command: { kind: "other" }, length: 3 });
     expect(opensHistoryViewport("\x1b[5~", false)).toBe(true);
     expect(opensHistoryViewport("\x1b[5;2~", true)).toBe(true);
     expect(opensHistoryViewport("\x1b[5~", true)).toBe(false);
@@ -262,8 +264,27 @@ describe("subject 2 — history on demand, page by page", () => {
       loading: "chargement…",
     });
     expect(frame).not.toContain("\n");
-    expect(frame).toContain("\x1b[2;1H\x1b[2mchargement…");
-    expect(frame).toContain("\x1b[4;1H\x1b[0;7mHistorique · lignes 1–3 sur 9 ");
+    expect(frame).toContain("\x1b[2;1H\x1b[2K\x1b[2mchargement…");
+    expect(frame).toContain("\x1b[4;1H\x1b[2K\x1b[0;7mHistorique · lignes 1–3 sur 9 ");
+  });
+});
+
+describe("subject 2 — a plain URL cut by the width stays one link in the history", () => {
+  const view = ["voir https://a.io/12", "34/fin et la suite\x1b[K"];
+
+  it("wraps the row that continues a URL and positions every other row", () => {
+    const paint = (lines: string[], wrapped: boolean[]): string =>
+      historyViewportFrame({ lines, wrapped, rows: 3, cols: 20, footer: "f", loading: "l" });
+    expect(paint(view, [false, true])).toContain("https://a.io/1234/fin et la suite");
+    expect(paint(view, [])).toContain("https://a.io/12\x1b[2;1H\x1b[2K34/fin");
+    expect(paint(["─".repeat(20), "texte\x1b[K"], [false, false])).toContain("\x1b[2;1H\x1b[2Ktexte");
+    expect(paint(["voir https://a.io/1\x1b[K", "texte\x1b[K"], [false, true])).toContain("\x1b[2;1H\x1b[2Ktexte");
+  });
+
+  it("keeps the footer separate even when it hides a proven continuation", () => {
+    const frame = historyViewportFrame({ lines: view, wrapped: [false, true], rows: 2, cols: 20, footer: "f", loading: "l" });
+    expect(frame).toContain("https://a.io/12\x1b[2;1H\x1b[2K");
+    expect(frame).not.toContain("34/fin");
   });
 });
 
