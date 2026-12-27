@@ -2417,6 +2417,7 @@ function diskSnapshot(snapshot: RightPanelSnapshot): RightPanelSnapshot {
         sessions: sessions.map((session) => {
           const {
             mtimeMs: _mtimeMs,
+            lastActivityAt: _lastActivityAt,
             identityDetails: _identityDetails,
             delegatedChildren: _delegatedChildren,
             delegatedNames: _delegatedNames,
@@ -2431,6 +2432,7 @@ function diskSnapshot(snapshot: RightPanelSnapshot): RightPanelSnapshot {
         ...(pinned === undefined ? {} : {
           pinned: pinned.map((pin) => {
             const {
+              lastActivityAt: _lastActivityAt,
               delegatedChildren: _delegatedChildren,
               delegatedDegraded: _delegatedDegraded,
               delegatedDegradedReason: _delegatedDegradedReason,
@@ -3563,7 +3565,7 @@ function registeredConversation(entry: RegistryEntry | undefined): TranscriptTar
 }
 
 function activityTime(at: number | undefined): { lastActivityAt?: number } {
-  return at !== undefined && Number.isFinite(at) ? { lastActivityAt: at } : {};
+  return at !== undefined && at > 0 && Number.isFinite(at) ? { lastActivityAt: at } : {};
 }
 
 function projectChildrenWithActivity(args: Parameters<typeof projectChildrenForConductor>[0]) {
