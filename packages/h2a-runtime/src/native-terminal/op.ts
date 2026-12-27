@@ -87,7 +87,7 @@ import {
   type SessionPoint,
   type SessionSelection,
 } from "./session-selection.js";
-import { MAX_LINK_LENGTH, OSC8_CLOSE, linkAt as sessionLinkAt, linkLookupOf, osc8Open, wrappedUrlSpans } from "@sentropic/cluster-mesh/workstation/terminal";
+import { MAX_LINK_LENGTH, OSC8_CLOSE, cellUrlId, findUrls, linkLookupOf, osc8Open, plainUrlAt, wrappedUrlSpans } from "@sentropic/cluster-mesh/workstation/terminal";
 import {
   RightPanelController,
   buildRightPanelSnapshot,
@@ -126,6 +126,7 @@ import {
 import { CliQuestionWatcher } from "@sentropic/cluster-mesh/workstation/terminal";
 import {
   runStation,
+  type HistoryLinkGuard,
   type StationCliRequest,
   type StationCliResult,
   type StationRuntime,
@@ -1381,13 +1382,42 @@ class NativeStatusBarController {
    * live screen: its OSC 8 hyperlink, else a plain URL of its logical line
    * (wrapped rows joined). Raw: the opener validates it.
    */
-  linkAt(point: SessionPoint): string | undefined {
+  linkAt(point: SessionPoint, guard?: HistoryLinkGuard): string | undefined {
     const term = this.#selectionTerminal();
     const area = this.#sessionArea();
     if (!term || !area) return undefined;
     if (point.row < 0 || point.row >= Math.min(area.rows, term.rows)) return undefined;
     const buf = term.buffer.active;
-    return sessionLinkAt(buf, buf.baseY + point.row, point.col, term.cols, linkLookupOf(term));
+    if (point.col < 0 || point.col >= term.cols) return undefined;
+    const row = buf.baseY + point.row;
+    const line = buf.getLine(row);
+    const cell = line?.getCell(point.col);
+    const explicit = linkLookupOf(term)?.(cellUrlId(cell));
+    if (explicit) return explicit.uri;
+    const url = plainUrlAt(buf, row, point.col, term.cols);
+    if (url === undefined || !guard || !line) return url;
+
+    let end = row;
+    while (buf.getLine(end + 1)?.isWrapped) end += 1;
+    const endColumn = guard.uncertainEndColumn(end - buf.baseY);
+    if (endColumn === undefined || (row === end && point.col >= endColumn)) return url;
+    let start = row;
+    while (buf.getLine(start)?.isWrapped) start -= 1;
+    let text = "";
+    let clicked = 0;
+    const col = cell?.getWidth() === 0 ? point.col - 1 : point.col;
+    for (let y = start; y <= end; y += 1) {
+      const part = buf.getLine(y);
+      if (y === row) clicked = text.length + line.translateToString(false, 0, col).length;
+      text += part?.translateToString(false, 0, y === end ? endColumn : term.cols) ?? "";
+    }
+    // A probe character detects a URL that could extend past the edge, even
+    // when the last visible character was trimmed as trailing punctuation.
+    if (findUrls(text + "x").some((match) => match.start <= clicked && match.end > text.length)) {
+      guard.onCut();
+      return undefined;
+    }
+    return url;
   }
 
   /**

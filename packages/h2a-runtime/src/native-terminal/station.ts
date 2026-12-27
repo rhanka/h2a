@@ -407,11 +407,17 @@ export type StationStatusBar = SessionViewStatusBar & {
   setSessionSelection?(selection: SessionSelection | undefined): string;
   selectionText?(selection: SessionSelection): string;
   /** Link under a cell of the session zone (pane link fix), raw. */
-  linkAt?(point: SessionPoint): string | undefined;
+  linkAt?(point: SessionPoint, guard?: HistoryLinkGuard): string | undefined;
   /** Gate of the idle pass that links wrapped plain URLs. */
   setLinkifyGate?(gate: (() => boolean) | undefined): void;
   /** The idle linking pass itself (what to write), for the gate holder and tests. */
   linkifyWrappedUrls?(): string;
+};
+
+export type HistoryLinkGuard = {
+  /** Exclusive column of a possibly cut row, relative to the visible history. */
+  uncertainEndColumn(row: number): number | undefined;
+  onCut(): void;
 };
 
 /** S2 effect port: one detached `h2a` call, tokens after the binary. */
@@ -631,6 +637,8 @@ type HistoryViewport = {
   loading: Map<number, Promise<void>>;
   /** Compatibility rendering when the host has no `read-history`. */
   local?: LocalHistoryRender;
+  uncertainLineEnd?: Array<number | undefined>;
+  linkMayBeCut?: boolean;
   pendingInput?: Buffer | undefined;
   pendingEscapeAt?: number | undefined;
 };
@@ -3491,7 +3499,14 @@ class Station {
    * reaches the session.
    */
   #openSessionLink(point: SessionPoint): void {
-    const url = this.#bar?.linkAt?.(point);
+    const history = this.#history;
+    const url = this.#bar?.linkAt?.(point, history && {
+      uncertainEndColumn: (row) => history.uncertainLineEnd?.[row],
+      onCut: () => {
+        history.linkMayBeCut = true;
+        this.#renderHistory(history);
+      },
+    });
     if (url === undefined) return;
     let opened = false;
     try {
@@ -3561,9 +3576,21 @@ class Station {
   }
 
   #flushPanelEscape(): void {
-    const historyEscapeAt = this.#history?.pendingEscapeAt;
-    if (historyEscapeAt !== undefined && this.#runtime.now() - historyEscapeAt >= PANEL_ESCAPE_FLUSH_MS) {
-      this.#closeHistory();
+    const history = this.#history;
+    const historyEscapeAt = history?.pendingEscapeAt;
+    if (history?.pendingInput && historyEscapeAt !== undefined && this.#runtime.now() - historyEscapeAt >= PANEL_ESCAPE_FLUSH_MS) {
+      const pending = history.pendingInput;
+      history.pendingInput = undefined;
+      history.pendingEscapeAt = undefined;
+      if (this.#panel.hasPanelFocus()) {
+        this.#dispatchPanelInput(pending);
+      } else {
+        this.#closeHistory();
+        const tail = pending[1] === 0x1b ? pending.subarray(1) : pending;
+        if (pending.length > 1) this.#dispatchPanelInput(tail);
+      }
+      this.#pendingEscapeAt = undefined;
+      this.#applyPanelResult(this.#panel.flushPending(this.#inputContext()));
     }
     if (
       this.#pendingEscapeAt === undefined ||
@@ -6017,11 +6044,19 @@ class Station {
     const start = end - viewRows;
     const lines: Array<string | undefined> = [];
     const wrapped: boolean[] = [];
+    const uncertainLineEnd: Array<number | undefined> = [];
     let missingBefore: number | undefined;
     for (let i = start; i < end; i += 1) {
       wrapped.push(i >= history.total
         ? i > history.total && history.screenCols === cols && history.screenWrapped?.[i - history.total] === true
         : i > 0 && history.local?.cols === cols && history.local.isWrapped(i));
+      // Host pages omit wrap flags. The first screen row belongs to a separate
+      // capture, so its flag cannot establish a boundary with the history page.
+      const nextHard = i >= history.total
+        ? history.screenCols === cols && history.screenWrapped?.[i + 1 - history.total] === false
+        : i + 1 < history.total && history.local?.cols === cols && !history.local.isWrapped(i + 1);
+      const sourceCols = i < history.total ? history.local?.cols ?? history.screenCols : history.screenCols;
+      uncertainLineEnd.push(nextHard ? undefined : Math.min(cols, sourceCols ?? cols));
       if (i < 0) lines.push("\x1b[K");
       else if (i >= history.total) lines.push(screen[i - history.total] ?? "\x1b[K");
       else {
@@ -6030,6 +6065,7 @@ class Station {
         lines.push(line);
       }
     }
+    history.uncertainLineEnd = uncertainLineEnd;
     const first = Math.max(1, start + 1);
     view.paintOverlay(
       historyViewportFrame({
@@ -6038,7 +6074,7 @@ class Station {
         rows,
         cols,
         loading: this.#t("station.history.loading"),
-        footer: this.#t("station.history.footer", {
+        footer: this.#t(history.linkMayBeCut ? "station.history.linkMayBeCut" : "station.history.footer", {
           from: first.toLocaleString(this.#locale),
           to: Math.max(first, end).toLocaleString(this.#locale),
           total: span.toLocaleString(this.#locale),
@@ -6058,6 +6094,7 @@ class Station {
 
   /** Move the viewport: a selection belongs to the lines that were shown. */
   #moveHistory(history: HistoryViewport): void {
+    history.linkMayBeCut = false;
     this.#panel.cancelSessionDrag();
     this.#clearSessionSelection();
     this.#renderHistory(history);
@@ -6124,18 +6161,27 @@ class Station {
       const token = readHistoryViewportInput(input.slice(at));
       if (!token) {
         history.pendingInput = bytes.subarray(at);
-        if (history.pendingInput.length === 1) {
+        if (/^\x1b{1,2}(?:\[|O)?$/.test(input.slice(at))) {
           history.pendingEscapeAt = this.#runtime.now();
           this.#wakeLoop();
         }
         return bytes.subarray(bytes.length);
       }
       const { command, length } = token;
+      const raw = bytes.subarray(at, at + length);
+      if (this.#panel.hasPanelFocus() && command.kind !== "mouse" && command.kind !== "focus") {
+        this.#dispatchPanelInput(raw);
+        if (command.kind === "escape") {
+          this.#pendingEscapeAt = undefined;
+          this.#applyPanelResult(this.#panel.flushPending(this.#inputContext()));
+        }
+        at += length;
+        continue;
+      }
       if (command.kind === "other") {
         this.#closeHistory();
         break;
       }
-      const raw = bytes.subarray(at, at + length);
       at += length;
       const { rows, viewRows } = this.#historyGeometry(history.view);
       if (command.kind === "mouse") {
@@ -6163,6 +6209,19 @@ class Station {
       } else if (command.kind === "top") {
         history.offset = Number.MAX_SAFE_INTEGER;
         this.#moveHistory(history);
+      } else if (command.kind === "escape") {
+        // Reports already arriving with the closing Escape belong to history.
+        for (;;) {
+          const next = readHistoryViewportInput(input.slice(at));
+          if (next?.command.kind !== "mouse") break;
+          const { button, release, wheel } = next.command;
+          if (!wheel && (button & 32) === 0) {
+            this.#panel.cancelSessionDrag(true);
+            if (release) this.#dispatchPanelInput(bytes.subarray(at, at + next.length));
+          }
+          at += next.length;
+        }
+        this.#closeHistory();
       } else if (command.kind === "close") {
         this.#closeHistory();
       } else if (command.kind === "pour") {
@@ -6971,6 +7030,7 @@ class Station {
       view?.statusBar.onResize();
       this.#panel.onResize();
       this.#refreshTranscript(true);
+      if (this.#history !== undefined) this.#moveHistory(this.#history);
       view?.saveReset();
     };
 
