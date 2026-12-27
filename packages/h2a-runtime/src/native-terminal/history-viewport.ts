@@ -18,6 +18,7 @@ export type HistoryViewportCommand =
   | Readonly<{ kind: "page"; pages: number }>
   | Readonly<{ kind: "top" }>
   | Readonly<{ kind: "close" }>
+  | Readonly<{ kind: "escape" }>
   | Readonly<{ kind: "pour" }>
   /** Mouse coordinates stay available for routing before scrolling. */
   | ({ readonly kind: "mouse" } & ParsedSgrMouseEvent)
@@ -71,8 +72,15 @@ export function readHistoryViewportInput(input: string): { command: HistoryViewp
   }
   const key = KEYS.find(([bytes]) => input.startsWith(bytes));
   if (key) return { command: key[1], length: key[0].length };
-  if (/^\x1b(?:O|\[[\x20-\x3f]{0,61})?$/.test(input)) return undefined;
-  return { command: { kind: "other" }, length: input.length };
+  // A second Escape can start a mouse report immediately after the close key.
+  if (/^\x1b{1,2}(?:O|\[[\x20-\x3f]{0,61})?$/.test(input)) return undefined;
+  if (input[0] === "\x1b" && input[1] !== "[" && input[1] !== "O") {
+    return { command: { kind: "escape" }, length: 1 };
+  }
+  // While the panel has focus, leave any following escape sequence available
+  // for mouse routing even if the preceding input was ordinary text.
+  const nextEscape = input.indexOf("\x1b", 1);
+  return { command: { kind: "other" }, length: nextEscape < 0 ? input.length : nextEscape };
 }
 
 /** True when a chunk is a key that opens the history viewport (PgUp). */

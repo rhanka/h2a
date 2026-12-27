@@ -99,6 +99,7 @@ export const strings: Record<string, string> = {
   "station.launch.empty": "rien d'affiché pour l'instant",
   "station.history.loading": "chargement…",
   "station.history.footer": "Historique · lignes {from}–{to} sur {total} · PgUp/PgDn, molette · Fin, Échap : direct · v : verser dans le terminal",
+  "station.history.linkMayBeCut": "Historique · URL peut-être tronquée · lignes {from}–{to} sur {total}",
   "station.badge.manualPin": "manuel",
   "station.row.draftKept": "Brouillon conservé — restitution à reprendre",
   "station.row.guardRelease": "libérer la garde",
