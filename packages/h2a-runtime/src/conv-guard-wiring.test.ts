@@ -1429,7 +1429,7 @@ describe("h2a resume <slug>", () => {
       ["--resume", "conv-dup", "--remote-control", "projA"],
       "projA",
       undefined,
-      { attachedTerminal: true, sessionClass: "background", refuseExisting: true },
+      { attachedTerminal: true, sessionClass: "background", refuseExisting: true, refreshDisplayEnv: true },
     );
     expect(stderrText()).toContain("resumed local session projA");
     expect(stderrText()).toContain("h2a attach projA");
@@ -1452,7 +1452,7 @@ describe("h2a resume <slug>", () => {
       ["--resume", "conv-dup", "--remote-control", "projA", ...D2_MANUAL_ARGS],
       "projA",
       undefined,
-      { attachedTerminal: true, sessionClass: "background", refuseExisting: true },
+      { attachedTerminal: true, sessionClass: "background", refuseExisting: true, refreshDisplayEnv: true },
     );
     expect(process.env.ANTHROPIC_BASE_URL).toBe("http://localhost:3002");
     expect(process.env.ANTHROPIC_AUTH_TOKEN).toBe("gw-test");
@@ -1508,7 +1508,7 @@ describe("h2a resume <slug>", () => {
       ["--resume", "conv-dup", "--remote-control", "projA", ...D2_MANUAL_ARGS],
       "projA",
       undefined,
-      { attachedTerminal: true, sessionClass: "background", refuseExisting: true },
+      { attachedTerminal: true, sessionClass: "background", refuseExisting: true, refreshDisplayEnv: true },
     );
     expect(process.env.ANTHROPIC_BASE_URL).toBe("http://localhost:3002");
     expect(process.env.ANTHROPIC_AUTH_TOKEN).toBe("gw-current");
@@ -1574,7 +1574,7 @@ describe("h2a resume <slug>", () => {
       ["--resume", "conv-dup", "--remote-control", "projA", ...D2_MANUAL_ARGS],
       "projA",
       undefined,
-      { attachedTerminal: true, sessionClass: "background", refuseExisting: true },
+      { attachedTerminal: true, sessionClass: "background", refuseExisting: true, refreshDisplayEnv: true },
     );
     expect(process.env.ANTHROPIC_AUTH_TOKEN).toBe("gw-started");
     expect(process.env.ANTHROPIC_API_KEY).toBeUndefined();
@@ -1602,7 +1602,7 @@ describe("h2a resume <slug>", () => {
       ["--resume", "conv-dup", "--remote-control", "projA"],
       "projA",
       undefined,
-      { attachedTerminal: true, sessionClass: "background", refuseExisting: true },
+      { attachedTerminal: true, sessionClass: "background", refuseExisting: true, refreshDisplayEnv: true },
     );
     expect(process.env.ANTHROPIC_AUTH_TOKEN).toBeUndefined();
   });
@@ -1635,7 +1635,7 @@ describe("h2a resume <slug>", () => {
       ["--resume", "conv-dup", "--remote-control", "projA"],
       "projA",
       undefined,
-      { attachedTerminal: true, sessionClass: "background", refuseExisting: true },
+      { attachedTerminal: true, sessionClass: "background", refuseExisting: true, refreshDisplayEnv: true },
     );
     expect(process.env.ANTHROPIC_AUTH_TOKEN).toBeUndefined();
     expect(process.env.ANTHROPIC_API_KEY).toBe("user-owned-api-key");
@@ -1676,7 +1676,7 @@ describe("h2a resume <slug>", () => {
       ["--resume", "conv-dup", "--remote-control", "projA"],
       "projA",
       undefined,
-      { attachedTerminal: true, sessionClass: "background", refuseExisting: true },
+      { attachedTerminal: true, sessionClass: "background", refuseExisting: true, refreshDisplayEnv: true },
     );
     // The inherited parent gateway env is scrubbed; a user-owned API key survives.
     expect(process.env.ANTHROPIC_BASE_URL).toBeUndefined();
