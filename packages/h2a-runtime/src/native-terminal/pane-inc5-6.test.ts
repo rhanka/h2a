@@ -497,7 +497,6 @@ describe("single tree state sign", () => {
       ["DeepSeek session", ["✴️"], [], "○"],
       ["GLM session", ["✴️"], [], "○"],
       ["Fable session", ["✴️"], [], "○"],
-      ["Tout bloqué · Claude Code", [], [], "●"],
     ] as const;
     const nonAsciiMarks = new Set(cases.flatMap(([, marks]) => [...marks]).filter((mark) => mark !== "$"));
 
@@ -520,6 +519,8 @@ describe("single tree state sign", () => {
             .toEqual([...slots, " ", " "]);
         };
 
+        // Selecting the fold scopes the decisions to its repository.
+        check("Tout bloqué · Claude Code", [], "●");
         const stoppedFold = [...paintedRows(out)].find(([, text]) => text.includes("▸ 1 conversation arrêtée"))![0];
         p.handleInput(`\x1b[<0;${startCol + 2};${stoppedFold}M\x1b[<0;${startCol + 2};${stoppedFold}m`, NO_CLI);
         p.paint();

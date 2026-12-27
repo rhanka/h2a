@@ -1376,7 +1376,7 @@ describe("stopped lane fold", () => {
   });
 
   it("keeps a stopped pin visible when its live MCP worker has no lazy attachment", async () => {
-    const home = mkdtempSync(join(process.cwd(), ".right-panel-test-"));
+    const home = mkdtempSync(join(tmpdir(), "right-panel-"));
     try {
       const h2aRoot = join(home, "h2a");
       const store = join(h2aRoot, "registry");
@@ -1515,7 +1515,7 @@ describe("repo role profiles", () => {
   });
 
   it("folds 30 mixed stopped lanes under a live Muse conductor and preserves the fold on refresh", async () => {
-    const home = mkdtempSync(join(process.cwd(), ".right-panel-test-"));
+    const home = mkdtempSync(join(tmpdir(), "right-panel-"));
     try {
       const registryPath = join(home, "registry.json");
       const tools = ["claude", "codex", "agy", "vibe"] as const;
