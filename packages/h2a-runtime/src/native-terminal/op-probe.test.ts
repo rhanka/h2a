@@ -2,7 +2,7 @@ import { expect, it, vi } from "vitest";
 import { NATIVE_TERMINAL_PROTOCOL_VERSION } from "./protocol.js";
 
 const state = vi.hoisted(() => ({ clients: [] as Array<{ close: ReturnType<typeof vi.fn> }>, hung: false, pings: 0,
-  electionTimeout: false, connectFailures: 0, blackHole: false }));
+  electionTimeout: false, connectFailures: 0, blackHole: false, readOutput: vi.fn() }));
 vi.mock("./client.js", () => ({ NativeTerminalClient: { connect: async () => {
   if (state.connectFailures > 0) { state.connectFailures--; throw Object.assign(new Error("not published"), { code: "ENOENT" }); }
   let rejectPing: ((error: Error) => void) | undefined;
@@ -12,7 +12,8 @@ vi.mock("./client.js", () => ({ NativeTerminalClient: { connect: async () => {
     if (state.hung) throw Object.assign(new Error("terminal host ping request timed out after 5000ms"), { code: "ETIMEDOUT" });
     return { protocolVersion: NATIVE_TERMINAL_PROTOCOL_VERSION, generation: "g", hostPid: 123, launchFence: true };
   },
-    list: async () => [], close: vi.fn(() => rejectPing?.(new Error("terminal host client closed"))) };
+    list: async () => state.readOutput.getMockImplementation() ? [exited] : [],
+    readOutput: state.readOutput, close: vi.fn(() => rejectPing?.(new Error("terminal host client closed"))) };
   state.clients.push(client);
   return client;
 } } }));
@@ -29,6 +30,29 @@ vi.mock("./socket-path.js", async original => ({ ...await original<object>(),
   sameNativeTerminalSocket: () => true,
 }));
 const { probeNativeSession, runNativeTerminalOp, closeAllNativeTerminalOpClients } = await import("./op.js");
+const exited = { id: "target", generation: "g", incarnation: "i", status: "exited", pid: 123 };
+
+it.each([
+  { raw: "partial credential suffix\r\nFailure: opaque-first\r\nopaque-second expired\r\n", text: "Failure: [REDACTED] expired" },
+  { raw: "partial credential suffix\r\n", text: "" },
+])("captures the last complete line after a replay gap ($text)", async ({ raw, text }) => {
+  const before = state.clients.length;
+  vi.stubEnv("H2A_TEST_CAPTURE_SECRET", "opaque-first\r\nopaque-second");
+  state.readOutput.mockImplementation(async () => ({
+    gap: { fromSeq: 1, toSeq: 1 }, chunks: [{ seq: 2, data: raw }], latestSeq: 2, state: exited,
+  }));
+  try {
+    const emit = vi.fn();
+    expect(await runNativeTerminalOp(["node", "op.js", "capture-since", "--socket", "/private/a", "--id", "target",
+      "--format", "last-line"], emit)).toBe(0);
+    expect(emit).toHaveBeenCalledWith(expect.objectContaining({ text, gap: true }));
+  } finally {
+    state.readOutput.mockReset();
+    closeAllNativeTerminalOpClients();
+    state.clients.splice(before);
+    vi.unstubAllEnvs();
+  }
+});
 
 it("should adopt a healthy successor after the startup election's contention deadline", async () => {
   vi.stubEnv("H2A_NATIVE_SOCKET", "/private/a");

@@ -1437,7 +1437,7 @@ export class NativeTerminalHost {
           const replay = record.replay.readAfter(0);
           const output = stripVTControlCharacters(replay.chunks.map(chunk => chunk.data).join(""));
           const tail = output.replace(/\r\n/g, "\n").replace(/\r/g, "\n").trimEnd().split("\n").slice(-50).join("\n");
-          writeNativeExitTail(record.exitTailPath, tail.trim() ? tail : "empty output");
+          writeNativeExitTail(record.exitTailPath, tail.trim() ? tail : replay.gap ? "output truncated" : "empty output");
         }
         // A durable row exists to make this session reapable after THIS host
         // dies. Once the group is confirmed empty the row can no longer make

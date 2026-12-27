@@ -3435,13 +3435,12 @@ export async function runNativeTerminalOp(
       const raw = replay.chunks.map((chunk) => chunk.data).join("");
       const budget = Number(parsed.flags.get("bytes") ?? 16384);
       const lastLineOnly = parsed.flags.get("format") === "last-line";
-      // A replay gap can leave the suffix of a credential at the start of
-      // the retained text. The caller cannot redact what has already gone.
       const screen = lastLineOnly
-        ? (raw && !replay.gap ? await renderTerminalLastLine(raw) : "")
+        ? (raw ? await renderTerminalLastLine(raw, Boolean(replay.gap)) : "")
         : (raw ? await renderTerminalScreen(raw) : "");
       emit({
         text: lastLineOnly ? screen : screen.slice(-budget),
+        ...(lastLineOnly && replay.gap ? { gap: true } : {}),
         latestSeq: replay.latestSeq,
         status: state.status,
         pid: state.pid,

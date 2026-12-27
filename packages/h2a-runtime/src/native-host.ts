@@ -1280,6 +1280,7 @@ export function softRespawnNativeSessionIfIncarnation(
 
 export type NativeOutputSinceProbe = Readonly<{
   text: string;
+  gap?: boolean;
   latestSeq: number;
   status: "running" | "stopping" | "exited";
   pid: number;
@@ -1607,6 +1608,7 @@ function prepareNativeExitRecord(env: Record<string, string>, cwd: string, slug:
   try {
     const dir = assertWorkPath(interactiveExitRecordDir(cwd, slug));
     mkdirSync(dir, { recursive: true });
+    rmSync(join(dir, "exit.tail"), { force: true });
     env["H2A_NATIVE_EXIT_TAIL_DIR"] = dir;
     if (profile === "muse") env["H2A_EXIT_RECORD_DIR"] = dir;
   } catch { /* Diagnostic I/O must not prevent launch. */ }
@@ -1664,19 +1666,19 @@ export function startNativeH2aSidecar(
     env["H2A_MCP_READY_FILE"] = challenge.file;
     env["H2A_MCP_READY_NONCE"] = challenge.nonce;
   }
-  const captureExitedLine = (): string | undefined => {
+  const captureExitedOutput = (): NativeOutputSinceProbe | undefined => {
     if (parent.state !== "found") return undefined;
     try {
       const output = probeNativeOutputSince(name, 0, ownerSocket, "last-line");
       if (output?.status === "exited" && output.generation === parent.session.generation &&
-        output.incarnation === parent.session.incarnation) return output.text;
+        output.incarnation === parent.session.incarnation) return output;
     } catch { /* The confirmed exit still stands. */ }
     return undefined;
   };
   try {
     // Sidecar admission can reclaim an already-exited agent's replay.
-    const earlyLine = challenge && parent.state === "found" && parent.session.status === "exited"
-      ? captureExitedLine() : undefined;
+    const earlyOutput = challenge && parent.state === "found" && parent.session.status === "exited"
+      ? captureExitedOutput() : undefined;
     const child = sanitizeEnvJson(env, []).env;
     writeFileSync(envFile, JSON.stringify(child), { mode: 0o600, flag: "wx" });
     runOp([
@@ -1708,11 +1710,13 @@ export function startNativeH2aSidecar(
         const current = nativeSessionState(name, ownerSocket);
         if (current.state === "absent" || (current.state === "found" && current.session.status === "exited")) {
           let detail = `the agent session ${name} exited during sidecar readiness`;
-          const line = earlyLine ?? (current.state === "found" ? captureExitedLine() : undefined);
+          const output = earlyOutput ?? (current.state === "found" ? captureExitedOutput() : undefined);
+          const line = output?.text;
           const lastLine = line ? redactCrashText(line, line.length).trim().slice(0, 160) : "";
           if (lastLine) detail += `: ${lastLine}`;
           if (options.exitTailPath) {
-            const fallback = line?.trim() || (current.state === "absent" ? "session gone" : "empty output");
+            const reason = output?.gap ? "output truncated" : current.state === "absent" ? "session gone" : "empty output";
+            const fallback = line?.trim() || reason;
             if (writeNativeExitTail(options.exitTailPath, fallback, true)) detail += ` (exit output: ${options.exitTailPath})`;
           }
           return { step: "agent-exited", detail };

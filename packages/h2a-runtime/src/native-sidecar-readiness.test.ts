@@ -37,6 +37,7 @@ const EXPECTED_STEP: Record<string, string | undefined> = {
   "parent-exited-with-output": "agent-exited",
   "parent-exited-with-wrapped-secret": "agent-exited",
   "parent-exited-with-empty-output": "agent-exited",
+  "parent-exited-with-replay-gap": "agent-exited",
   "parent-reclaimed-by-sidecar": "agent-exited",
   "sidecar-replaced": "sidecar-exited", "exited-without-ack": "sidecar-exited",
 };
@@ -53,6 +54,7 @@ describe("native sidecar readiness", () => {
     it(`should ${scenario === "ready" ? "accept" : "refuse"} ${scenario} using the owned incarnation and correlated ACK`, async () => {
       const wrappedSecret = scenario === "parent-exited-with-wrapped-secret";
       const emptyOutput = scenario === "parent-exited-with-empty-output";
+      const replayGap = scenario === "parent-exited-with-replay-gap";
       const reclaimed = scenario === "parent-reclaimed-by-sidecar";
       const exitedWithOutput = scenario === "parent-exited-with-output" || wrappedSecret || reclaimed;
       const prefix = "x".repeat(149);
@@ -81,7 +83,7 @@ describe("native sidecar readiness", () => {
           if (!id.endsWith(".h2a") && reclaimed) {
             payload = created ? { verdict: "dead" }
               : { verdict: "dead", state: { ...state(id, "parent", 222), status: "exited" } };
-          } else if (created && !id.endsWith(".h2a") && (exitedWithOutput || emptyOutput)) {
+          } else if (created && !id.endsWith(".h2a") && (exitedWithOutput || emptyOutput || replayGap)) {
             payload = { verdict: "dead", state: { ...state(id, "parent", 222), status: "exited" } };
           } else if (!id.endsWith(".h2a")) payload = created && scenario === "parent-exited"
             ? { verdict: "dead" }
@@ -106,11 +108,11 @@ describe("native sidecar readiness", () => {
           created = true;
           payload = state("h2a-worker.h2a", "sidecar", 333);
         }
-        if (operation === "capture-since" && (exitedWithOutput || emptyOutput)) {
+        if (operation === "capture-since" && (exitedWithOutput || emptyOutput || replayGap)) {
           if (reclaimed) expect(created).toBe(false);
           expect(argv).toEqual(expect.arrayContaining(["--id", "h2a-worker", "--socket", "/synthetic.sock", "--format", "last-line"]));
           payload = { ...state("h2a-worker", "parent", 222), status: "exited", latestSeq: 1,
-            text: lastLine };
+            text: lastLine, ...(replayGap ? { gap: true } : {}) };
         }
         return { status: 0, stdout: JSON.stringify(payload), stderr: "" };
       });
@@ -132,7 +134,8 @@ describe("native sidecar readiness", () => {
         // The launching session keeps this one redacted line, JSON output included.
         expect(failures[0]?.detail).toBe(`the agent session h2a-worker exited during sidecar readiness${line} (exit output: ${exitTailPath})`);
         expect(statSync(exitTailPath).mode & 0o777).toBe(0o600);
-        expect(readFileSync(exitTailPath, "utf8")).toBe(exitedWithOutput ? raw : emptyOutput ? "empty output\n" : "session gone\n");
+        const expectedTail = replayGap ? "output truncated\n" : emptyOutput ? "empty output\n" : "session gone\n";
+        expect(readFileSync(exitTailPath, "utf8")).toBe(exitedWithOutput ? raw : expectedTail);
       }
       expect(challengeFile).toBeDefined();
       expect(() => readFileSync(challengeFile!, "utf8")).toThrow();

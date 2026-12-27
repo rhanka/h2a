@@ -180,14 +180,19 @@ const PATH_ENV_KEYS = new Set([
  * CLI flags). Fail closed — an unrecognized `name=value` shape that names a
  * credential is redacted, never passed through.
  */
-export function redactCrashText(value: string, maxInputLength = 4096): string {
+export function redactCrashText(value: string, maxInputLength = 4096, matchTerminalNewlines = false): string {
   let result = value.slice(0, maxInputLength)
     .replace(/\b(?:sk-|ghp_)[A-Za-z0-9_-]+|\beyJ[A-Za-z0-9_-]*\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*/g, "[REDACTED]")
     .replace(/["']?authorization["']?\s*[:=]\s*["']?token\s+[^\s"']+/gi, "[REDACTED]");
   try {
     for (const [key, secret] of Object.entries(process.env)) {
       if (!PATH_ENV_KEYS.has(key) && secret && secret.length >= 4) {
-        result = result.split(secret).join("[REDACTED]");
+        if (matchTerminalNewlines && secret.includes("\n")) {
+          const pattern = secret.split(/\r?\n/).map(line => line.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("\\r?\\n");
+          result = result.replace(new RegExp(pattern, "g"), "[REDACTED]");
+        } else {
+          result = result.split(secret).join("[REDACTED]");
+        }
       }
     }
   } catch {
