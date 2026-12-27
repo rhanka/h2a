@@ -25,6 +25,7 @@ import type { NativeInventory } from "./fleet.js";
 import type { NativeTerminalClient } from "./client.js";
 import type { NativeTerminalSessionState } from "./host.js";
 import { buildRightPanelSnapshot, type RightPanelSession } from "./right-panel.js";
+import { ConductorSeatCache, type ConductorSeat, type ConductorSeatReader } from "./right-panel-conductor-seats.js";
 import type {
   DiscoveredSession,
   HostViewSnapshot,
@@ -37,6 +38,7 @@ import {
   TrackJournalCache,
   TranscriptScanCache,
   buildLiveRightPanelSnapshot,
+  sanitizeCachedSnapshot,
   resolveJournalOfRecord,
   resolvePanelLayout,
   resolvePinnedRowsForGroup,
@@ -44,6 +46,148 @@ import {
   type SiblingBinaryTarget,
   type SiblingExecFn,
 } from "./right-panel-snapshot.js";
+
+function conductorFixture(readConductorSeats: ConductorSeatReader, consultationMode = false) {
+  const home = makeTempDir("h2a-panel-seat-");
+  const h2aRoot = join(home, ".h2a");
+  const registryPath = join(home, "registry.json");
+  const path = join(home, "src", "orchard");
+  const common = join(path, ".git");
+  const conductor = "muse:surch:harvest";
+  const terminal = "h2a-muse-companion";
+  const instances = [conductor, "agent:surch:harvest", "agent:surch:control"];
+  const terminalIds = [undefined, terminal, "h2a-second-control"];
+  const seen = new Date();
+  const worktrees = ["fruit", "seed"].map((name) => {
+    const tree = join(home, "src", name);
+    const gitdir = join(common, "worktrees", name);
+    mkdirSync(join(tree, "subfolder"), { recursive: true });
+    mkdirSync(gitdir, { recursive: true });
+    writeFileSync(join(tree, ".git"), `gitdir: ${gitdir}\n`);
+    writeFileSync(join(gitdir, "commondir"), "../..\n");
+    return join(tree, "subfolder");
+  });
+  mkdirSync(join(h2aRoot, "presence"), { recursive: true });
+  const entries = instances.flatMap<RegistryEntry>((instance, index) => {
+    const id = terminalIds[index];
+    const cwd = index === 0 ? path : worktrees[index - 1]!;
+    writeFileSync(join(h2aRoot, "presence", `${index}.json`), JSON.stringify({
+      instance, heartbeatAt: seen.toISOString(), workspace: { path: cwd },
+      ...(id ? { launchContext: { nativePty: { session: id } } } : {}),
+    }));
+    return id ? [{
+      id, cwd, label: index === 1 ? "Muse companion" : "Control lane",
+      ...(index === 2 ? { role: "control" } : {}),
+      tmuxSession: id, tool: index === 1 ? "muse" : "codex",
+      kind: "local-native" as const, source: "run" as const, sessionClass: "human" as const,
+      enrolledAt: seen.toISOString(), lastSeenAt: seen.toISOString(),
+    }] : [];
+  });
+  writeRegistry(registryPath, entries);
+  const opts = {
+    currentSessionId: terminal, home, h2aRoot, registryPath, consultationMode,
+    config: { layout: { maxPerWindow: 12, sharedWindows: 2, groups: [
+      { title: "Garden", projects: ["orchard", "fruit", "seed"], open: true },
+    ] } },
+    collectNative: async () => makeInventory(entries.map(({ id }) => makeNativeState(id))),
+    listTmux: async () => ({ known: true as const, sessions: [] }),
+    env: {},
+    unmanagedProbe: { listProcesses: () => [], readCwd: () => undefined, readUid: () => undefined },
+    listManagedTmuxPanes: async () => ({ known: true as const, panes: [] }),
+    activeWriterProbes: {
+      listClaudeSessions: () => [],
+      listProcProcesses: () => [],
+      listTmuxPanes: async () => ({ known: true as const, panes: [] }),
+    },
+    trackSources: [],
+    readConductorSeats,
+  };
+  return {
+    conductor, terminal, path, h2aRoot,
+    snapshot: (offset = 0) => buildLiveRightPanelSnapshot({ ...opts, nowMs: seen.getTime() + offset }),
+  };
+}
+
+const projectedSeats = (snapshot: Awaited<ReturnType<typeof buildLiveRightPanelSnapshot>>) =>
+  snapshot.workspaces.flatMap((group) => group.conductorSeats ?? []);
+
+it.each([false, true])("projects one seat for two worktrees without waiting for the reader (consultation=%s)", async (consultation) => {
+  let settle!: (values: readonly ConductorSeat[]) => void;
+  const read = vi.fn<ConductorSeatReader>(() => new Promise((resolve) => { settle = resolve; }));
+  const fixture = conductorFixture(read, consultation);
+  expect(projectedSeats(await fixture.snapshot())).toEqual([]);
+  await vi.waitFor(() => expect(read).toHaveBeenCalledOnce());
+  expect(read.mock.calls[0]?.[0]).toBe(fixture.h2aRoot);
+  expect(read.mock.calls[0]?.[1]).toEqual([fixture.path]);
+  expect(read.mock.calls[0]?.[2]).toContainEqual({ instance: "agent:surch:harvest", nativeSession: fixture.terminal });
+  expect(projectedSeats(await fixture.snapshot())).toEqual([]);
+
+  settle([{ conductor: fixture.conductor, terminal: fixture.terminal }]);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  const snapshot = await fixture.snapshot();
+  expect(projectedSeats(snapshot)).toEqual([{
+    workspace: "orchard", conductor: fixture.conductor, sessionId: fixture.terminal, stale: false,
+  }]);
+  const holder = snapshot.workspaces.flatMap((group) => group.sessions).find((row) => row.id === fixture.terminal);
+  expect(holder).toMatchObject({ id: fixture.terminal });
+  expect(holder).not.toHaveProperty("convId");
+  expect(projectedSeats(sanitizeCachedSnapshot(snapshot))).toEqual([]);
+  expect(projectedSeats(await fixture.snapshot(29_999))[0]?.stale).toBe(true);
+  expect(read).toHaveBeenCalledOnce();
+});
+
+it.each([
+  { value: { conductor: "muse:surch:harvest" }, expected: [{ conductor: "muse:surch:harvest" }] },
+  { value: { conductor: "muse:surch:harvest", reason: "contested", terminal: "h2a-muse-companion" }, expected: [{ conductor: null }] },
+  { value: { conductor: null, reason: "vacant" }, expected: [{ conductor: null }] },
+  { value: { conductor: null, reason: "unreadable" }, expected: [{ conductor: null }] },
+  { value: { conductor: null }, expected: [] },
+])("projects the seat reader result $value", async ({ value, expected }) => {
+  const read = vi.fn<ConductorSeatReader>().mockResolvedValue([value]);
+  const fixture = conductorFixture(read);
+  await fixture.snapshot();
+  await vi.waitFor(() => expect(read).toHaveBeenCalledOnce());
+  const seats = projectedSeats(await fixture.snapshot());
+  expect(seats.map(({ conductor }) => ({ conductor }))).toEqual(expected);
+  expect(seats.every((seat) => seat.sessionId === undefined)).toBe(true);
+});
+
+it("retains the last known holder across a timeout and rate limits retries", async () => {
+  const read = vi.fn<ConductorSeatReader>();
+  const fixture = conductorFixture(read);
+  const holder = { conductor: fixture.conductor, terminal: fixture.terminal };
+  read.mockResolvedValueOnce([holder]).mockRejectedValueOnce(Object.assign(new Error("seat timeout"), { code: "ETIMEDOUT" }));
+  await fixture.snapshot();
+  await vi.waitFor(() => expect(read).toHaveBeenCalledOnce());
+  expect(projectedSeats(await fixture.snapshot())[0]?.sessionId).toBe(fixture.terminal);
+  expect(projectedSeats(await fixture.snapshot(30_000))[0]?.stale).toBe(true);
+  await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+  expect(projectedSeats(await fixture.snapshot(31_000))).toEqual([{
+    workspace: "orchard", conductor: fixture.conductor, sessionId: fixture.terminal, stale: true,
+  }]);
+  expect(read).toHaveBeenCalledTimes(2);
+});
+
+it("publishes a successful repo while a peer read is pending", async () => {
+  const root = makeTempDir("h2a-panel-seat-batch-");
+  const paths = ["orchard", "slow"].map((name) => {
+    const path = join(root, name);
+    mkdirSync(join(path, ".git"), { recursive: true });
+    return path;
+  });
+  const conductor = "agent:surch:orchard";
+  let finish!: () => void;
+  const read = vi.fn<ConductorSeatReader>((_root, repos, _bindings, _signal, publish) => {
+    publish(repos.indexOf(paths[0]!), { conductor });
+    return new Promise((resolve) => { finish = () => resolve([]); });
+  });
+  const cache = new ConductorSeatCache(root, read);
+  cache.refresh(new Set(paths), [], () => 0);
+  await vi.waitFor(() => expect(read).toHaveBeenCalledOnce());
+  expect(cache.observe(cache.repo(paths[0]!)!.key, 0)?.value).toEqual({ conductor });
+  expect(cache.observe(cache.repo(paths[1]!)!.key, 0)).toBeUndefined();
+  finish();
+});
 
 describe("pane role profiles", () => {
   it("should resolve each pin field independently and keep the explicit CONTROL supervisor role", () => {
@@ -246,6 +390,7 @@ describe("station snapshot cache writes", () => {
         ...buildRightPanelSnapshot({
           groups: [{
             title: "Portfolio",
+            conductorSeats: [{ workspace: "repo", conductor: `agent:seat:${tick}`, stale: tick > 0 }],
             sessions: [{
               id: "idle-session",
               label: "Idle session",
