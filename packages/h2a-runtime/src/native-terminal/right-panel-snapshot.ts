@@ -33,7 +33,7 @@ import {
 } from "node:fs";
 import { open, readdir } from "node:fs/promises";
 import { homedir, hostname } from "node:os";
-import { basename, dirname, isAbsolute, join, parse, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, parse, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
@@ -1110,58 +1110,70 @@ function projectConductorSeats(
   const bindings = local.flatMap((record) => record.nativeSession
     ? [{ instance: record.instance, nativeSession: record.nativeSession }] : []);
   const observations = new Map<string, ReturnType<typeof cache.observe>>();
-  const nowMs = opts.nowMs;
-  const clock = nowMs === undefined ? Date.now : () => nowMs;
 
   return (groups) => {
     if (opts.signal?.aborted) return groups;
     const paths = new Set<string>();
-    const targets = new Map<string, { index: number; workspace: string; priority: number }>();
-    groups.forEach((group, index) => {
-      if (group.readOnlyReason !== undefined || group.unsupportedSchemaVersion !== undefined) return;
-      const add = (path: string, workspace: string): void => {
+    const targetsByGroup = groups.map((group) => {
+      const targets = new Map<string, { project: string; priority: number; sessionIds: Set<string> }>();
+      if (group.readOnlyReason !== undefined || group.unsupportedSchemaVersion !== undefined) return targets;
+      const add = (path: string, project?: string, sessionId?: string): void => {
         paths.add(path);
         const repo = cache.repo(path);
         if (!repo) return;
-        const priority = (group.open === false ? 0 : 2) + (path === repo.path ? 1 : 0);
+        const priority = project === undefined ? 0 : path === repo.path ? 2 : 1;
+        const sessionIds = targets.get(repo.key)?.sessionIds ?? new Set<string>();
+        if (sessionId) sessionIds.add(sessionId);
         if (priority > (targets.get(repo.key)?.priority ?? -1)) {
-          targets.set(repo.key, { index, workspace: workspace || formatWorkspaceRepoName(repo.path), priority });
+          const repoProject = repo.path.startsWith(`${srcRoot}/`) ? relative(srcRoot, repo.path) : repo.path;
+          targets.set(repo.key, { project: project ?? repoProject, priority, sessionIds });
         }
       };
-      for (const project of group.members ?? []) add(resolve(srcRoot, project), formatWorkspaceRepoName(project));
+      for (const project of group.members ?? []) add(resolve(srcRoot, project), project);
       for (const row of [...group.sessions, ...(group.pinned ?? [])]) {
         const id = "id" in row ? row.id : row.sessionId;
-        const workspace = row.workspace ?? formatWorkspaceRepoName(row.project ?? "");
         const cwd = id === undefined ? undefined : cwdBySession.get(id) ?? pathsBySession.get(id);
-        if (cwd && isAbsolute(cwd)) add(resolve(cwd), workspace);
-        if (row.project) add(resolve(srcRoot, row.project), workspace);
+        const projectPath = row.project ? resolve(srcRoot, row.project) : undefined;
+        if (projectPath) add(projectPath, row.project);
+        if (cwd && isAbsolute(cwd)) {
+          const path = resolve(cwd);
+          if (path !== projectPath) {
+            const cwdRepo = cache.repo(path);
+            const projectRepo = projectPath ? cache.repo(projectPath) : undefined;
+            add(path, undefined, cwdRepo?.key !== projectRepo?.key ? id : undefined);
+          }
+        }
       }
+      return targets;
     });
-    cache.refresh(paths, bindings, clock);
+    cache.refresh(paths, bindings, opts.conductorSeatClock, opts.signal);
 
-    const seatsByGroup = new Map<number, RightPanelConductorSeat[]>();
     const assignedTerminals = new Set<string>();
-    for (const [key, { index, workspace }] of targets) {
-      const observation = observations.get(key) ?? cache.observe(key, clock());
-      if (!observation) continue;
-      observations.set(key, observation);
-      const { value, stale } = observation;
-      if (value.reason === undefined && !value.conductor) continue;
-      const terminal = value.reason === undefined ? value.terminal : undefined;
-      const owner = terminal && !assignedTerminals.has(terminal) ? resolveNativeOwner(terminal, inventory) : undefined;
-      const sessionId = owner?.state === "found" && owner.session.status === "running" ? owner.session.id : undefined;
-      if (sessionId) assignedTerminals.add(sessionId);
-      const seats = seatsByGroup.get(index) ?? [];
-      seats.push({
-        workspace, stale,
-        conductor: value.reason === undefined && value.conductor ? sanitizeSingleLine(value.conductor) : null,
-        ...(sessionId ? { sessionId } : {}),
-      });
-      seatsByGroup.set(index, seats);
-    }
-    return seatsByGroup.size === 0 ? groups : groups.map((group, index) => {
-      const conductorSeats = seatsByGroup.get(index);
-      return conductorSeats ? { ...group, conductorSeats } : group;
+    const holdersByRepo = new Map<string, string | undefined>();
+    return groups.map((group, index) => {
+      const conductorSeats: RightPanelConductorSeat[] = [];
+      for (const [key, { project, sessionIds }] of targetsByGroup[index]!) {
+        const observation = observations.get(key) ?? cache.observe(key);
+        if (!observation) continue;
+        observations.set(key, observation);
+        const { value, stale } = observation;
+        if (value.reason === undefined && !value.conductor) continue;
+        if (!holdersByRepo.has(key)) {
+          const terminal = value.reason === undefined ? value.terminal : undefined;
+          const owner = terminal && !assignedTerminals.has(terminal) ? resolveNativeOwner(terminal, inventory) : undefined;
+          const sessionId = owner?.state === "found" && owner.session.status === "running" ? owner.session.id : undefined;
+          if (sessionId) assignedTerminals.add(sessionId);
+          holdersByRepo.set(key, sessionId);
+        }
+        const sessionId = holdersByRepo.get(key);
+        conductorSeats.push({
+          project, workspace: formatWorkspaceRepoName(project), stale,
+          conductor: value.reason === undefined && value.conductor ? sanitizeSingleLine(value.conductor) : null,
+          ...(sessionId ? { sessionId } : {}),
+          ...(sessionIds.size > 0 ? { cwdSessionIds: [...sessionIds] } : {}),
+        });
+      }
+      return conductorSeats.length > 0 ? { ...group, conductorSeats } : group;
     });
   };
 }
@@ -2786,6 +2798,7 @@ export type BuildLiveRightPanelSnapshotOptions = Readonly<{
   registryPath?: string;
   h2aRoot?: string;
   readConductorSeats?: ConductorSeatReader;
+  conductorSeatClock?: () => number;
   env?: NodeJS.ProcessEnv;
   nowMs?: number;
   seenDecisionKeys?: ReadonlySet<string>;
