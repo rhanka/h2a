@@ -45,11 +45,13 @@ const EXPLICIT_FLOWCHART_PROFILES = new Set([
 
 function isMermaidFlowchart(section: DiagramNode): boolean {
   if (section.syntax !== "mermaid") return false;
-  const header = section.source?.trim()
+  const source = section.source?.trim() ?? "";
+  const isFlowchart = (text: string): boolean => /^(?:flowchart|graph)\b/i.test(
+    text.split(/\r?\n/).map((line) => line.trim()).find((line) => line && !line.startsWith("%%")) ?? "");
+  // The DS only skips lines that start with "%%", so a multi-line directive must not hide the header it reads.
+  return isFlowchart(source) || isFlowchart(source
     .replace(/^---[^\S\n]*\n[\s\S]*?\n---[^\S\n]*(?:\n|$)/, "")
-    .replace(/%%\{[\s\S]*?\}%%/g, "")
-    .split(/\r?\n/).map((line) => line.trim()).find((line) => line && !line.startsWith("%%"));
-  return /^(?:flowchart|graph)\b/i.test(header ?? "");
+    .replace(/%%\{[\s\S]*?\}%%/g, ""));
 }
 
 /** The DS lowers untyped Mermaid to process@1 or to generic@1 with its legacy flowchart flag. */
