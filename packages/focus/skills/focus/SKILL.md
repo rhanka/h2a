@@ -143,7 +143,8 @@ questions. It is not a reason to produce a longer dossier.
   `dataPayload` (R8 default until a process-arrow variant is decided); omit
   `grids.root.stage_columns` over bare cards so 9:16 renders 2 equal-width
   cards per row. The builder refuses immediately on any error.
-  Use `sequence@1` for actor-to-actor exchanges, `state@1` for lifecycles,
+  Use another profile only when the content requires it, never by default:
+  `sequence@1` for actor-to-actor exchanges, `state@1` for lifecycles,
   `erd@1` for data models, `dataflow@1` for pipelines, and `generic@1` for
   legacy macros. For step workflows, declare `generic@2` in `scene.profileRefs`
   and include `sentropic:diagram-presentation@2`.
