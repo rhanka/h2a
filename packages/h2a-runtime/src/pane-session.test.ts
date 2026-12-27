@@ -414,6 +414,18 @@ describe("pane-session: pane-bound non-Claude conversation capture", () => {
     })).toMatchObject({ state: "unknown" });
   });
 
+  it.each([["muse-headless.js"], ["muse-headless.js", "muse-outer.js"]])("ignores the h2a supervisors above muse exec (%s, %s)", (...scripts) => {
+    const { opts, cli, sessionLog } = musePane(100, ["exec", "--json"]);
+    const above = scripts.map((script, i) =>
+      proc(300 + i, i === 0 ? 100 : 299 + i, ["/usr/bin/node", `/opt/h2a-runtime/dist/${script}`, cwd]));
+    const procs = [opts.procs[0]!, ...above, { ...cli, ppid: 299 + scripts.length }];
+    expect(resolvePaneConvId({
+      ...opts, procs,
+      readStartTime: (pid: number) => procs.find((p) => p.pid === pid)?.startTimeTicks,
+      readFdLinks: (pid: number) => pid === cli.pid ? [sessionLog(U1)] : [],
+    })).toEqual({ state: "found", convId: U1, source: "fd", pid: 101 });
+  });
+
   it("distinguishes two Muse panes in the same cwd and rejects extra Muse processes in the pane", () => {
     const first = musePane(100);
     const second = musePane(200);
