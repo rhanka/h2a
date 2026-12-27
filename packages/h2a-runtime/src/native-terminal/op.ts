@@ -74,7 +74,7 @@ import { proveNativeTerminalEndpointAbsent, withNativeTerminalStartupLock } from
 import { defaultNativeTerminalSocketPath, knownNativeTerminalSocketPaths,
   inspectPrivateNativeTerminalSocket, sameNativeTerminalSocket } from "./socket-path.js";
 import { collectNativeInventory, publicationContenderObserved, readNativeTerminalSuccessor, resolveNativeOwner, type NativeInventory } from "./fleet.js";
-import { renderTerminalScreen } from "./screen.js";
+import { renderTerminalLastLine, renderTerminalScreen } from "./screen.js";
 import { detectComposerDraft } from "../composer-draft.js";
 import { copyWithLocalTools, readPrimaryWithLocalTools } from "./clipboard.js";
 import { openLinkTarget } from "./link-opener.js";
@@ -3435,7 +3435,11 @@ export async function runNativeTerminalOp(
       const raw = replay.chunks.map((chunk) => chunk.data).join("");
       const budget = Number(parsed.flags.get("bytes") ?? 16384);
       const lastLineOnly = parsed.flags.get("format") === "last-line";
-      const screen = raw.length > 0 ? await renderTerminalScreen(raw, undefined, undefined, lastLineOnly) : "";
+      // A replay gap can leave the suffix of a credential at the start of
+      // the retained text. The caller cannot redact what has already gone.
+      const screen = lastLineOnly
+        ? (raw && !replay.gap ? await renderTerminalLastLine(raw) : "")
+        : (raw ? await renderTerminalScreen(raw) : "");
       emit({
         text: lastLineOnly ? screen : screen.slice(-budget),
         latestSeq: replay.latestSeq,
