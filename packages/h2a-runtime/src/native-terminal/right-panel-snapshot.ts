@@ -1115,19 +1115,20 @@ function projectConductorSeats(
     if (opts.signal?.aborted) return groups;
     const paths = new Set<string>();
     const targetsByGroup = groups.map((group) => {
-      const targets = new Map<string, { project: string; priority: number; sessionIds: Set<string> }>();
+      const targets = new Map<string, { project: string; aliases: Set<string>; sessionIds: Set<string> }>();
       if (group.readOnlyReason !== undefined || group.unsupportedSchemaVersion !== undefined) return targets;
       const add = (path: string, project?: string, sessionId?: string): void => {
         paths.add(path);
         const repo = cache.repo(path);
         if (!repo) return;
-        const priority = project === undefined ? 0 : path === repo.path ? 2 : 1;
-        const sessionIds = targets.get(repo.key)?.sessionIds ?? new Set<string>();
-        if (sessionId) sessionIds.add(sessionId);
-        if (priority > (targets.get(repo.key)?.priority ?? -1)) {
+        let target = targets.get(repo.key);
+        if (!target) {
           const repoProject = repo.path.startsWith(`${srcRoot}/`) ? relative(srcRoot, repo.path) : repo.path;
-          targets.set(repo.key, { project: project ?? repoProject, priority, sessionIds });
+          target = { project: repoProject, aliases: new Set(), sessionIds: new Set() };
+          targets.set(repo.key, target);
         }
+        if (project && project !== target.project) target.aliases.add(project);
+        if (sessionId) target.sessionIds.add(sessionId);
       };
       for (const project of group.members ?? []) add(resolve(srcRoot, project), project);
       for (const row of [...group.sessions, ...(group.pinned ?? [])]) {
@@ -1152,7 +1153,7 @@ function projectConductorSeats(
     const holdersByRepo = new Map<string, string | undefined>();
     return groups.map((group, index) => {
       const conductorSeats: RightPanelConductorSeat[] = [];
-      for (const [key, { project, sessionIds }] of targetsByGroup[index]!) {
+      for (const [key, { project, aliases, sessionIds }] of targetsByGroup[index]!) {
         const observation = observations.get(key) ?? cache.observe(key);
         if (!observation) continue;
         observations.set(key, observation);
@@ -1169,6 +1170,7 @@ function projectConductorSeats(
         conductorSeats.push({
           project, workspace: formatWorkspaceRepoName(project), stale,
           conductor: value.reason === undefined && value.conductor ? sanitizeSingleLine(value.conductor) : null,
+          ...(aliases.size > 0 ? { projectAliases: [...aliases] } : {}),
           ...(sessionId ? { sessionId } : {}),
           ...(sessionIds.size > 0 ? { cwdSessionIds: [...sessionIds] } : {}),
         });
