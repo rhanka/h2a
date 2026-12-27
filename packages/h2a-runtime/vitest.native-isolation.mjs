@@ -1,4 +1,4 @@
-import { afterEach } from "vitest";
+import { afterEach, vi } from "vitest";
 import {
   ensureWorkerEnvironment,
   isPathWithinAttestedRoot,
@@ -15,6 +15,16 @@ ensureWorkerEnvironment(receipt, process.env, { forceNewWorker: true, tag: "w-vi
 const { assertNoNativeTestSpawnViolations } = await import(
   "../h2a/test/helpers/native-isolation.js"
 );
+
+// A snapshot must opt in to a seat reader. Batch tests exercise the real child explicitly.
+vi.mock("./src/native-terminal/right-panel-conductor-seats.ts", async (importOriginal) => {
+  const actual = await importOriginal();
+  const noSeats = async () => [];
+  return {
+    ...actual,
+    conductorSeatCache: (root, reader = noSeats) => actual.conductorSeatCache(root, reader),
+  };
+});
 
 // A production catch must not turn an unsafe test launch into a passing probe,
 // and a suite must not redirect HOME/XDG_STATE_HOME back to owner state.

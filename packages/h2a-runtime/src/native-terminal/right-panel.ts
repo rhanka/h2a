@@ -440,6 +440,9 @@ export type RightPanelSnapshotPartition = Readonly<{
 
 export type RightPanelConductorSeat = Readonly<{
   workspace: string;
+  project?: string;
+  /** Sessions whose checkout resolves to this repository instead of their assigned project. */
+  cwdSessionIds?: readonly string[];
   /** Null when the seat lookup reported a reason. */
   conductor: string | null;
   sessionId?: string;
@@ -2016,6 +2019,7 @@ type UnifiedAgentNode = Readonly<{
 }>;
 
 type RepoBranch = Readonly<{
+  key: string;
   name: string;
   expanded: boolean;
   projects: ReadonlySet<string>;
@@ -3328,8 +3332,6 @@ export class RightPanelController {
   #treeEntries(hierarchy = this.#portfolioHierarchy()): TreeEntry[] {
     const entries: TreeEntry[] = [];
     const { ownerMap } = this.#ownershipIndexes();
-    const seatSessionIds = new Set(this.#snapshot.workspaces.flatMap((group) =>
-      (group.conductorSeats ?? []).flatMap((seat) => seat.sessionId ? [seat.sessionId] : [])));
     this.#visiblePortfolioGroups(hierarchy).forEach(({ group: ws, depth }) => {
       const wsIndex = this.#snapshot.workspaces.indexOf(ws);
       const groupKey = workspaceKeyOf(ws);
@@ -3361,15 +3363,27 @@ export class RightPanelController {
       }
 
       const collected = this.#collectAgentsForWorkspace(ws);
-      const agents = collected.filter((agent) => !agent.sessionId || !seatSessionIds.has(agent.sessionId));
-      const seats = new Map((ws.conductorSeats ?? []).map((seat) => [seat.workspace, seat]));
+      const seats = new Map<string, RightPanelConductorSeat>();
+      const seatKeysByProject = new Map<string, string>();
+      const seatKeysBySession = new Map<string, string>();
+      for (const seat of ws.conductorSeats ?? []) {
+        const key = seat.project === undefined ? seat.workspace : `project:\u0000${seat.project}`;
+        seats.set(key, seat);
+        if (seat.project !== undefined) seatKeysByProject.set(seat.project, key);
+        for (const id of seat.cwdSessionIds ?? []) seatKeysBySession.set(id, key);
+      }
+      const projectBranch = (workspace: string, project?: string): string =>
+        project !== undefined && workspace === formatWorkspaceRepoName(project)
+          ? seatKeysByProject.get(project) ?? workspace : workspace;
       const seatHolders = new Map<string, UnifiedAgentNode>();
-      for (const [workspace, seat] of seats) {
+      const seatSessionIds = new Set<string>();
+      for (const [key, seat] of seats) {
         if (!seat.sessionId || !seat.conductor) continue;
         const existing = collected.find((agent) => agent.sessionId === seat.sessionId);
         const session = existing?.session ?? this.#snapshot.workspaces
           .flatMap((group) => group.sessions).find((row) => row.id === seat.sessionId && !row.stoppedByOwner);
-        seatHolders.set(workspace, {
+        seatSessionIds.add(seat.sessionId);
+        seatHolders.set(key, {
           agentKey: seat.sessionId,
           label: session?.mission || session?.label || seat.conductor,
           status: session?.status ?? "running",
@@ -3382,9 +3396,11 @@ export class RightPanelController {
           role: "conductor",
           session,
           sessionId: seat.sessionId,
-          workspace,
+          workspace: seat.workspace,
+          project: seat.project ?? existing?.project,
         });
       }
+      const agents = collected.filter((agent) => !agent.sessionId || !seatSessionIds.has(agent.sessionId));
       const projectsByWsName = new Map<string, Set<string>>();
       const addProjectMapping = (wsName: string, project?: string): void => {
         let set = projectsByWsName.get(wsName);
@@ -3396,15 +3412,22 @@ export class RightPanelController {
       };
       for (const m of ws.members ?? []) {
         const wsName = formatWorkspaceRepoName(m);
-        if (wsName) addProjectMapping(wsName, m);
+        if (wsName) addProjectMapping(projectBranch(wsName, m), m);
       }
 
       const agentsByWs = new Map<string, UnifiedAgentNode[]>();
       const ungroupedAgents: UnifiedAgentNode[] = [];
       const conductorScopes = new Set(agents.filter(isConductor).flatMap((agent) => agent.workspace ?? []));
-      for (const workspace of seats.keys()) conductorScopes.add(workspace);
+      for (const seat of seats.values()) conductorScopes.add(seat.workspace);
       const attachedLaneScopes = new Set<string>();
       for (const ag of agents) {
+        const cwdBranch = ag.sessionId === undefined ? undefined : seatKeysBySession.get(ag.sessionId);
+        if (cwdBranch !== undefined) {
+          const arr = agentsByWs.get(cwdBranch) ?? [];
+          arr.push({ ...ag, workspace: seats.get(cwdBranch)!.workspace });
+          agentsByWs.set(cwdBranch, arr);
+          continue;
+        }
         if (ag.workspace) {
           const workspace = ag.workspace;
           const workingScope = ag.session?.scope;
@@ -3417,11 +3440,12 @@ export class RightPanelController {
             }
             scope = nearest || workspace;
           }
-          if (scope !== workspace) attachedLaneScopes.add(workspace);
-          addProjectMapping(scope, ag.project);
-          const arr = agentsByWs.get(scope) ?? [];
+          const key = projectBranch(scope, ag.project);
+          if (scope !== workspace) attachedLaneScopes.add(projectBranch(workspace, ag.project));
+          addProjectMapping(key, ag.project);
+          const arr = agentsByWs.get(key) ?? [];
           arr.push(scope === workspace ? ag : { ...ag, workspace: scope });
-          agentsByWs.set(scope, arr);
+          agentsByWs.set(key, arr);
         } else {
           ungroupedAgents.push(ag);
         }
@@ -3444,7 +3468,7 @@ export class RightPanelController {
           if (owners && !owners.has(groupKey)) return;
           if (portfolioProjectSet.has(item.project)) {
             const name = formatWorkspaceRepoName(item.project);
-            if (name) wsNamesWithTrackActivity.add(name);
+            if (name) wsNamesWithTrackActivity.add(projectBranch(name, item.project));
           }
           return;
         }
@@ -3469,7 +3493,7 @@ export class RightPanelController {
       // project/workspace are attached below so no agent ever appears
       // directly under its portfolio.
       for (const m of ws.members ?? []) {
-        pushWsName(formatWorkspaceRepoName(m));
+        pushWsName(projectBranch(formatWorkspaceRepoName(m), m));
       }
       // ARCH.md §3 (a): attach orphans only when the portfolio declares workspaces.
       // Groups without members (legacy fixtures) keep flat agents to preserve
@@ -3477,7 +3501,7 @@ export class RightPanelController {
       // because resolvePinnedRowsForGroup already assigns project/workspace.
       if ((ws.members ?? []).length > 0) {
         for (const agent of ungroupedAgents) {
-          const derived = formatWorkspaceRepoName(agent.project ?? agent.workspace ?? "");
+          const derived = projectBranch(formatWorkspaceRepoName(agent.project ?? agent.workspace ?? ""), agent.project);
           const fallback = derived || orderedWsNames[0];
           if (!fallback) continue;
           if (!seenWsNames.has(fallback)) {
@@ -3558,17 +3582,22 @@ export class RightPanelController {
         }
       };
 
-      for (const wsName of orderedWsNames) {
-        const agents = agentsByWs.get(wsName) ?? [];
-        const seat = seats.get(wsName);
-        if (!seat && agents.length === 0 && attachedLaneScopes.has(wsName) && !wsNamesWithTrackActivity.has(wsName)) continue;
+      for (const key of orderedWsNames) {
+        const agents = agentsByWs.get(key) ?? [];
+        const seat = seats.get(key);
+        const workspace = seat?.workspace ?? key;
+        const projects = projectsByWsName.get(key) ?? new Set<string>();
+        if (seat?.project) projects.add(seat.project);
+        const wsName = seat?.project && (seat.project === `${workspace}/${workspace}` ||
+          orderedWsNames.some(other => other !== key && (seats.get(other)?.workspace ?? other) === workspace))
+          ? seat.project : workspace;
+        if (!seat && agents.length === 0 && attachedLaneScopes.has(key) && !wsNamesWithTrackActivity.has(key)) continue;
         const isDeclaredConductor = (agent: UnifiedAgentNode): boolean =>
           ws.managerConvId !== undefined && agent.convId === ws.managerConvId;
         const candidates = agents.filter(isConductor);
         const liveCandidates = candidates.filter(hasLiveSession);
         const eligible = liveCandidates.length > 0 ? liveCandidates : candidates;
-        const projects = projectsByWsName.get(wsName) ?? new Set<string>();
-        let selectedOwner = seatHolders.get(wsName);
+        let selectedOwner = seatHolders.get(key);
         if (!seat) {
           for (const { targetWorkspaceId, agentRef, assignmentRef } of ws.workspaceAssignments ?? []) {
             if (targetWorkspaceId === null || (targetWorkspaceId !== wsName && !projects.has(targetWorkspaceId))) continue;
@@ -3583,15 +3612,18 @@ export class RightPanelController {
         const owner = !seat && selectedOwner && liveCandidates.length > 1
           ? { ...selectedOwner, tags: [...selectedOwner.tags, conflictTag] }
           : selectedOwner;
-        const collapseKey = `${groupKey}\u0000${wsName}`;
+        const unknownSeat = seat !== undefined && owner === undefined;
+        const visiblePins = unknownSeat ? candidates.filter(agent => agent.pin && agent.role === "conductor") : [];
+        const collapseKey = `${groupKey}\u0000${key}`;
         const repo: RepoBranch = {
+          key,
           name: wsName,
           expanded: !this.#collapsedWorkspaces.has(collapseKey),
           projects,
           seat,
           agents: [...(seat && owner ? [owner] : []), ...agents.flatMap((agent) => {
             if (agent === selectedOwner && owner) return [owner];
-            if (!isConductor(agent)) return [agent];
+            if (unknownSeat || !isConductor(agent)) return [agent];
             const live = hasLiveSession(agent);
             if (agent.role === "control" && !live) return [agent];
             if (!live && owner?.session?.unmanaged === true && agent.pin === undefined &&
@@ -3607,7 +3639,7 @@ export class RightPanelController {
           emitAgentNode(owner, true, repo);
         } else {
           entries.push({
-            nodeKey: `workspace:${groupKey}:${wsName}`,
+            nodeKey: `workspace:${groupKey}:${key}`,
             kind: "workspace",
             wsIndex,
             groupKey,
@@ -3615,10 +3647,11 @@ export class RightPanelController {
             repo,
           });
         }
+        for (const pin of visiblePins) emitAgentNode(pin, true);
         if (repo.expanded) {
           const stopped: UnifiedAgentNode[] = [];
           for (const agent of repo.agents) {
-            if (agent === owner) continue;
+            if (agent === owner || visiblePins.includes(agent)) continue;
             const pin = agent.pin;
             if (pin?.convId && pin.convId === owner?.pin?.previousConvId && owner.sessionId && owner.role === "conductor" &&
                 !owner.session?.unmanaged && !owner.pin.cached && pin.role === "conductor" && pin.state === "failed" &&
@@ -3840,8 +3873,10 @@ export class RightPanelController {
     let repoScope: ResolvedScopeContext | undefined;
     if (repo) {
       const wsProjectsInScope = new Set(repo.projects);
-      for (const p of projectsInPortfolio) {
-        if (formatWorkspaceRepoName(p) === repo.name) wsProjectsInScope.add(p);
+      if (repo.seat?.project === undefined) {
+        for (const p of projectsInPortfolio) {
+          if (formatWorkspaceRepoName(p) === repo.name) wsProjectsInScope.add(p);
+        }
       }
       const wsSessionIds = new Set<string>();
       for (const ag of repo.agents) {
@@ -5670,7 +5705,7 @@ export class RightPanelController {
       }
       const nextExp = mode === "toggle" ? !repo.expanded : mode === "expand";
       if (nextExp === repo.expanded) return { dirty: false, actions: [] };
-      const collapseKey = `${cur.groupKey}\u0000${repo.name}`;
+      const collapseKey = `${cur.groupKey}\u0000${repo.key}`;
       if (nextExp) this.#collapsedWorkspaces.delete(collapseKey);
       else this.#collapsedWorkspaces.add(collapseKey);
       this.#clampSelection();
@@ -6333,7 +6368,8 @@ export class RightPanelController {
         const clicked = this.#treeEntries()[event.y - 2 + this.#sessionScrollOffset];
         if (clicked) this.#selectTreeNode(clicked.nodeKey);
         if (fHit.type === "toggle-workspace") {
-          const collapseKey = `${fHit.groupKey}\u0000${fHit.workspace}`;
+          const repo = clicked?.kind === "workspace" || clicked?.kind === "agent" ? clicked.repo : undefined;
+          const collapseKey = `${fHit.groupKey}\u0000${repo?.key ?? fHit.workspace}`;
           if (fHit.expanded) this.#collapsedWorkspaces.delete(collapseKey);
           else this.#collapsedWorkspaces.add(collapseKey);
           this.#clampSelection();
@@ -6357,15 +6393,10 @@ export class RightPanelController {
           return this.#toggleChildFold(hit.nodeKey);
         }
         if (hit.type === "select-workspace") {
-          const entry = this.#treeEntries().find(
-            (e) =>
-              e.kind === "workspace" &&
-              e.groupKey === hit.groupKey &&
-              e.workspaceName === hit.workspace,
-          );
+          const entry = this.#treeEntries()[event.y - 2 + this.#sessionScrollOffset];
           this.#focusZone = "tree";
           this.#notice = undefined;
-          if (entry) {
+          if (entry?.kind === "workspace") {
             this.#selectTreeNode(entry.nodeKey);
             this.#ensureSelectedRowVisible();
           }
@@ -6404,13 +6435,8 @@ export class RightPanelController {
         }
         if (hit.type === "select-session") {
           this.#focusZone = "tree";
-          const entry = this.#treeEntries().find(
-            (e) =>
-              e.kind === "agent" &&
-              (hit.sessionId
-                ? e.agent.sessionId === hit.sessionId || e.agent.agentKey === hit.sessionId
-                : e.agent.sessionIndex === hit.index),
-          );
+          const clicked = this.#treeEntries()[event.y - 2 + this.#sessionScrollOffset];
+          const entry = clicked?.kind === "agent" ? clicked : undefined;
           const alreadySelected = entry
             ? this.#selectedNodeKey === entry.nodeKey && this.#selectedExtra === undefined
             : this.#selectedSession === hit.index && this.#selectedExtra === undefined;
