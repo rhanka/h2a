@@ -26,7 +26,7 @@ import type { NativeTerminalClient } from "./client.js";
 import type { NativeTerminalSessionState } from "./host.js";
 import { buildRightPanelSnapshot, type RightPanelSession } from "./right-panel.js";
 import {
-  ConductorSeatCache, seatBatch, type ConductorSeat, type ConductorSeatReader,
+  ConductorSeatCache, seatBatch, seatWorker, type ConductorSeat, type ConductorSeatReader,
 } from "./right-panel-conductor-seats.js";
 import type {
   DiscoveredSession,
@@ -131,7 +131,6 @@ it.each([false, true])("projects one seat for two worktrees without waiting for 
   await vi.waitFor(() => expect(read).toHaveBeenCalledOnce());
   expect(read.mock.calls[0]?.[0]).toBe(fixture.h2aRoot);
   expect(read.mock.calls[0]?.[1]).toEqual([fixture.path]);
-  expect(read.mock.calls[0]?.[2]).toContainEqual({ instance: "agent:surch:harvest", nativeSession: fixture.terminal });
   expect(projectedSeats(await fixture.snapshot())).toEqual([]);
 
   settle([{ conductor: fixture.conductor, terminal: fixture.terminal }]);
@@ -151,9 +150,12 @@ it.each([false, true])("projects one seat for two worktrees without waiting for 
 
 it.each([
   { value: { conductor: "muse:surch:harvest" }, expected: [{ conductor: "muse:surch:harvest" }] },
-  { value: { conductor: "muse:surch:harvest", reason: "contested", terminal: "h2a-muse-companion" }, expected: [{ conductor: null }] },
-  { value: { conductor: null, reason: "vacant" }, expected: [{ conductor: null }] },
-  { value: { conductor: null, reason: "unreadable" }, expected: [{ conductor: null }] },
+  { value: { conductor: "muse:surch:harvest", reason: "terminal-keeper-unverified" },
+    expected: [{ conductor: "muse:surch:harvest", reason: "terminal-keeper-unverified" }] },
+  { value: { conductor: "muse:surch:harvest", reason: "contested", terminal: "h2a-muse-companion" },
+    expected: [{ conductor: null, reason: "contested" }] },
+  { value: { conductor: null, reason: "vacant" }, expected: [{ conductor: null, reason: "vacant" }] },
+  { value: { conductor: null, reason: "unreadable" }, expected: [{ conductor: null, reason: "unreadable" }] },
   { value: { conductor: null }, expected: [] },
 ])("projects the seat reader result $value", async ({ value, expected }) => {
   const read = vi.fn<ConductorSeatReader>().mockResolvedValue([value]);
@@ -161,7 +163,7 @@ it.each([
   await fixture.snapshot();
   await vi.waitFor(() => expect(read).toHaveBeenCalledOnce());
   const seats = projectedSeats(await fixture.snapshot());
-  expect(seats.map(({ conductor }) => ({ conductor }))).toEqual(expected);
+  expect(seats.map(({ conductor, reason }) => ({ conductor, ...(reason !== undefined ? { reason } : {}) }))).toEqual(expected);
   expect(seats.every((seat) => seat.sessionId === undefined)).toBe(true);
 });
 
@@ -191,12 +193,12 @@ it("publishes a successful repo while a peer read is pending", async () => {
   });
   const conductor = "agent:surch:orchard";
   let finish!: () => void;
-  const read = vi.fn<ConductorSeatReader>((_root, repos, _bindings, _signal, publish) => {
+  const read = vi.fn<ConductorSeatReader>((_root, repos, _signal, publish) => {
     publish(repos.indexOf(paths[0]!), { conductor });
     return new Promise((resolve) => { finish = () => resolve([]); });
   });
   const cache = new ConductorSeatCache(root, read);
-  cache.refresh(new Set(paths), [], () => 0);
+  cache.refresh(new Set(paths), () => 0);
   await vi.waitFor(() => expect(read).toHaveBeenCalledOnce());
   expect(cache.observe(cache.repo(paths[0]!)!.key)?.value).toEqual({ conductor });
   expect(cache.observe(cache.repo(paths[1]!)!.key)).toBeUndefined();
@@ -247,7 +249,7 @@ it("projects the same repository seat for checkout, subdirectory and linked-work
   await vi.waitFor(() => expect(read).toHaveBeenCalledOnce());
   const { workspaces } = await fixture.snapshot();
   expect(workspaces.find(group => group.title === "Radar")?.conductorSeats).toEqual([{
-    project: "radar", workspace: "radar", conductor: null, stale: false,
+    project: "radar", workspace: "radar", conductor: null, reason: "vacant", stale: false,
     projectAliases: projects.slice(1),
   }]);
 });
@@ -289,12 +291,12 @@ it("marks an old observation stale only after the running refresh completes", as
 
 it("aborts a running seat reader when the panel stops", async () => {
   const stopped = new AbortController();
-  const read = vi.fn<ConductorSeatReader>((_root, _paths, _bindings, signal) =>
+  const read = vi.fn<ConductorSeatReader>((_root, _paths, signal) =>
     new Promise(resolve => signal.addEventListener("abort", () => resolve([]), { once: true })));
   const fixture = conductorFixture(read);
   await fixture.snapshot(0, stopped.signal);
   await vi.waitFor(() => expect(read).toHaveBeenCalledOnce());
-  const childSignal = read.mock.calls[0]![3];
+  const childSignal = read.mock.calls[0]![2];
   expect(childSignal.aborted).toBe(false);
   stopped.abort();
   expect(childSignal.aborted).toBe(true);
@@ -308,31 +310,80 @@ it("purges unlisted paths and retains an unlisted repository observation for fiv
   mkdirSync(subfolder);
   const read = vi.fn<ConductorSeatReader>().mockResolvedValue([{ conductor: "agent:surch:orchard" }]);
   const cache = new ConductorSeatCache(root, read);
-  cache.refresh(new Set([checkout, subfolder]), [], () => 0);
+  cache.refresh(new Set([checkout, subfolder]), () => 0);
   await vi.waitFor(() => expect(read).toHaveBeenCalledOnce());
   const key = cache.repo(checkout)!.key;
-  cache.refresh(new Set([subfolder]), [], () => 0);
+  cache.refresh(new Set([subfolder]), () => 0);
   expect(cache.repo(checkout)).toBeUndefined();
   expect(cache.observe(key)?.value.conductor).toBe("agent:surch:orchard");
-  cache.refresh(new Set(), [], () => 0);
+  cache.refresh(new Set(), () => 0);
   expect(cache.repo(subfolder)).toBeUndefined();
   expect(cache.observe(key)?.value.conductor).toBe("agent:surch:orchard");
-  cache.refresh(new Set([subfolder]), [], () => 10_000);
+  cache.refresh(new Set([subfolder]), () => 10_000);
   await vi.waitFor(() => expect(cache.repo(subfolder)?.key).toBe(key));
   await new Promise<void>(resolve => setImmediate(resolve));
   expect(cache.observe(key)?.value.conductor).toBe("agent:surch:orchard");
   expect(read).toHaveBeenCalledOnce();
-  cache.refresh(new Set(), [], () => 10_000);
-  cache.refresh(new Set(), [], () => 309_999);
+  cache.refresh(new Set(), () => 10_000);
+  cache.refresh(new Set(), () => 309_999);
   expect(cache.observe(key)?.value.conductor).toBe("agent:surch:orchard");
-  cache.refresh(new Set(), [], () => 310_000);
+  cache.refresh(new Set(), () => 310_000);
   expect(cache.observe(key)).toBeUndefined();
-  cache.refresh(new Set([checkout]), [], () => 310_000);
+  cache.refresh(new Set([checkout]), () => 310_000);
   await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(2));
 });
 
-// The test confinement probe refuses children started with Node's read-only permissions,
-// so this covers the batch script itself, not the permission flags of the real launch.
+it("keeps the holder after terminal proof fails and marks it stale if conductorView is missing", async () => {
+  const root = makeTempDir("h2a-panel-seat-worker-");
+  const checkout = join(root, "orchard");
+  mkdirSync(join(checkout, ".git", "objects"), { recursive: true });
+  mkdirSync(join(checkout, ".git", "refs"));
+  writeFileSync(join(checkout, ".git", "HEAD"), "ref: refs/heads/main\n");
+  const paths = new Set([checkout]);
+  const conductor = "muse:surch:harvest";
+  const terminal = "h2a-muse-companion";
+  const reason = "terminal-session-unverified";
+  const dataModule = (source: string) => "data:text/javascript," + encodeURIComponent(source);
+  const viewModule = (value: ConductorSeat) => dataModule(
+    `export const conductorView = () => (${JSON.stringify({ ...value, live: true, claimedBy: null })});`,
+  );
+  let conductorModule = viewModule({ conductor, terminal });
+  const read: ConductorSeatReader = async (root, paths) => {
+    const payload = {
+      root, paths, conductorModule, source: seatWorker, workers: 1, timeout: 3_000,
+      workspaceModule: dataModule("export const resolveLocalWorkspace = path => ({ id: 'fixture', path });"),
+      permissions: ["--permission", "--allow-fs-read=*", "--allow-child-process"],
+    };
+    return new Promise((resolve, reject) => {
+      const child = execFileCb(process.execPath, ["--input-type=module", "--eval", seatBatch, "4000"], (error, stdout) => {
+        if (error) {
+          reject(error);
+          return;
+        }
+        resolve(stdout.trim().split("\n").filter(Boolean).map(line => (JSON.parse(line) as { value: ConductorSeat }).value));
+      });
+      child.stdin?.on("error", reject);
+      child.stdin?.write(JSON.stringify(payload) + "\n");
+    });
+  };
+  const cache = new ConductorSeatCache(root, read);
+  const observation = () => {
+    const repo = cache.repo(checkout);
+    return repo && cache.observe(repo.key);
+  };
+  cache.refresh(paths, () => 0);
+  await vi.waitFor(() => expect(observation()).toEqual({ value: { conductor, terminal }, stale: false }), { timeout: 4_500 });
+
+  conductorModule = viewModule({ conductor, reason });
+  cache.refresh(paths, () => 30_000);
+  await vi.waitFor(() => expect(observation()).toEqual({ value: { conductor, reason }, stale: false }), { timeout: 4_500 });
+
+  conductorModule = dataModule('export const conductorFor = () => ({ conductor: "legacy", live: true });');
+  cache.refresh(paths, () => 60_000);
+  await vi.waitFor(() => expect(observation()).toEqual({ value: { conductor, reason }, stale: true }), { timeout: 4_500 });
+}, 15_000);
+
+// These batch lifecycle tests use synthetic workers.
 it("the seat batch keeps a successful result next to a failing and a timed-out worker", async () => {
   const payload = {
     paths: ["failure", "timeout", "success"], permissions: [], workers: 1, timeout: 1_000,

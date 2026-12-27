@@ -453,8 +453,11 @@ export type RightPanelConductorSeat = Readonly<{
   projectAliases?: readonly string[];
   /** Sessions whose checkout resolves to this repository instead of their assigned project. */
   cwdSessionIds?: readonly string[];
-  /** Null when the seat lookup reported a reason. */
+  /** Null when the seat lookup could not establish a holder. */
   conductor: string | null;
+  /** Seat lookup or terminal verification failure. */
+  reason?: string;
+  /** Running native session matched to the proven terminal, when available. */
   sessionId?: string;
   stale: boolean;
 }>;
