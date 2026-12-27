@@ -187,12 +187,11 @@ export function redactCrashText(value: string, maxInputLength = 4096, matchTermi
   try {
     for (const [key, secret] of Object.entries(process.env)) {
       if (!PATH_ENV_KEYS.has(key) && secret && secret.length >= 4) {
-        if (matchTerminalNewlines && secret.includes("\n")) {
-          const pattern = secret.split(/\r?\n/).map(line => line.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("\\r?\\n");
-          result = result.replace(new RegExp(pattern, "g"), "[REDACTED]");
-        } else {
-          result = result.split(secret).join("[REDACTED]");
-        }
+        // A terminal turns LF into CRLF. Plain splits: a regular expression
+        // built from a very large value would throw and skip the next secrets.
+        const lf = matchTerminalNewlines ? secret.replaceAll("\r\n", "\n") : secret;
+        const forms = matchTerminalNewlines ? new Set([secret, lf, lf.replaceAll("\n", "\r\n")]) : [secret];
+        for (const form of forms) result = result.split(form).join("[REDACTED]");
       }
     }
   } catch {
