@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { validateDecisionDossierForPresentation } from '@sentropic/focus/validate'
-import { withEcosystemDiagram } from '../focus-kit/test/diagram-fixtures.mjs'
+import { atlasWorkflowDiagram, withEcosystemDiagram } from '../focus-kit/test/diagram-fixtures.mjs'
 import { evidenceFixture } from '../focus-kit/test/evidence-fixtures.mjs'
 import * as portableValidator from '../focus-kit/validator.mjs'
 
@@ -19,23 +19,61 @@ const isolated = (fn) => {
   try { return fn(root) } finally { rmSync(root, { recursive: true, force: true }) }
 }
 
-test('builds a scene-less Mermaid flowchart as a workflow and refuses ambiguous diagrams', async () => {
-  const { buildFocusDossier, buildFocusReleaseBundle } = await import('../dist/focus-build.js')
+test('check, build and publication preparation share the workflow refusal', async () => {
+  const { buildFocusDossier, buildFocusReleaseBundle, runFocusBuildCli } = await import('../dist/focus-build.js')
   const doc = withEcosystemDiagram(fixture())
   const section = doc.sections.find(item => item.kind === 'diagram')
   assert.equal(section.scene, undefined)
-  section.source = 'flowchart LR\na["Préparer"]\nb["Vérifier"]\nc["Corriger"]\nd["Publier"]\na -->|puis| b\nb -->|puis| c\nc -->|puis| d'
-  const { artifact, html } = buildFocusReleaseBundle(doc, { includeArtifact: true, includeHtml: true })
-  const payload = JSON.parse(html.match(/data-focus-document>([\s\S]*?)<\/script>/)[1])
-  assert.deepEqual(payload.document.sections.find(item => item.id === section.id).scene.profileRefs, ['process@1'])
-  assert.equal(JSON.parse(artifact.viewsJson).diagrams[section.id].views.expanded.viewId, 'view:process')
+  section.source = 'flowchart LR\na["Préparer"]\nb["Vérifier"]\na -->|puis| b'
+  const refusal = {
+    path: '$.sections[1]',
+    code: 'diagram-workflow-profile-refused',
+    message: 'Diagram "ecosystem": the step workflow drawing (process@1) is no longer accepted. Use the atlas presentation: a generic@2 scene with sentropic:diagram-presentation@2.',
+  }
+  isolated(root => {
+    const input = join(root, 'workflow.json')
+    const output = join(root, 'workflow.html')
+    writeFileSync(input, JSON.stringify(doc))
+    writeFileSync(output, 'existing output')
+    let stdout = '', stderr = ''
+    const streams = {
+      stdout: { write: chunk => { stdout += chunk } },
+      stderr: { write: chunk => { stderr += chunk } },
+    }
+    assert.equal(runFocusBuildCli(['check', input], streams), 1)
+    assert.deepEqual(JSON.parse(stdout).refusals, [refusal])
+    stderr = ''
+    assert.equal(runFocusBuildCli(['build', input, '-o', output], streams), 1)
+    assert.ok(stderr.includes(refusal.message), stderr)
+    assert.equal(readFileSync(output, 'utf8'), 'existing output')
+  })
+  assert.deepEqual(portableValidator.checkFocusArtifact(doc), { ok: false, issues: [refusal] })
+  assert.throws(() => buildFocusReleaseBundle(doc, { includeArtifact: true }), { issues: [refusal] })
 
-  section.source = 'flowchart LR\na["Application web"]\nb["Base de données"]\na -->|lit| b'
-  assert.throws(() => buildFocusDossier(doc), /use an architecture scene/)
-  section.source = 'flowchart LR\na["Utilisateur"]\nb["Agent"]\na -->|envoie| b'
-  assert.throws(() => buildFocusDossier(doc), /use sequence@1/)
   section.source = 'sequenceDiagram\na->>b: Message'
-  assert.throws(() => buildFocusDossier(doc), /Unsupported diagram/)
+  assert.throws(() => buildFocusDossier(doc), /Unsupported diagram.*use a sequence@1 scene/)
+})
+
+test('builds and prepares publication of an atlas workflow', async () => {
+  const { buildFocusReleaseBundle } = await import('../dist/focus-build.js')
+  const workflow = atlasWorkflowDiagram()
+  const doc = fixture()
+  doc.sections.splice(1, 0, workflow)
+  const { artifact, html } = buildFocusReleaseBundle(doc, { includeArtifact: true })
+  const drawn = JSON.parse(artifact.viewsJson).diagrams[workflow.id]
+  assert.deepEqual(drawn.scene.profileRefs, ['generic@2'])
+  assert.ok(html.includes('Vérifier'))
+})
+
+test('the renderer can still draw a legacy workflow scene', async () => {
+  const { resolveDiagramScene, layoutDiagramSvg } = await import('../focus-kit/diagram-views.mjs')
+  const section = {
+    kind: 'diagram', id: 'legacy-workflow', syntax: 'mermaid', alt: 'Deux étapes.',
+    source: 'flowchart LR\na["Vérifier"]\nb["Publier"]\na -->|puis| b',
+  }
+  const scene = resolveDiagramScene(section)
+  assert.deepEqual(scene.profileRefs, ['process@1'])
+  assert.match(layoutDiagramSvg({ ...section, scene }).wide.expandedSvg, /Vérifier/)
 })
 const run = (root, ...args) => spawnSync(process.execPath, [bin, 'focus', ...args], {
   cwd: root, encoding: 'utf8', env: { ...process.env, HOME: root, XDG_RUNTIME_DIR: root,
@@ -216,12 +254,15 @@ test('resolves ecosystem references and refuses unknown scenes and unsupported d
   }
 }))
 
-test('validates every catalog scene and a custom flowchart through the canonical gate', () => isolated((root) => {
+test('validates every catalog scene and an atlas workflow through the canonical gate', () => isolated((root) => {
   const catalog = JSON.parse(readFileSync(join(kit, 'ecosystem.json'), 'utf8'))
-  const profile = 'flowchart LR\nhub["h2a"]\nwork["track"]\nhub -->|travail| work'
-  for (const source of [...Object.keys(catalog.scenes).map(n => `ecosystem:${n}`), profile]) {
-    const doc = withEcosystemDiagram(fixture()); doc.sections.find(s => s.kind === 'diagram').source = source
-    if (source === profile) doc.sections.push(r7Section())
+  const diagrams = Object.keys(catalog.scenes).map(name => ({
+    ...withEcosystemDiagram(fixture()).sections[1],
+    source: `ecosystem:${name}`,
+  }))
+  for (const diagram of [...diagrams, atlasWorkflowDiagram()]) {
+    const doc = fixture()
+    doc.sections.splice(1, 0, diagram)
     const input = join(root, 'dossier.json'), output = join(root, 'decision.html')
     writeFileSync(input, JSON.stringify(doc))
     const result = run(root, 'build', input, '-o', output)
@@ -1080,16 +1121,6 @@ test('a label overflow refusal from the DS stays blocking and tells the author w
   assert.match(stderr, /Diagram "r7-components": the DS refuses labels that overflow their card or zone: card-overflow entity:store « Dossiers partagés du poste avec beaucoup trop de texte pour la carte » \(title\)\. Shorten these labels and rebuild\./)
 }))
 
-test('the DS workflow family guard refuses a workflow drawn over components', () => isolated(root => {
-  const doc = withEcosystemDiagram(fixture())
-  doc.sections.push(r7Section())
-  Object.assign(doc.sections.find(s => s.kind === 'diagram'), {
-    source: 'flowchart LR\nweb["Application web"]\nstore["Base de données"]\nweb -->|lit| store',
-  })
-  const stderr = refusedBuild(root, doc)
-  assert.match(stderr, /Diagram "ecosystem": Workflow \(process@1\) describes components .*use an architecture scene/)
-}))
-
 test('the kit records the pinned DS renderer and the page bundles no diagram engine', () => {
   const manifest = JSON.parse(readFileSync(join(kit, 'renderer-manifest.json'), 'utf8'))
   assert.deepEqual(manifest.diagramRenderer, { name: '@sentropic/design-system-elements', entry: './diagram-svg', version: '0.25.0' })
@@ -1284,16 +1315,6 @@ test('a named state@1 initial or final pseudo-state fails the focus build closed
   assert.match(stderr, /FOCUS_STATE1_NAMED_PSEUDO_STATE/)
   assert.match(stderr, /state@1 entity "entity:pinned" of kind "initial" cannot carry name\/label "Épinglée"/)
   assert.match(stderr, /state@1 entity "entity:delivered" of kind "final" cannot carry name\/label "Livrable"/)
-}))
-
-test('process@1 actor-to-actor exchange flow is refused and directs the author to sequence@1', () => isolated(root => {
-  const doc = withEcosystemDiagram(fixture())
-  doc.sections.push(r7Section())
-  Object.assign(doc.sections.find(s => s.kind === 'diagram'), {
-    source: 'flowchart LR\nowner["Propriétaire"]\nagent["Agent"]\nowner -->|demande| agent\nagent -->|répond| owner',
-  })
-  const stderr = refusedBuild(root, doc)
-  assert.match(stderr, /Diagram "ecosystem": Workflow \(process@1\) describes actor-to-actor exchanges.*use sequence@1/)
 }))
 
 test('R7 strict rule: container without kicker and subtitle is refused and shipped generators fill both', async () => {

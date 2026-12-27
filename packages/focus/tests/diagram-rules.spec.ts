@@ -33,11 +33,11 @@ const architecture = diagram("layout", "archimate@2", "node", {
   name,
   layer: { kind: "enum", value: "technology" },
 });
-const process = diagram("workflow", "process@1", "step", { name });
+const workflow = diagram("workflow", "generic@2", "node", { name });
 
 describe("decision dossier diagram rules", () => {
   it.each([0, 1])("accepts an architecture diagram at section index %i and a supplementary workflow", index => {
-    const sections = [...accessibleDossierFixture.sections, process];
+    const sections = [...accessibleDossierFixture.sections, workflow];
     sections.splice(index, 0, architecture);
     expect(checkFocusArtifact({ ...accessibleDossierFixture, sections }).ok).toBe(true);
   });
@@ -56,44 +56,22 @@ describe("decision dossier diagram rules", () => {
   });
 
   it("accepts a standalone workflow without requiring an architecture diagram (R6)", () => {
-    const sections = [process, ...accessibleDossierFixture.sections];
+    const sections = [workflow, ...accessibleDossierFixture.sections];
     const result = checkFocusArtifact({ ...accessibleDossierFixture, sections });
     expect(result.ok, JSON.stringify(result)).toBe(true);
   });
 
-  it("accepts a scene-less Mermaid flow before or after questions (R6)", () => {
-    const flow = {
-      kind: "diagram" as const,
-      id: "semer-arroser",
-      targetRef: "semer-arroser",
-      syntax: "mermaid" as const,
-      source: 'flowchart LR\n  semer["Semer"]\n  arroser["Arroser"]\n  semer -->|puis| arroser',
-      alt: "Semer, puis arroser.",
-    };
-    const placed = checkFocusArtifact({ ...accessibleDossierFixture, sections: [flow, ...accessibleDossierFixture.sections] });
-    expect(placed.ok, JSON.stringify(placed)).toBe(true);
-    const figureless = accessibleDossierFixture.sections.filter((section) => section.kind !== "diagram");
-    const late = checkFocusArtifact({ ...accessibleDossierFixture, sections: [...figureless, flow] });
-    expect(late.ok, JSON.stringify(late)).toBe(true);
-  });
-
-  it("accepts the same scene-less flow once an architecture diagram is present", () => {
-    const flow = {
-      kind: "diagram" as const,
-      id: "semer-arroser",
-      targetRef: "semer-arroser",
-      syntax: "mermaid" as const,
-      source: 'flowchart LR\n  semer["Semer"]\n  arroser["Arroser"]\n  semer -->|puis| arroser',
-      alt: "Semer, puis arroser.",
-    };
-    const sections = [architecture, flow, ...accessibleDossierFixture.sections];
-    const result = checkFocusArtifact({ ...accessibleDossierFixture, sections });
-    expect(result.ok, JSON.stringify(result)).toBe(true);
+  it("accepts the atlas workflow before or after questions (R6)", () => {
+    const sections = accessibleDossierFixture.sections.filter(section => section.kind !== "diagram");
+    for (const placed of [[workflow, ...sections], [...sections, workflow]]) {
+      const result = checkFocusArtifact({ ...accessibleDossierFixture, sections: placed });
+      expect(result.ok, JSON.stringify(result)).toBe(true);
+    }
   });
 
   it("accepts a workflow after two prose sections in an informational report", () => {
     const report = JSON.parse(readFileSync(new URL("./fixtures/benchmark-report.json", import.meta.url), "utf8"));
-    report.sections.push(process);
+    report.sections.push(workflow);
     const result = checkFocusArtifact(report);
     expect(result.ok, JSON.stringify(result)).toBe(true);
   });

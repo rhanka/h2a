@@ -751,6 +751,28 @@ test("async submit/result supports publish-only and dual (output + publish) flow
 
       const server = createMcpServer({ root: state, workspaceRoot: workspace, focusEnv: env });
       try {
+        const legacy = JSON.parse(readFileSync(input, "utf8"));
+        const workflow = legacy.sections.find(section => section.kind === "diagram");
+        workflow.scene.profileRefs.push("process@1");
+        const legacyInput = join(workspace, "legacy-workflow.json");
+        const legacyOutput = join(workspace, "legacy-workflow.html");
+        writeFileSync(legacyInput, JSON.stringify(legacy), "utf8");
+        const rejected = await server.callTool("h2a_focus_submit_build", {
+          input: legacyInput,
+          output: legacyOutput,
+          publish: { workspaceRef: "ws-bound-1" }
+        });
+        assert.equal(rejected.ok, true, JSON.stringify(rejected));
+        const legacyResult = await server.callTool("h2a_focus_build_result", { jobId: rejected.jobId, waitMs: 15_000 });
+        assert.equal(legacyResult.ok, false, JSON.stringify(legacyResult));
+        assert.deepEqual(legacyResult.refusals, [{
+          path: "$.sections[1]",
+          code: "diagram-workflow-profile-refused",
+          message: 'Diagram "diagram_0": the step workflow drawing (process@1) is no longer accepted. Use the atlas presentation: a generic@2 scene with sentropic:diagram-presentation@2.'
+        }]);
+        assert.equal(existsSync(legacyOutput), false);
+        assert.equal(fakeSentropic.calls.length, 0);
+
         // 1) Publish-only (no output HTML) with explicit workspaceRef.
         const subPub = await server.callTool("h2a_focus_submit_build", {
           input,

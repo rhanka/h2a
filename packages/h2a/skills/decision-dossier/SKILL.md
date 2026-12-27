@@ -114,9 +114,9 @@ The owner penalised the 05/12 deliveries and added strict rules on 05/12 and 06/
   pending `>= 0.22.x`) restricts boxes to repo-managed components only (zero
   steps, states, decisions, documents or actor actions; component reuse gets
   `>= 2` data-flow arrows on 1 entity, never 2 boxes). Non-architecture intents
-  (`process@1`, `sequence@1`, `state@1`, `erd@1`, `dataflow@1`) are accepted
-  standalone without an architecture diagram and carry zero `archi@2` boxes
-  (never use `process@1` for components or actor-to-actor exchanges).
+  are accepted standalone without an architecture diagram and carry zero
+  `archi@2` boxes. For steps, use the atlas presentation: a `generic@2` scene
+  with `sentropic:diagram-presentation@2`.
 - In a portable `diagram` section, supply `kind`, `id`, `targetRef`, a one-sentence
   `alt`, and a diagram-core semantic document in `scene`. The Focus 0.6 inline
   envelope also requires `syntax: "mermaid"` and a non-empty `source`. Use a
@@ -145,8 +145,9 @@ The owner penalised the 05/12 deliveries and added strict rules on 05/12 and 06/
   `grids.root.stage_columns` over bare cards so 9:16 renders 2 equal-width
   cards per row. The builder refuses immediately on any error.
   Use `sequence@1` for actor-to-actor exchanges, `state@1` for lifecycles,
-  `process@1` for step workflows, `erd@1` for data models, `dataflow@1` for
-  pipelines, and `generic@1` for legacy macros.
+  `erd@1` for data models, `dataflow@1` for pipelines, and `generic@1` for
+  legacy macros. For step workflows, declare `generic@2` in `scene.profileRefs`
+  and include `sentropic:diagram-presentation@2`.
 - Follow the [diagram-core profiles](https://github.com/rhanka/sent-tech-design-system/tree/69769139/packages/diagram-core/src/profiles)
   for entity and relation types, endpoint roles, and typed attributes. Use
   `buildDossierViews` from `@sentropic/design-system-elements/dossier-views`
@@ -180,14 +181,6 @@ clickable.
   profile). Never write a `diagramType` field: the builder refuses it with
   "diagramType was removed; remove the field and declare the diagram-core profile in scene.profileRefs".
   Incomplete skeleton (the builder requires at least one entity, so add one valid entity before building): `{ "documentId": "document:fig-1", "schemaVersion": { "major": 1, "minor": 1 }, "revision": 0, "profileRefs": ["generic@2"], "entities": {}, "relations": {}, "ports": {}, "typeDefinitions": {}, "resources": {}, "extensions": [] }`.
-- Process views (`process@1`) authoring rules (owner decision 10/12): step cards
-  are 16:9 (never the components ratio) with centred content and no icons;
-  numbering in the corner is optional (`1`, `2`… or `A`, `B`…). Step backgrounds
-  are tinted when the view declares a palette (rule B); suggest C (always tinted,
-  like Archify). Both apply only once the design system supports the palette on
-  process views: DS 0.22.0 refuses it for `process@1`, so do not declare a palette
-  there today. The
-  FORBIDDEN rules above still apply (no components, no actor-to-actor exchanges).
 
 ## Do
 
@@ -216,7 +209,7 @@ Use **MCP tools only** for every Focus, artifact, review, and coordination step.
 | `sequence@1` | `actor-sequence` | **AVAILABLE** | Actor-to-actor exchanges, lifelines, sync/async/return messages | Required profile when diagramming actor-to-actor exchanges; standalone without architecture; `0` `archi@2` boxes. |
 | `state@1` | `state-lifecycle` | **AVAILABLE** | Lifecycle / finite-state machines | Standalone without architecture; `0` `archi@2` boxes. |
 | `erd@1` | `data-model` | **AVAILABLE** | Entity-relationship / data models | Accepts `erd@1` scenes or Mermaid `erDiagram`; standalone; `0` `archi@2` boxes. |
-| `process@1` | `process-flow` | **AVAILABLE (step workflows only)** | Sequential workflow steps | **FORBIDDEN** for components (use `generic@2`/`archimate@2` on `0.21.0`, `archi@2` at L3) and **FORBIDDEN** for actor-to-actor exchanges (use `sequence@1`). Standalone without architecture; `0` `archi@2` boxes. **Background rule (owner decision 10/12): B** — step backgrounds are tinted when the view declares a palette; **suggest C** — always tinted like Archify. Both apply only once the design system supports the palette on process views (DS 0.22.0 refuses it for `process@1`: do not declare one today). |
+| `generic@2` with `sentropic:diagram-presentation@2` | `process-flow` | **AVAILABLE** | Sequential workflow steps in the atlas presentation | Standalone without architecture; `0` `archi@2` boxes. |
 | `dataflow@1` | `data-pipeline` | **AVAILABLE** | Data-flow pipelines | Standalone without architecture; `0` `archi@2` boxes. |
 | `generic@1` | *(legacy)* | **AVAILABLE (legacy)** | Ecosystem macros (`ecosystem:overview`) | Legacy macro compatibility only. |
 

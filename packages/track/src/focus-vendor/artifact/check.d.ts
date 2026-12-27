@@ -12,8 +12,6 @@ export interface FocusArtifactCheckOptions {
     readonly skipReadability?: boolean;
     /** Optional readability profile forwarded to validateDecisionDossierReadability. */
     readonly readabilityOptions?: ReadabilityOptions;
-    /** Optional authoring or history mode forwarded to document validation. */
-    readonly mode?: ValidationModeOptions["mode"];
     readonly contractSnapshot?: ValidationModeOptions["contractSnapshot"];
     readonly assetInventory?: ValidationModeOptions["assetInventory"];
 }
