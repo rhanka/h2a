@@ -226,6 +226,8 @@ export type RightPanelDelegatedChild = Readonly<{
   project?: string | undefined;
   workspace?: string | undefined;
   state: "registered" | "pending" | "running" | "throttled" | "failed" | "done" | "cancelled" | "unavailable";
+  /** Last known progress or session start, in epoch milliseconds. */
+  lastActivityAt?: number;
   origin: "mcp:h2a_run" | "cli:h2a-delegate" | "h2a-subagent" | "claude-subagent" | "web-queue" | "llm-mesh";
   /** Web-job display metadata (QA-4 row 9, r2 §4.1); `nativeBinding` stays undefined. */
   externalState?: import("../subcontractors/webjobs-schema.js").ExternalJobState | undefined;
@@ -279,6 +281,8 @@ export type RightPanelSession = Readonly<{
   mission?: string;
   status: RightPanelSessionStatus;
   delegated?: boolean;
+  /** Last known progress or session start, in epoch milliseconds. */
+  lastActivityAt?: number;
   /** Last activity of the session, for "most recent of the first group" (S1). */
   mtimeMs?: number;
   /** Pre-localised badges appended after the built-in ones (station, S1). */
@@ -355,6 +359,8 @@ export type RightPanelRestorableRow = Readonly<{
   state: RightPanelRestorableState;
   /** Localised state line (station-decorated; the renderer prefers it). */
   stateText?: string | undefined;
+  /** Last known progress or session start, in epoch milliseconds. */
+  lastActivityAt?: number;
   /** Issue code of a failed relaunch. */
   code?: string | undefined;
   /** True when sourced from a local snapshot cache (non-authorizing until freshly revalidated; `ARCH.md §1 L3.3`). */
@@ -382,6 +388,8 @@ export type RightPanelPinnedRow = Readonly<{
   sessionId?: string | undefined;
   /** Live session status if already running. */
   status?: RightPanelSessionStatus | undefined;
+  /** Last known progress or session start, in epoch milliseconds. */
+  lastActivityAt?: number;
   displayedHere?: boolean | undefined;
   controlledElsewhere?: boolean | undefined;
   /** True when durably stopped by the owner (`ARCH.md §1 L3.1`); blocks restore and clicks even on P0. */
