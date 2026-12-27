@@ -58,9 +58,9 @@ function conductorFixture(
   const registryPath = join(home, "registry.json");
   const path = join(home, "src", "orchard");
   const common = join(path, ".git");
-  const conductor = "muse:surch:harvest";
+  const conductor = "muse:meadow:harvest";
   const terminal = "h2a-muse-companion";
-  const instances = [conductor, "agent:surch:harvest", "agent:surch:control"];
+  const instances = [conductor, "agent:meadow:harvest", "agent:meadow:control"];
   const terminalIds = [undefined, terminal, "h2a-second-control"];
   const seen = new Date();
   const worktrees = ["fruit", "seed"].map((name) => {
@@ -149,10 +149,10 @@ it.each([false, true])("projects one seat for two worktrees without waiting for 
 });
 
 it.each([
-  { value: { conductor: "muse:surch:harvest" }, expected: [{ conductor: "muse:surch:harvest" }] },
-  { value: { conductor: "muse:surch:harvest", reason: "terminal-keeper-unverified" },
-    expected: [{ conductor: "muse:surch:harvest", reason: "terminal-keeper-unverified" }] },
-  { value: { conductor: "muse:surch:harvest", reason: "contested", terminal: "h2a-muse-companion" },
+  { value: { conductor: "muse:meadow:harvest" }, expected: [{ conductor: "muse:meadow:harvest" }] },
+  { value: { conductor: "muse:meadow:harvest", reason: "terminal-keeper-unverified" },
+    expected: [{ conductor: "muse:meadow:harvest", reason: "terminal-keeper-unverified" }] },
+  { value: { conductor: "muse:meadow:harvest", reason: "contested", terminal: "h2a-muse-companion" },
     expected: [{ conductor: null, reason: "contested" }] },
   { value: { conductor: null, reason: "vacant" }, expected: [{ conductor: null, reason: "vacant" }] },
   { value: { conductor: null, reason: "unreadable" }, expected: [{ conductor: null, reason: "unreadable" }] },
@@ -191,7 +191,7 @@ it("publishes a successful repo while a peer read is pending", async () => {
     mkdirSync(join(path, ".git"), { recursive: true });
     return path;
   });
-  const conductor = "agent:surch:orchard";
+  const conductor = "agent:meadow:orchard";
   let finish!: () => void;
   const read = vi.fn<ConductorSeatReader>((_root, repos, _signal, publish) => {
     publish(repos.indexOf(paths[0]!), { conductor });
@@ -214,7 +214,7 @@ it("projects distinct checkout seats and repeats a shared holder across open and
   const nested = join(fixture.path, "orchard");
   mkdirSync(join(nested, ".git"), { recursive: true });
   read.mockImplementation(async (_root, paths) => paths.map(path => path === nested
-    ? { conductor: "agent:surch:nested" }
+    ? { conductor: "agent:meadow:nested" }
     : { conductor: fixture.conductor, terminal: fixture.terminal }));
   await fixture.snapshot();
   await vi.waitFor(() => expect(read).toHaveBeenCalledOnce());
@@ -224,7 +224,7 @@ it("projects distinct checkout seats and repeats a shared holder across open and
   const parent = expect.objectContaining({ project: "orchard", sessionId: fixture.terminal });
   expect(seatsFor("Garden")).toEqual([parent]);
   expect(seatsFor("Other garden")).toEqual(expect.arrayContaining([
-    parent, expect.objectContaining({ project: "orchard/orchard", conductor: "agent:surch:nested" }),
+    parent, expect.objectContaining({ project: "orchard/orchard", conductor: "agent:meadow:nested" }),
   ]));
   expect(seatsFor("Other garden")).toHaveLength(2);
   expect(seatsFor("Closed garden")).toEqual([parent]);
@@ -308,25 +308,25 @@ it("purges unlisted paths and retains an unlisted repository observation for fiv
   const subfolder = join(checkout, "subfolder");
   mkdirSync(join(checkout, ".git"), { recursive: true });
   mkdirSync(subfolder);
-  const read = vi.fn<ConductorSeatReader>().mockResolvedValue([{ conductor: "agent:surch:orchard" }]);
+  const read = vi.fn<ConductorSeatReader>().mockResolvedValue([{ conductor: "agent:meadow:orchard" }]);
   const cache = new ConductorSeatCache(root, read);
   cache.refresh(new Set([checkout, subfolder]), () => 0);
   await vi.waitFor(() => expect(read).toHaveBeenCalledOnce());
   const key = cache.repo(checkout)!.key;
   cache.refresh(new Set([subfolder]), () => 0);
   expect(cache.repo(checkout)).toBeUndefined();
-  expect(cache.observe(key)?.value.conductor).toBe("agent:surch:orchard");
+  expect(cache.observe(key)?.value.conductor).toBe("agent:meadow:orchard");
   cache.refresh(new Set(), () => 0);
   expect(cache.repo(subfolder)).toBeUndefined();
-  expect(cache.observe(key)?.value.conductor).toBe("agent:surch:orchard");
+  expect(cache.observe(key)?.value.conductor).toBe("agent:meadow:orchard");
   cache.refresh(new Set([subfolder]), () => 10_000);
   await vi.waitFor(() => expect(cache.repo(subfolder)?.key).toBe(key));
   await new Promise<void>(resolve => setImmediate(resolve));
-  expect(cache.observe(key)?.value.conductor).toBe("agent:surch:orchard");
+  expect(cache.observe(key)?.value.conductor).toBe("agent:meadow:orchard");
   expect(read).toHaveBeenCalledOnce();
   cache.refresh(new Set(), () => 10_000);
   cache.refresh(new Set(), () => 309_999);
-  expect(cache.observe(key)?.value.conductor).toBe("agent:surch:orchard");
+  expect(cache.observe(key)?.value.conductor).toBe("agent:meadow:orchard");
   cache.refresh(new Set(), () => 310_000);
   expect(cache.observe(key)).toBeUndefined();
   cache.refresh(new Set([checkout]), () => 310_000);
@@ -340,7 +340,7 @@ it("keeps the holder after terminal proof fails and marks it stale if conductorV
   mkdirSync(join(checkout, ".git", "refs"));
   writeFileSync(join(checkout, ".git", "HEAD"), "ref: refs/heads/main\n");
   const paths = new Set([checkout]);
-  const conductor = "muse:surch:harvest";
+  const conductor = "muse:meadow:harvest";
   const terminal = "h2a-muse-companion";
   const reason = "terminal-session-unverified";
   const dataModule = (source: string) => "data:text/javascript," + encodeURIComponent(source);
