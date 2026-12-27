@@ -1733,7 +1733,8 @@ describe("repo role profiles", () => {
     if (seat) {
       const control = rowOf(out, "Other live control");
       expect(control).toBeGreaterThan(head);
-      expect(rows.get(control)).toContain("conflit de conduite");
+      if (seat.sessionId) expect(rows.get(control)).toContain("conflit de conduite");
+      else expect(rows.get(control)).not.toContain("conflit de conduite");
       expect(rows.get(control)).not.toContain("ancienne conversation");
     }
     if (seat?.stale) expect(rows.get(head)).toContain("dernier état connu");
@@ -1750,11 +1751,108 @@ describe("repo role profiles", () => {
       expect(rowOf(out, heading, before)).toBe(head);
       expect([...paintedRows(out, before).values()].some((row) => row.includes("Other live control"))).toBe(false);
     } else if (seat) {
+      const pin = rowOf(out, "Pinned lead");
+      expect(pin).toBe(head + 1);
+      expect(rows.get(pin)).not.toMatch(/conflit de conduite|ancienne conversation/);
+      expect(panel.handleInput(click(25, pin), INPUT).actions).toContainEqual(
+        expect.objectContaining({ type: "activate-pinned-session", convId: "pin" }),
+      );
       expect(panel.handleInput(click(25, head), INPUT).actions).toContainEqual(
         expect.objectContaining({ type: "select-workspace", workspace: "orchard" }),
       );
       expect(rows.get(head)).not.toContain("Pinned lead");
+      const before = out.chunks.length;
+      expect(panel.handleInput(click(3, head), INPUT).actions).toContainEqual(
+        expect.objectContaining({ type: "toggle-workspace", expanded: false }),
+      );
+      panel.paint();
+      expect(rowOf(out, "Pinned lead", before)).toBe(head + 1);
     }
+  });
+
+  it.each(["agent:surch:unbound", null])("keeps the only live conductor when the seat is %s", (conductor) => {
+    const out = new FakeOut();
+    out.columns = 180;
+    const snapshot = buildRightPanelSnapshot({
+      groups: [{
+        title: "Garden", members: ["orchard"],
+        conductorSeats: [{ project: "orchard", workspace: "orchard", conductor, stale: false }],
+        pinned: [{ convId: "pin", label: "Pinned lead", role: "conductor", project: "orchard", sessionId: "live" }],
+        sessions: [{ id: "live", label: "Live lead", role: "conductor", project: "orchard", status: "running" }],
+      }],
+      decisions: [],
+    });
+    const panel = new RightPanelController({
+      stdout: out, snapshot, width: 68, side: "left", consultationMode: true,
+      clickActivates: true, isStatusBarActive: () => false,
+    });
+    panel.setOpen(true, { focus: true });
+    panel.paint();
+    const head = rowOf(out, conductor ? "orchard · terminal inconnu" : "orchard · conducteur inconnu");
+    const pin = rowOf(out, "Pinned lead");
+    expect(pin).toBe(head + 1);
+    expect(paintedRows(out).get(pin)).not.toMatch(/conflit de conduite|ancienne conversation/);
+    expect(panel.handleInput(click(25, pin), INPUT).actions).toContainEqual(
+      expect.objectContaining({ type: "activate-pinned-session", convId: "pin", sessionId: "live" }),
+    );
+  });
+
+  it("draws and activates both repository holders when their display names collide", () => {
+    const out = new FakeOut();
+    out.columns = 180;
+    const snapshot = buildRightPanelSnapshot({
+      groups: [{
+        title: "Garden", members: ["a", "a/a"],
+        conductorSeats: [
+          { project: "a", workspace: "a", conductor: "agent:surch:parent", sessionId: "parent", stale: false },
+          { project: "a/a", workspace: "a", conductor: "agent:surch:nested", sessionId: "nested", stale: false },
+        ],
+        sessions: [
+          { id: "parent", label: "Parent lead", project: "a", status: "running" },
+          { id: "nested", label: "Nested lead", project: "a/a", status: "running" },
+        ],
+      }],
+      decisions: [],
+    });
+    const panel = new RightPanelController({
+      stdout: out, snapshot, width: 68, side: "left", clickActivates: true, isStatusBarActive: () => false,
+    });
+    panel.setOpen(true, { focus: true });
+    panel.paint();
+    for (const [title, sessionId] of [["a · Parent lead", "parent"], ["a/a · Nested lead", "nested"]] as const) {
+      const head = rowOf(out, title);
+      expect(panel.handleInput(click(25, head), INPUT).actions).toContainEqual(
+        expect.objectContaining({ type: "activate-session", sessionId }),
+      );
+    }
+  });
+
+  it("retains an ordinary holder in an open portfolio when its seat is in a closed portfolio", () => {
+    const out = new FakeOut();
+    out.columns = 180;
+    const holder = { id: "holder", label: "Reachable lead", project: "orchard", status: "running" } as const;
+    const snapshot = buildRightPanelSnapshot({
+      groups: [
+        {
+          title: "Closed garden", members: ["orchard"], open: false, sessions: [holder],
+          conductorSeats: [{
+            project: "orchard", workspace: "orchard", conductor: "agent:surch:lead", sessionId: holder.id, stale: false,
+          }],
+        },
+        { title: "Open garden", members: ["orchard"], open: true, sessions: [holder] },
+      ],
+      decisions: [],
+    });
+    const panel = new RightPanelController({
+      stdout: out, snapshot, width: 68, side: "left", clickActivates: true, isStatusBarActive: () => false,
+    });
+    panel.setOpen(true, { focus: true });
+    panel.paint();
+    const row = rowOf(out, "Reachable lead");
+    expect(row).toBeGreaterThan(rowOf(out, "Open garden"));
+    expect(panel.handleInput(click(25, row), INPUT).actions).toContainEqual(
+      expect.objectContaining({ type: "activate-session", sessionId: holder.id }),
+    );
   });
 
   it.each([false, true])("keeps one workspace owner and distinguishes the other conversations (conflict: %s)", (conflict) => {

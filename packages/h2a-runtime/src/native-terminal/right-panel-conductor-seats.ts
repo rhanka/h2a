@@ -6,6 +6,8 @@ import { createInterface } from "node:readline";
 const REFRESH_MS = 30_000;
 const WORKERS = 4;
 const REPO_TIMEOUT_MS = 5_000;
+const batchTimeout = (count: number, timeout: number): number =>
+  1_000 + Math.ceil(count / WORKERS) * (timeout + 250);
 
 export type ConductorSeat = Readonly<{
   conductor: string | null;
@@ -56,10 +58,15 @@ const seatWorker = `
   parentPort.postMessage(await readSeat(workerData));
 `;
 
-const seatBatch = `
-  import { readFileSync } from "node:fs";
+export const seatBatch = `
+  import { createInterface } from "node:readline";
   import { Worker } from "node:worker_threads";
-  const { paths, source, permissions, workers, timeout, ...inputs } = JSON.parse(readFileSync(0, "utf8"));
+  const watchdog = setTimeout(() => process.exit(1), Number(process.argv[1]));
+  const input = createInterface({ input: process.stdin });
+  const parentClosed = () => process.exit(0);
+  input.once("close", parentClosed);
+  const { paths, source, permissions, workers, timeout, ...inputs } =
+    JSON.parse(await new Promise(resolve => input.once("line", resolve)));
   const url = new URL("data:text/javascript," + encodeURIComponent(source));
   let next = 0;
   async function run() {
@@ -92,20 +99,28 @@ const seatBatch = `
     }
   }
   await Promise.all(Array.from({ length: Math.min(workers, paths.length) }, run));
+  clearTimeout(watchdog);
+  input.off("close", parentClosed);
+  input.close();
+  process.stdin.destroy();
 `;
 
-const readInChild: ConductorSeatReader = async (root, paths, bindings, signal, onResult) => {
+type SeatModules = { conductorModule: string; workspaceModule: string; addressModule: string };
+
+function runConductorSeatBatch(
+  root: string, paths: readonly string[], bindings: readonly NativeBinding[], signal: AbortSignal,
+  onResult: Parameters<ConductorSeatReader>[4], modules: SeatModules,
+  { timeout = REPO_TIMEOUT_MS, env = process.env }: { timeout?: number; env?: NodeJS.ProcessEnv } = {},
+): ReturnType<ConductorSeatReader> {
   const payload = JSON.stringify({
-    root, paths, bindings, source: seatWorker, permissions, workers: WORKERS, timeout: REPO_TIMEOUT_MS,
-    conductorModule: import.meta.resolve("@sentropic/cluster-mesh/workstation/local/h2a/runtime/governance/conductor"),
-    workspaceModule: import.meta.resolve("@sentropic/cluster-mesh/workstation/local/h2a/runtime/identity/workspace-id"),
-    addressModule: import.meta.resolve("@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/index"),
+    root, paths, bindings, source: seatWorker, permissions, workers: WORKERS, timeout,
+    ...modules,
   });
   return new Promise((done) => {
     const child = execFile(process.execPath, [
-      ...permissions, "--allow-worker", "--input-type=module", "--eval", seatBatch,
+      ...permissions, "--allow-worker", "--input-type=module", "--eval", seatBatch, String(batchTimeout(paths.length, timeout)),
     ], {
-      env: { ...process.env, NODE_OPTIONS: "" }, signal,
+      env: { ...env, NODE_OPTIONS: "" }, signal,
     }, () => done([]));
     if (child.stdout) {
       createInterface({ input: child.stdout }).on("line", (line) => {
@@ -118,9 +133,16 @@ const readInChild: ConductorSeatReader = async (root, paths, bindings, signal, o
       });
     }
     child.stdin?.on("error", () => {});
-    child.stdin?.end(payload);
+    child.stdin?.write(payload + "\n");
   });
-};
+}
+
+const readInChild: ConductorSeatReader = async (root, paths, bindings, signal, onResult) =>
+  runConductorSeatBatch(root, paths, bindings, signal, onResult, {
+    conductorModule: import.meta.resolve("@sentropic/cluster-mesh/workstation/local/h2a/runtime/governance/conductor"),
+    workspaceModule: import.meta.resolve("@sentropic/cluster-mesh/workstation/local/h2a/runtime/identity/workspace-id"),
+    addressModule: import.meta.resolve("@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/index"),
+  });
 
 type Repo = Readonly<{ key: string; path: string }>;
 
@@ -154,12 +176,13 @@ async function findRepo(path: string): Promise<Repo | undefined> {
   }
 }
 
-type Observation = { value: ConductorSeat; readAt: number; failed: boolean };
+type Observation = { value: ConductorSeat; readAt: number; stale: boolean };
 
 export class ConductorSeatCache {
   readonly #paths = new Map<string, { repo?: Repo; attemptedAt: number }>();
   readonly #attempts = new Map<string, number>();
   readonly #values = new Map<string, Observation>();
+  #listedPaths: ReadonlySet<string> = new Set();
   #pending = false;
 
   constructor(private readonly root: string, private readonly read: ConductorSeatReader) {}
@@ -168,30 +191,54 @@ export class ConductorSeatCache {
     return this.#paths.get(path)?.repo;
   }
 
-  observe(key: string, nowMs: number): { value: ConductorSeat; stale: boolean } | undefined {
+  observe(key: string): { value: ConductorSeat; stale: boolean } | undefined {
     const observation = this.#values.get(key);
     if (!observation) return undefined;
-    // A value waiting for its regular refresh is current. Mark it only after a
-    // failed read, or when no read has succeeded for two refresh periods.
-    return { value: observation.value, stale: observation.failed || nowMs - observation.readAt >= 2 * REFRESH_MS };
+    return { value: observation.value, stale: observation.stale };
   }
 
-  refresh(paths: ReadonlySet<string>, bindings: readonly NativeBinding[], now: () => number): void {
-    if (this.#pending || ![...paths].some(path => {
+  #pruneRepos(): void {
+    // A newly listed path may be another worktree of a cached repository.
+    if (this.#paths.size < this.#listedPaths.size) return;
+    const keys = new Set([...this.#paths.values()].map(entry => entry.repo?.key));
+    for (const key of this.#attempts.keys()) {
+      if (keys.has(key)) continue;
+      this.#attempts.delete(key);
+      this.#values.delete(key);
+    }
+  }
+
+  refresh(
+    paths: ReadonlySet<string>, bindings: readonly NativeBinding[],
+    now: () => number = () => performance.now(), signal?: AbortSignal,
+  ): void {
+    if (signal?.aborted) return;
+    this.#listedPaths = paths;
+    for (const path of this.#paths.keys()) if (!paths.has(path)) this.#paths.delete(path);
+    if (this.#pending) return;
+    if (![...paths].some(path => {
       const entry = this.#paths.get(path);
       return !entry || now() - entry.attemptedAt >= REFRESH_MS ||
         (entry.repo && now() - (this.#attempts.get(entry.repo.key) ?? -Infinity) >= REFRESH_MS);
-    })) return;
+    })) {
+      this.#pruneRepos();
+      return;
+    }
 
     this.#pending = true;
     setImmediate(() => {
-      void this.#refresh(paths, bindings, now).finally(() => { this.#pending = false; });
+      void this.#refresh(paths, bindings, now, signal).finally(() => {
+        this.#pruneRepos();
+        this.#pending = false;
+      });
     });
   }
 
-  async #refresh(paths: ReadonlySet<string>, bindings: readonly NativeBinding[], now: () => number): Promise<void> {
-    const repos = new Map<string, Repo>();
+  async #refresh(
+    paths: ReadonlySet<string>, bindings: readonly NativeBinding[], now: () => number, signal?: AbortSignal,
+  ): Promise<void> {
     await Promise.all([...paths].map(async (path) => {
+      if (!this.#listedPaths.has(path) || signal?.aborted) return;
       const previous = this.#paths.get(path);
       let repo = previous?.repo;
       if (!previous || now() - previous.attemptedAt >= REFRESH_MS) {
@@ -207,29 +254,32 @@ export class ConductorSeatCache {
         } finally {
           clearTimeout(timer);
         }
-        this.#paths.set(path, { ...(repo ? { repo } : {}), attemptedAt });
+        if (this.#listedPaths.has(path)) this.#paths.set(path, { ...(repo ? { repo } : {}), attemptedAt });
       }
-      if (repo) repos.set(repo.key, repo);
     }));
 
+    const repos = new Map<string, Repo>();
+    for (const { repo } of this.#paths.values()) if (repo) repos.set(repo.key, repo);
+    this.#pruneRepos();
     const due = [...repos.values()].filter(({ key }) => now() - (this.#attempts.get(key) ?? -Infinity) >= REFRESH_MS);
-    if (due.length === 0) return;
+    if (due.length === 0 || signal?.aborted) return;
     for (const { key } of due) this.#attempts.set(key, now());
     const stored = new Set<string>();
 
     const abort = new AbortController();
-    const timeout = 1_000 + Math.ceil(due.length / WORKERS) * (REPO_TIMEOUT_MS + 250);
+    const timeout = batchTimeout(due.length, REPO_TIMEOUT_MS);
+    const readSignal = signal ? AbortSignal.any([signal, abort.signal]) : abort.signal;
     let finished = false;
     const store = (index: number, value: ConductorSeat): void => {
       const repo = due[index];
-      if (finished || !repo) return;
+      if (finished || signal?.aborted || !repo) return;
       stored.add(repo.key);
-      this.#values.set(repo.key, { value, readAt: now(), failed: false });
+      this.#values.set(repo.key, { value, readAt: now(), stale: false });
     };
     let timer: NodeJS.Timeout | undefined;
     try {
       const results = await Promise.race([
-        this.read(this.root, due.map(repo => repo.path), bindings, abort.signal, store),
+        this.read(this.root, due.map(repo => repo.path), bindings, readSignal, store),
         new Promise<undefined>(done => {
           timer = setTimeout(() => {
             abort.abort();
@@ -246,10 +296,13 @@ export class ConductorSeatCache {
       finished = true;
       // A worker may have started late in the batch. Use completion as the
       // lower bound for its next attempt.
+      const completedAt = now();
       for (const { key } of due) {
-        this.#attempts.set(key, now());
+        this.#attempts.set(key, completedAt);
         const previous = this.#values.get(key);
-        if (previous && !stored.has(key)) previous.failed = true;
+        if (previous && !signal?.aborted) {
+          previous.stale = !stored.has(key) || completedAt - previous.readAt >= 2 * REFRESH_MS;
+        }
       }
       clearTimeout(timer);
     }
