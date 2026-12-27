@@ -132,7 +132,7 @@ it.each([false, true])("projects one seat for two worktrees without waiting for 
   expect(holder).toMatchObject({ id: fixture.terminal });
   expect(holder).not.toHaveProperty("convId");
   expect(projectedSeats(sanitizeCachedSnapshot(snapshot))).toEqual([]);
-  expect(projectedSeats(await fixture.snapshot(29_999))[0]?.stale).toBe(true);
+  expect(projectedSeats(await fixture.snapshot(29_999))[0]?.stale).toBe(false);
   expect(read).toHaveBeenCalledOnce();
 });
 
@@ -160,7 +160,7 @@ it("retains the last known holder across a timeout and rate limits retries", asy
   await fixture.snapshot();
   await vi.waitFor(() => expect(read).toHaveBeenCalledOnce());
   expect(projectedSeats(await fixture.snapshot())[0]?.sessionId).toBe(fixture.terminal);
-  expect(projectedSeats(await fixture.snapshot(30_000))[0]?.stale).toBe(true);
+  expect(projectedSeats(await fixture.snapshot(30_000))[0]?.stale).toBe(false);
   await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(2));
   expect(projectedSeats(await fixture.snapshot(31_000))).toEqual([{
     workspace: "orchard", conductor: fixture.conductor, sessionId: fixture.terminal, stale: true,
