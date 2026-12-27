@@ -520,6 +520,9 @@ describe("single tree state sign", () => {
             .toEqual([...slots, " ", " "]);
         };
 
+        const stoppedFold = [...paintedRows(out)].find(([, text]) => text.includes("▸ 1 conversation arrêtée"))![0];
+        p.handleInput(`\x1b[<0;${startCol + 2};${stoppedFold}M\x1b[<0;${startCol + 2};${stoppedFold}m`, NO_CLI);
+        p.paint();
         for (const [name, marks, ascii, sign] of cases) check(name, emoji ? marks : ascii, sign);
         for (const [name, marks, sign] of [
           ["ws-one · lead", ["✴️"], "●"],

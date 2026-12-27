@@ -2032,6 +2032,25 @@ function hasLiveSession(agent: UnifiedAgentNode): boolean {
     (agent.pin?.activeElsewhere !== undefined && agent.pin.activeElsewhere.source !== "unknown");
 }
 
+function hasActiveChild(agent: UnifiedAgentNode): boolean {
+  // Extra rows carry no lifecycle state, so keep them reachable from the repo.
+  return agent.extraRows.length > 0 || agent.delegatedChildren.some((child) =>
+    child.sessionId !== undefined || child.state === "registered" || child.state === "running" ||
+    child.state === "pending" || child.state === "throttled");
+}
+
+function isStoppedLane(agent: UnifiedAgentNode): boolean {
+  const { pin, session } = agent;
+  const status = session?.status ?? pin?.status ?? agent.status;
+  const role = normalizeDisplayRole(pin?.role) ?? agent.role;
+  if (hasLiveSession(agent) || pin?.activeElsewhere || status === "running" || status === "waiting" ||
+      pin?.state === "launching" || pin?.state === "queued" || role === "control" || hasActiveChild(agent)) return false;
+  if (role === "conductor" && pin?.state === "failed" && (pin.relaunch || pin.ownerRestart?.state === "ready")) return false;
+  return session?.stoppedByOwner === true || pin?.stoppedByOwner === true ||
+    pin?.reason === "stopped-by-owner" || pin?.state === "ended" || pin?.state === "failed" ||
+    pin?.relaunch !== undefined;
+}
+
 type TreeEntry =
   | Readonly<{
       nodeKey: string;
@@ -3195,10 +3214,9 @@ export class RightPanelController {
   }
 
   #collectAgentsForWorkspace(ws: RightPanelWorkspace): UnifiedAgentNode[] {
-    // inc5-5 (gaps 1 and 3): pinned rows are always listed under their
-    // portfolio, live or not (an owner-stopped pin stays visible, paused). A
-    // live session that runs a pin is drawn on the pin row only, whichever
-    // workspace the session was grouped under.
+    // inc5-5 (gaps 1 and 3): pins stay under their portfolio. A live session
+    // that runs a pin is drawn on the pin row only, whichever workspace the
+    // session was grouped under.
     const liveById = new Map<string, RightPanelSession>();
     const pinnedSessionIds = new Set<string>();
     for (const other of this.#snapshot.workspaces) {
@@ -3522,7 +3540,8 @@ export class RightPanelController {
             if (agent === selectedOwner && owner) return [owner];
             if (!isConductor(agent)) return [agent];
             const live = hasLiveSession(agent);
-            if (!live && owner?.session?.unmanaged === true && agent.pin?.relaunch === undefined && agent.pin?.state !== "failed") return [];
+            if (!live && owner?.session?.unmanaged === true && agent.pin?.relaunch === undefined &&
+                agent.pin?.state !== "failed" && !hasActiveChild(agent)) return [];
             if (agent.role === "control" && !live) return [agent];
             return [{
               ...agent,
@@ -3544,6 +3563,7 @@ export class RightPanelController {
           });
         }
         if (repo.expanded) {
+          const stopped: UnifiedAgentNode[] = [];
           for (const agent of repo.agents) {
             if (agent === owner) continue;
             const pin = agent.pin;
@@ -3558,8 +3578,24 @@ export class RightPanelController {
                 parentAgentKey: owner.agentKey, sessionId: owner.sessionId, hasWorkspaceParent: true,
                 extra: { id: pinFoldKey, text: `${open ? "▾" : "▸"} 1 ancienne conversation`, activatable: true } });
               if (!open) continue;
+            } else if (isStoppedLane(agent)) {
+              stopped.push(agent);
+              continue;
             }
             emitAgentNode(agent, true);
+          }
+          if (stopped.length > 0) {
+            const pinFoldKey = `stopped:${collapseKey}`;
+            const open = this.#openChildFolds.has(pinFoldKey);
+            const label = stopped.length === 1 ? "conversation arrêtée" : "conversations arrêtées";
+            entries.push({
+              kind: "extra", nodeKey: pinFoldKey, pinFoldKey, wsIndex, groupKey,
+              parentAgentKey: owner?.agentKey ?? pinFoldKey,
+              sessionId: owner?.sessionId ?? pinFoldKey,
+              hasWorkspaceParent: true,
+              extra: { id: pinFoldKey, text: `${open ? "▾" : "▸"} ${stopped.length} ${label}`, activatable: true },
+            });
+            if (open) for (const agent of stopped) emitAgentNode(agent, true);
           }
         }
       }
