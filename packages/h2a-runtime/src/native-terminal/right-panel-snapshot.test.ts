@@ -1,5 +1,5 @@
 import { execFile as execFileCb } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -632,6 +632,33 @@ describe("station snapshot cache writes", () => {
     }
   });
 
+  it("omits last activity timestamps from disk and ignores them when deciding to write", async () => {
+    vi.useFakeTimers();
+    try {
+      const { filePath, cache } = fixture();
+      const snapshotWithActivity = (lastActivityAt: number) => buildRightPanelSnapshot({
+        groups: [{
+          title: "Portfolio",
+          sessions: [{ id: "live-1", label: "Live", status: "idle", lastActivityAt }],
+          pinned: [{ convId: "conv-1", label: "Pinned", lastActivityAt }],
+        }],
+        decisions: [],
+      });
+      const nowMs = Date.now();
+      cache.set(partition, nowMs, snapshotWithActivity(nowMs - 2));
+      await vi.advanceTimersByTimeAsync(intervalMs);
+      const inode = statSync(filePath).ino;
+      expect(readFileSync(filePath, "utf8")).not.toContain('"lastActivityAt"');
+
+      cache.set(partition, nowMs, snapshotWithActivity(nowMs - 1));
+      await vi.advanceTimersByTimeAsync(intervalMs);
+      expect(statSync(filePath).ino).toBe(inode);
+      cache.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("writes under 50 KB/s with 30 sessions and rebuildable tracking data", async () => {
     vi.useFakeTimers();
     try {
@@ -1062,6 +1089,52 @@ describe("right-panel-snapshot — Étape 1/3/4/5 live projection & Track cache 
     rmSync(ready);
     expect(await cache.runCachedJson({ trackDir, args: [] })).toMatchObject({ ok: false });
     expect(existsSync(ready)).toBe(false);
+  });
+
+  it("carries known progress and start times and omits unknown activity times", async () => {
+    const home = makeTempDir("h2a-panel-activity-");
+    const registryPath = join(home, "registry.json");
+    const cwd = join(home, "src", "orchard");
+    const convId = "f0000000-0000-4000-8000-000000000001";
+    const nowMs = 1_800_000_000_000;
+    const nowIso = new Date(nowMs).toISOString();
+    const startedAt = nowMs - 60_000;
+    const progressAt = nowMs - 1_000;
+    const ids = ["h2a-orchard", "h2a-unknown"];
+    const subagentDir = join(home, ".claude", "projects", cwd.replace(/[^A-Za-z0-9]/g, "-"), convId, "subagents");
+    mkdirSync(cwd, { recursive: true });
+    mkdirSync(subagentDir, { recursive: true });
+    const transcript = join(subagentDir, "agent-child.jsonl");
+    writeFileSync(transcript, "");
+    utimesSync(transcript, new Date(progressAt), new Date(progressAt));
+    writeRegistry(registryPath, ids.map((id, index) => ({
+      id, cwd, tmuxSession: id, tool: index === 0 ? "claude" : "codex",
+      ...(index === 0 ? { convId } : {}),
+      kind: "local-native", source: "run", sessionClass: "human",
+      enrolledAt: nowIso, lastSeenAt: nowIso,
+    })));
+
+    const snapshot = await buildLiveRightPanelSnapshot({
+      home, env: {}, registryPath, h2aRoot: join(home, ".h2a"), nowMs,
+      config: { layout: { maxPerWindow: 12, sharedWindows: 1, groups: [{ title: "Orchard", projects: ["orchard"] }] } },
+      collectNative: async () => makeInventory([
+        makeNativeState("h2a-orchard", { startedAt }),
+        makeNativeState("h2a-unknown"),
+      ]),
+      listTmux: async () => ({ known: true, sessions: [] }),
+      unmanagedProbe: { listProcesses: () => [], readUid: () => undefined, readCwd: () => undefined },
+      trackSources: [],
+    });
+
+    const sessions = snapshot.workspaces.flatMap((workspace) => workspace.sessions);
+    const parent = sessions.find((row) => row.id === "h2a-orchard");
+    expect(parent?.lastActivityAt).toBe(startedAt);
+    expect(parent?.delegatedChildren).toContainEqual(expect.objectContaining({
+      origin: "claude-subagent", lastActivityAt: progressAt,
+    }));
+    const unknown = sessions.find((row) => row.id === "h2a-unknown");
+    expect(unknown).toBeDefined();
+    expect(unknown).not.toHaveProperty("lastActivityAt");
   });
 
   it("projects 15 sessions in one explicit group (uncapped) + 3 ungrouped projects in stable 'other' tab, excluding delegated", async () => {
