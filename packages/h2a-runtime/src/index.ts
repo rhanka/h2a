@@ -8372,17 +8372,18 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
                 const { state, exitCode } = completed;
                 if ((state !== "done" && state !== "failed") || !Number.isInteger(exitCode)) return false;
                 let lastLine: string | undefined;
-                if (outputLog) {
+                if (state === "failed" && outputLog) {
                   try {
-                    lastLine = readFileSync(outputLog, "utf8").trimEnd().split(/\r?\n/).at(-1) || undefined;
+                    const line = readFileSync(outputLog, "utf8").trimEnd().split(/\r?\n/).at(-1);
+                    if (line) lastLine = redactCrashText(line);
                   } catch {} // The result still reports the exit if the log is unavailable.
                 }
                 wrapperMessage = `${profile} run ${state} (exit code ${exitCode})`;
                 if (lastLine) wrapperMessage += `: ${lastLine}`;
                 completed = {
                   kind: state === "done" ? "h2a.run.completion" : "h2a.run.failure",
-                  version: 1, state, exitCode, lastLine,
-                  ...(state === "failed" ? { error: wrapperMessage, retrySafe: false } : {}),
+                  version: 1, state, exitCode,
+                  ...(state === "failed" ? { error: wrapperMessage, lastLine, retrySafe: false } : {}),
                 };
               } else if (!["h2a.run.failure", "h2a.run.completion"].includes(completed.kind)) return false;
               recordLane({ id: slug, cwd, close_reason: completed.state === "done" ? "done" : "failed" });
