@@ -65,6 +65,7 @@ const { deliverInitialPrompt } = await vi.importActual<typeof import("./prompt-d
 const central = await vi.importActual<typeof import("./central-mcp.js")>("./central-mcp.js");
 const readiness = await vi.importActual<typeof import("./tmux.js")>("./tmux.js");
 const { setH2aConfig } = await import("./config.js");
+const { tabRunInvocation } = await import("./restore-plan.js");
 const { renderTerminalScreen } = await import("./native-terminal/screen.js");
 const { agyClaudeQuotaError } = await import("./agy-claude.js");
 const diagnostic='AGY_ERROR {"short_error":"RESOURCE_EXHAUSTED (code 429): Individual quota reached. Resets in 2h."}';
@@ -376,6 +377,28 @@ async function launch(host: string, headless = false, model = "claude-opus-5-5-h
   return JSON.parse(stdout.mock.calls.map(call=>String(call[0])).join(""));
 }
 describe.each(["native","tmux"])("AGY launch on a fake %s host", host => {
+  it.each(["fresh", "panel restore", "background"])("sets the detached display refresh hint for %s", async (mode) => {
+    vi.stubEnv("H2A_SESSION_HOST", host);
+    vi.stubEnv("H2A_SESSION_CLASS", undefined);
+    if (mode === "fresh") fake.pid.mockReturnValue(undefined);
+    const label = "agy-review";
+    const restore = tabRunInvocation({
+      cwd: ws, label, tool: "agy", sid: "3f2504e0-4f89-41d3-9a0c-0305e82c3302",
+      hostKind: host === "native" ? "local-native" : "local-tmux",
+    })!;
+    const args = mode === "panel restore" ? restore.args : ["run", "agy", ws, "--name", label];
+
+    const code = await main([process.execPath, "h2a", ...args, "--no-attach", "--no-h2a", "--no-gw",
+      ...(mode === "background" ? ["--background"] : [])]);
+
+    expect(code).toBe(0);
+    expect(fake.start).toHaveBeenCalledOnce();
+    const metadata = fake.start.mock.calls[0]?.[host === "native" ? 5 : 6];
+    expect(metadata).toMatchObject({ sessionClass: "background" });
+    if (mode === "background") expect(metadata).not.toHaveProperty("refreshDisplayEnv");
+    else expect(metadata).toHaveProperty("refreshDisplayEnv", true);
+  });
+
   it.each(["review", "challenge"])("hydrogenReviewPublishesFinalAnswerOnBothHosts (%s)", async role => {
     const model = "gemini-4-hydrogen-high";
     const finalAnswer = "  Vérifié 🧭\nSee sample.ts line 8.\n";

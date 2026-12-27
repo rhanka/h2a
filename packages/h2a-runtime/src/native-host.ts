@@ -628,6 +628,8 @@ export type NativeLaunchMetadata = {
   readonly label?: string;
   readonly resumeId?: string;
   readonly sessionClass?: SessionClass;
+  /** Launch-only display refresh for sessions that a human will open later. */
+  readonly refreshDisplayEnv?: boolean;
   readonly terminateOnAgentExit?: boolean;
   readonly refuseExisting?: boolean;
   readonly seat?: MaterializedSeat;
@@ -635,6 +637,13 @@ export type NativeLaunchMetadata = {
   /** Prepared lane credential handoff (#1140): the launch owns it and removes it if the launch fails. */
   readonly credentialInjection?: LaneCredentialInjection;
 };
+
+function interactiveDisplayArgs(metadata: NativeLaunchMetadata): string[] {
+  // Materialized seats supply a closed launch environment.
+  return (metadata.sessionClass === "human" || metadata.refreshDisplayEnv === true) && !metadata.seat
+    ? ["--refresh-display-env", "true"]
+    : [];
+}
 
 /** Non-secret H2A_CRED_* metadata only; the ambient credential and its conflicting vars never reach the PTY env. */
 function applyCredentialEnv(env: Record<string, string>, cred: LaneCredentialInjection | undefined): void {
@@ -777,6 +786,7 @@ function launchNativeSession(
         isAgy ? "agy" : "default",
         "--session-class",
         effectiveSessionClass,
+        ...interactiveDisplayArgs(metadata),
         "--env-file",
         envFile,
         ...(metadata.credentialInjection ? ["--redact-file", metadata.credentialInjection.redactFile] : []),
@@ -914,6 +924,7 @@ async function launchNativeSessionSingleShot(
         isAgy ? "agy" : "default",
         "--session-class",
         effectiveSessionClass,
+        ...interactiveDisplayArgs(metadata),
         "--env-file",
         envFile,
         ...(metadata.credentialInjection ? ["--redact-file", metadata.credentialInjection.redactFile] : []),
@@ -1239,6 +1250,7 @@ export function softRespawnNativeSessionIfIncarnation(
         fence.incarnation,
         "--cwd",
         effectiveCwd,
+        ...interactiveDisplayArgs(metadata),
         "--env-file",
         envFile,
         "--",
