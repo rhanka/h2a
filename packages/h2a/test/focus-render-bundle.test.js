@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { baseDigest } from '@sentropic/focus/editing'
 import { buildFocusReleaseBundle, readFocusTemplateJson } from '../dist/focus-build.js'
+import { atlasWorkflowDiagram } from '../focus-kit/test/diagram-fixtures.mjs'
 import { drawDiagram } from '../focus-kit/diagram-views.mjs'
 
 const asset = name => readFileSync(new URL('../focus-kit/' + name, import.meta.url), 'utf8')
@@ -59,9 +60,8 @@ test('FOCUS_RENDER_BUNDLE_V1_CARRIES_GATED_DOCUMENT_AND_HTML_BYTES_UNCHANGED', (
 
 test('artifact-only builds retain the canonical digest, resolved scene, host labels and root theme', () => {
   const input = fixture('decision.input')
-  const diagram = input.sections.find(section => section.kind === 'diagram')
-  delete diagram.scene
-  diagram.source = 'flowchart LR\na["Préparer"]\nb["Vérifier"]\nc["Corriger"]\nd["Publier"]\na -->|puis| b\nb -->|puis| c\nc -->|puis| d'
+  const diagram = atlasWorkflowDiagram()
+  input.sections.splice(input.sections.findIndex(section => section.kind === 'diagram'), 1, diagram)
   const { renderBundle, artifact, html } = buildFocusReleaseBundle(input, {
     includeHtml: false, includeArtifact: true, labels: { requestHeading: '  Jardin  ' }, themeId: 'garden',
     themeCss: '[data-theme="garden"] { --st-semantic-text-primary: #113322; --st-font-sans: Verdana, sans-serif; }' +
@@ -71,7 +71,7 @@ test('artifact-only builds retain the canonical digest, resolved scene, host lab
   assert.equal(renderBundle.documentDigest, baseDigest(input))
   assert.equal(renderBundle.build.documentDigest, artifact.documentDigest)
   assert.equal(renderBundle.build.rendererSha256, sha(asset('renderer.html')))
-  assert.deepEqual(renderBundle.document.sections.find(s => s.kind === 'diagram').scene.profileRefs, ['process@1'])
+  assert.deepEqual(renderBundle.document.sections.find(s => s.kind === 'diagram').scene.profileRefs, ['generic@2'])
   const { semantic, variants } = renderBundle.diagrams[diagram.id]
   assert.deepEqual(JSON.parse(artifact.viewsJson).diagrams[diagram.id], { scene: semantic, views: variants.wide.view })
   assert.deepEqual(renderBundle.labels, { requestHeading: 'Jardin' })

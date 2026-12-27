@@ -7,7 +7,7 @@ export const DIAGRAM_INTENTS = {
     "architecture-components": { kind: "architecture", viewKind: "component", allowedProfiles: ["archi@2", "generic@2"] },
     "architecture-mixed-erd": { kind: "architecture", viewKind: "component", allowedProfiles: ["archi@2", "erd@1", "archi2-erd-bridge@1", "generic@2"] },
     "architecture-deployment": { kind: "architecture", viewKind: "deployment", allowedProfiles: ["archi@2", "generic@2"] },
-    "process-flow": { kind: "non-architecture", viewKind: null, allowedProfiles: ["process@1", "bpmn@2"] },
+    "process-flow": { kind: "non-architecture", viewKind: null, allowedProfiles: ["generic@2", "bpmn@2"] },
     "actor-sequence": { kind: "non-architecture", viewKind: null, allowedProfiles: ["sequence@1"] },
     "state-lifecycle": { kind: "non-architecture", viewKind: null, allowedProfiles: ["state@1"] },
     "data-model": { kind: "non-architecture", viewKind: null, allowedProfiles: ["erd@1"] },
@@ -23,15 +23,50 @@ export const fnv1a64Hex = (input) => {
     return `fnv1a64:${h.toString(16).padStart(16, "0")}`;
 };
 const recordBags = (scene) => [scene.entities, scene.relations, scene.ports];
+const hasProfile = (scene, profile) => (Array.isArray(scene.profileRefs) && scene.profileRefs.includes(profile)) ||
+    recordBags(scene).some((bag) => isObj(bag) && Object.values(bag).some((record) => isObj(record) && record.profile === profile));
+const EXPLICIT_FLOWCHART_PROFILES = new Set([
+    "generic@1", "generic@2", "archimate@2", "archi@2", "sequence@1", "state@1", "erd@1", "dataflow@1", "bpmn@2",
+]);
+function isMermaidFlowchart(section) {
+    if (section.syntax !== "mermaid")
+        return false;
+    const header = section.source?.trim()
+        .replace(/^---[^\S\n]*\n[\s\S]*?\n---[^\S\n]*(?:\n|$)/, "")
+        .replace(/%%\{[\s\S]*?\}%%/g, "")
+        .split(/\r?\n/).map((line) => line.trim()).find((line) => line && !line.startsWith("%%"));
+    return /^(?:flowchart|graph)\b/i.test(header ?? "");
+}
+/** The DS lowers untyped Mermaid to process@1 or to generic@1 with its legacy flowchart flag. */
+export function refuseLegacyWorkflow(section, path) {
+    const scene = section.scene;
+    const profiles = new Set(Array.isArray(scene?.profileRefs) ? scene.profileRefs : []);
+    if (scene) {
+        for (const bag of recordBags(scene)) {
+            if (!isObj(bag))
+                continue;
+            for (const record of Object.values(bag))
+                if (isObj(record))
+                    profiles.add(record.profile);
+        }
+    }
+    const explicitProfile = [...profiles].some((profile) => typeof profile === "string" &&
+        EXPLICIT_FLOWCHART_PROFILES.has(profile) && !(scene?.flowchart === true && profile === "generic@1"));
+    if (!profiles.has("process@1") && (explicitProfile || (scene?.flowchart !== true && !isMermaidFlowchart(section))))
+        return;
+    return {
+        path,
+        code: "diagram-workflow-profile-refused",
+        message: `Diagram "${section.id}": the step workflow drawing (process@1) is no longer accepted. Use the atlas presentation: a generic@2 scene with sentropic:diagram-presentation@2.`,
+    };
+}
 const hasDisallowedSceneProfile = (scene, allowed) => {
     const refs = Array.isArray(scene.profileRefs) ? scene.profileRefs : [];
     if (refs.length === 0 || refs.some((p) => typeof p !== "string" || !allowed.includes(p)))
         return true;
     return recordBags(scene).some((bag) => isObj(bag) && Object.values(bag).some((r) => !isObj(r) || typeof r.profile !== "string" || !allowed.includes(r.profile)));
 };
-export const hasArchi2Records = (section) => isObj(section.scene) &&
-    ((Array.isArray(section.scene.profileRefs) && section.scene.profileRefs.includes("archi@2")) ||
-        recordBags(section.scene).some((bag) => isObj(bag) && Object.values(bag).some((r) => isObj(r) && r.profile === "archi@2")));
+export const hasArchi2Records = (section) => isObj(section.scene) && hasProfile(section.scene, "archi@2");
 /** Diagnostic code of the `state@1` named-pseudo-state refusal (ruling named-pseudo-state). */
 export const FOCUS_STATE1_NAMED_PSEUDO_STATE = "FOCUS_STATE1_NAMED_PSEUDO_STATE";
 /** The two lifecycle pseudo-states the DS draws as unlabeled dots. */
@@ -137,7 +172,10 @@ export const validateDiagramIntent = (section, path, options = {}) => {
         }
     }
     else if (isObj(section.scene)) {
-        if (hasDisallowedSceneProfile(section.scene, spec.allowedProfiles) || hasArchi2Records(section)) {
+        // A historical intent may describe the legacy drawing already present in a published dossier.
+        const allowedProfiles = purpose === "process-flow" && options.mode === "history" && hasProfile(section.scene, "process@1")
+            ? ["process@1", "bpmn@2"] : spec.allowedProfiles;
+        if (hasDisallowedSceneProfile(section.scene, allowedProfiles) || hasArchi2Records(section)) {
             return fail(`${path}.scene`, `Non-architecture intent "${purpose}" forbids disallowed profiles and archi@2 records.`);
         }
     }

@@ -40,7 +40,7 @@ Use `generic@2` or `archimate@2` for architecture on `0.21.0` with R6 repo/packa
 origin and R7 zone `kicker` and `subtitle`. Use `engram:archi@2` at L3 (`>= 0.22.x`) with zero
 steps as boxes. For standalone diagrams with zero component boxes, use `sequence@1` for actor
 exchanges, `state@1` for lifecycles, `erd@1` for data models, `dataflow@1` for pipelines and
-`process@1` for step workflows. Present any included diagram before calling the native question tool.
+a `generic@2` scene with `sentropic:diagram-presentation@2` for step workflows. Present any included diagram before calling the native question tool.
 Use the exposed native question tool after presenting this dossier; never a bare text question.
 If unavailable, explain the limitation and leave the decision pending.
 

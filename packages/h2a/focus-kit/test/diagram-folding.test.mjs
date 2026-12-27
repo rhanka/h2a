@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { atlasWorkflowDiagram } from './diagram-fixtures.mjs';
 import { chromium } from 'playwright';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -37,12 +38,12 @@ test('DS fold-diagram hides children and internal links and restores the expande
   relations['relation:internal'] = { ...relations['relation:delivery'], id: 'relation:internal',
     endpoints: [{ role: 'source', target: 'entity:child' }, { role: 'target', target: entity.id }],
     attributes: { label: { kind: 'text', value: 'requests review' } } };
-  const profiles = readJson('./fixtures/ds-profiles.sections.json');
+  const profiles = [atlasWorkflowDiagram(), ...readJson('./fixtures/ds-profiles.sections.json')];
   doc.sections.splice(1, 0, fold, withInternalLink, ...profiles);
   const { artifact } = buildFocusReleaseBundle(doc, { includeArtifact: true, includeHtml: false });
   const views = JSON.parse(artifact.viewsJson).diagrams;
   assert.deepEqual([fold, ...profiles].map(s => views[s.id].scene.profileRefs[0]),
-    ['generic@1', 'process@1', 'erd@1', 'archimate@2', 'generic@2']);
+    ['generic@1', 'generic@2', 'erd@1', 'archimate@2', 'generic@2']);
   const root = mkdtempSync(join(tmpdir(), 'focus-ds-fold-'));
   let browser;
   try {

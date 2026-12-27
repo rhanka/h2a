@@ -113,9 +113,9 @@ questions. It is not a reason to produce a longer dossier.
   pending `>= 0.22.x`) restricts boxes to repo-managed components only (zero
   steps, states, decisions, documents or actor actions; component reuse gets
   `>= 2` data-flow arrows on 1 entity, never 2 boxes). Non-architecture intents
-  (`process@1`, `sequence@1`, `state@1`, `erd@1`, `dataflow@1`) are accepted
-  standalone without an architecture diagram and carry zero `archi@2` boxes
-  (never use `process@1` for components or actor-to-actor exchanges).
+  are accepted standalone without an architecture diagram and carry zero
+  `archi@2` boxes. For steps, use the atlas presentation: a `generic@2` scene
+  with `sentropic:diagram-presentation@2`.
 - In a portable `diagram` section, supply `kind`, `id`, `targetRef`, a one-sentence
   `alt`, and a diagram-core semantic document in `scene`. The Focus 0.6 inline
   envelope also requires `syntax: "mermaid"` and a non-empty `source`. Use a
@@ -144,8 +144,9 @@ questions. It is not a reason to produce a longer dossier.
   `grids.root.stage_columns` over bare cards so 9:16 renders 2 equal-width
   cards per row. The builder refuses immediately on any error.
   Use `sequence@1` for actor-to-actor exchanges, `state@1` for lifecycles,
-  `process@1` for step workflows, `erd@1` for data models, `dataflow@1` for
-  pipelines, and `generic@1` for legacy macros.
+  `erd@1` for data models, `dataflow@1` for pipelines, and `generic@1` for
+  legacy macros. For step workflows, declare `generic@2` in `scene.profileRefs`
+  and include `sentropic:diagram-presentation@2`.
 - Follow the [diagram-core profiles](https://github.com/rhanka/sent-tech-design-system/tree/69769139/packages/diagram-core/src/profiles)
   for entity and relation types, endpoint roles, and typed attributes. Use
   `buildDossierViews` from `@sentropic/design-system-elements/dossier-views`
