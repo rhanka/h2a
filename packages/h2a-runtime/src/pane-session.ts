@@ -1,8 +1,7 @@
-import { constants, readdirSync, readFileSync, readlinkSync, readSync, statSync } from "node:fs";
+import { constants, readdirSync, readFileSync, readlinkSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { defaultListProcProcesses, type ProcProcessInfo } from "./native-terminal/active-writers.js";
-import { withTranscriptFile } from "./native-terminal/transcript-store.js";
 import { readBootId, readBootTimeMs, readProcessStartTime } from "./proc-identity.js";
 import {
   isEntryStoppedByOwner, isManagedLocalKind, loadRegistry, persistReconciledConvIds,
@@ -77,7 +76,7 @@ function cliArgsStart(tool: NonClaudePaneTool, argv: readonly string[]): number 
   return undefined;
 }
 
-/** True only when an argv vector belongs to THAT tool's own CLI process (B1 binary gate). */
+/** Match the tool binary or its interpreter shim, regardless of subcommand. */
 export function isToolProcessArgv(tool: string, argv: readonly string[]): boolean {
   return isNonClaudePaneTool(tool) && cliArgsStart(tool, argv) !== undefined;
 }
@@ -129,7 +128,6 @@ export type ResolvePaneConvOpts = Readonly<{
   readStartTime?: (pid: number) => number | undefined; currentBootId?: string | undefined;
   listStoreFiles?: (roots: readonly string[]) => readonly PaneStoreFile[]; bootTimeMs?: number | undefined;
   readBirthTime?: (path: string) => number | undefined;
-  readMuseIndex?: typeof readMuseIndex;
 }>;
 
 const defaultReadFdLinks = (pid: number, writableOnly = false): string[] => {
@@ -151,41 +149,6 @@ const defaultReadCwd = (pid: number): string | undefined => { try { return readl
 const CLOCK_TICKS_PER_SECOND = 100, MAX_STORE_ENTRIES = 10000, MAX_STORE_DEPTH = 5;
 const CLOCK_TICK_MS = 1000 / CLOCK_TICKS_PER_SECOND;
 
-function readMuseIndex(
-  path: string, cwd: string, createdAfterUs: number, heldPaths: readonly string[],
-): readonly { convId: string; path: string }[] {
-  const sqlite = process.getBuiltinModule("node:sqlite") as typeof import("node:sqlite") | undefined;
-  if (!sqlite) return [];
-  const roots = [dirname(path)];
-  return withTranscriptFile(path, roots, (fd, _stat, openedPath) => {
-    const header = Buffer.alloc(20);
-    if (readSync(fd, header, 0, header.length, 0) !== header.length ||
-        header.toString("ascii", 0, 16) !== "SQLite format 3\0") return [];
-    // Let the writer initialize WAL. An index without its sidecars is not
-    // worth a query that might create them or read an old checkpoint.
-    if (header[18] === 2 &&
-        (!withTranscriptFile(openedPath + "-wal", roots, () => true) ||
-         !withTranscriptFile(openedPath + "-shm", roots, () => true))) return [];
-    const db = new sqlite.DatabaseSync(openedPath, { readOnly: true });
-    try {
-      db.exec("PRAGMA trusted_schema=OFF");
-      // The unique log-path index bounds each read. SQLite's default busy
-      // timeout is zero, so a locked index can be retried on the next refresh.
-      const lookup = db.prepare(`
-        SELECT session_id AS convId, session_log_path AS path FROM sessions
-        WHERE session_log_path = ? AND workspace_root = ? AND created_at_us > ?
-      `);
-      return heldPaths.flatMap((held) => {
-        const row = lookup.get(held, cwd, createdAfterUs);
-        return typeof row?.convId === "string" && typeof row.path === "string"
-          ? [{ convId: row.convId, path: row.path }] : [];
-      });
-    } finally {
-      db.close();
-    }
-  }) ?? [];
-}
-
 function resolveMusePane(
   opts: ResolvePaneConvOpts, tree: ReadonlySet<number>, procs: ReadonlyMap<number, ProcProcessInfo>,
 ): PaneConvResolution {
@@ -196,69 +159,58 @@ function resolveMusePane(
   const readCwd = opts.readCwd ?? defaultReadCwd;
   const readStart = opts.readStartTime ?? readProcessStartTime;
   const museProcs = [...procs.values()].filter((proc) => isToolProcessArgv("muse", proc.argv));
-  const paneProcs = museProcs.filter((proc) => tree.has(proc.pid) && readCwd(proc.pid) === cwd);
-  const proc = paneProcs[0];
-  if (paneProcs.length !== 1 || proc?.startTimeTicks === undefined ||
-      readStart(proc.pid) !== proc.startTimeTicks) return unknown;
+  const paneProcs = museProcs.filter((proc) => tree.has(proc.pid));
+  if (paneProcs.length !== 2) return unknown;
+  const command = (proc: ProcProcessInfo) => proc.argv[cliArgsStart("muse", proc.argv)!];
+  const cli = paneProcs.find((proc) => command(proc) !== "serve");
+  const serve = paneProcs.find((proc) => command(proc) === "serve");
+  if (!cli || !serve || serve.ppid !== cli.pid ||
+      cli.startTimeTicks === undefined || serve.startTimeTicks === undefined) return unknown;
+  const stillMatches = (proc: ProcProcessInfo) =>
+    readStart(proc.pid) === proc.startTimeTicks && readCwd(proc.pid) === cwd;
+  if (!stillMatches(cli) || !stillMatches(serve)) return unknown;
 
   const roots = sessionStoreRoots("muse", opts.home, opts.env);
-  const dataDir = dirname(resolve(roots[0]!));
-  const held = new Set(readFds(proc.pid).filter((path) =>
-    isAbsolute(path) && resolve(path) === path && path.startsWith(dataDir + sep) && !path.endsWith(" (deleted)")));
-  const resumeId = extractCliResumeId("muse", proc.argv);
-  const boot = opts.bootTimeMs ?? readBootTimeMs();
-  // /proc uptime and process start ticks are quantized. Round the lower
-  // bound forward so a file from just before the launch cannot qualify.
-  const started = boot === undefined ? undefined : boot + (proc.startTimeTicks + 1) * CLOCK_TICK_MS;
-  const readBirthTime = opts.readBirthTime ?? ((path: string) => {
-    try { return statSync(path).birthtimeMs; } catch { return undefined; }
-  });
-  const hits = new Map<string, { path: string; source: "fd" | "store" }>();
-  const unrecognized: string[] = [];
-  for (const path of held) {
-    const id = convIdFromStorePath("muse", path, roots)?.toLowerCase();
-    if (id === undefined) {
-      // Skip the shared index itself. Holding it gives no session identity.
-      if (!basename(path).startsWith("session-index.db")) unrecognized.push(path);
-      continue;
+  const heldConversations = () => {
+    const conversations = new Map<string, string>();
+    for (const path of readFds(serve.pid)) {
+      if (!isAbsolute(path) || resolve(path) !== path) continue;
+      const id = convIdFromStorePath("muse", path, roots)?.toLowerCase();
+      if (id) conversations.set(id, path);
     }
-    const created = readBirthTime(dirname(path));
-    if (id === resumeId || (started !== undefined && created !== undefined && created > started)) {
-      hits.set(id, { path, source: "fd" });
-    } else {
-      unrecognized.push(path);
-    }
+    return conversations;
+  };
+  const conversations = heldConversations();
+  if (conversations.size > 1) return { state: "ambiguous", candidates: [...conversations.keys()].sort() };
+  const held = conversations.entries().next().value;
+  if (held === undefined) return unknown;
+  const [id, log] = held;
+
+  if (command(cli) === "resume") {
+    if (extractCliResumeId("muse", cli.argv) !== id) return unknown;
+  } else {
+    // Round the launch time forward by one tick to exclude pre-launch files.
+    const boot = opts.bootTimeMs ?? readBootTimeMs();
+    if (boot === undefined) return unknown;
+    const started = boot + (cli.startTimeTicks + 1) * CLOCK_TICK_MS;
+    const readBirthTime = opts.readBirthTime ?? ((path: string) => {
+      try { return statSync(path).birthtimeMs; } catch { return undefined; }
+    });
+    const created = readBirthTime(dirname(log));
+    if (created === undefined || created <= started) return unknown;
   }
-  if (unrecognized.length > 64) return unknown;
-  if (started !== undefined && unrecognized.length > 0) {
-    try {
-      for (const row of (opts.readMuseIndex ?? readMuseIndex)(
-        join(dataDir, "session-index.db"), cwd, Math.ceil(started * 1000), unrecognized,
-      )) {
-        const id = row.convId.toLowerCase();
-        const pathId = convIdFromStorePath("muse", row.path, roots)?.toLowerCase();
-        if (UUID_RE.test(id) && unrecognized.includes(row.path) &&
-            (pathId === undefined || pathId === id) && !hits.has(id)) {
-          hits.set(id, { path: row.path, source: "store" });
-        }
-      }
-    } catch { /* An unavailable index provides no identity evidence. */ }
-  }
-  if (hits.size > 1) return { state: "ambiguous", candidates: [...hits.keys()].sort() };
-  const hit = hits.entries().next().value;
-  const id = hit?.[0] ?? resumeId;
-  if (id === undefined) return unknown;
-  // A competing Muse process holding the same conversation or explicitly
-  // resuming it makes this observation unsuitable for a registry binding.
+
+  // Both processes belong to this writer. Check only other Muse processes.
   for (const other of museProcs) {
-    if (other.pid === proc.pid) continue;
+    if (other.pid === cli.pid || other.pid === serve.pid) continue;
     if (extractCliResumeId("muse", other.argv) === id || readFds(other.pid).some((path) =>
-      path === hit?.[1].path || convIdFromStorePath("muse", path, roots)?.toLowerCase() === id)) return unknown;
+      convIdFromStorePath("muse", path, roots)?.toLowerCase() === id)) return unknown;
   }
-  if (readStart(proc.pid) !== proc.startTimeTicks || readCwd(proc.pid) !== cwd ||
-      (hit !== undefined && !readFds(proc.pid).includes(hit[1].path))) return unknown;
-  return { state: "found", convId: id, source: hit?.[1].source ?? "argv", pid: proc.pid };
+  const current = heldConversations();
+  if (current.size !== 1 || current.get(id) !== log || !stillMatches(cli) || !stillMatches(serve)) return unknown;
+  return { state: "found", convId: id, source: "fd", pid: cli.pid };
 }
+
 /** Bounded name+mtime walk of the store roots for the no-held-fd fallback (contents never read). */
 function defaultListStoreFiles(roots: readonly string[]): { files: PaneStoreFile[]; complete: boolean } {
   const files: PaneStoreFile[] = [];
@@ -280,7 +232,8 @@ function defaultListStoreFiles(roots: readonly string[]): { files: PaneStoreFile
 
 /**
  * Resolve the unique conversation id bound to one pane's PID tree (never
- * "latest in dir"). Order: held-open fd, then identity-verified argv
+ * "latest in dir"). Muse requires a CLI and its direct serve child with a
+ * writable session fd. For other tools: held-open fd, then identity-verified argv
  * (that pid + its live start time + that tool's binary), then — for a CLI
  * that does not hold its session file open — the single store file whose
  * mtime follows the one identity-verified CLI pid's start, matched by cwd
@@ -345,26 +298,38 @@ export function resolvePaneConvId(opts: ResolvePaneConvOpts): PaneConvResolution
   }
 }
 
-/** Recheck unresolved launches on each live panel refresh, after launch returns. */
+const MUSE_PROBE_INTERVAL_MS = 5_000;
+const nextMuseProbeAt = new Map<string, number>();
+
+/** Recheck unresolved launches at most once per pane root every five seconds. */
 export function refreshPendingMuseConvIds(
   opts: Pick<ResolvePaneConvOpts, "home" | "env" | "procs" | "readFdLinks" | "readCwd" |
-    "readStartTime" | "currentBootId" | "bootTimeMs" | "readBirthTime" | "readMuseIndex"> &
-    { registryPath?: string | undefined },
+    "readStartTime" | "currentBootId" | "bootTimeMs" | "readBirthTime"> &
+    { registryPath?: string | undefined; nowMs?: number },
 ): void {
   const path = opts.registryPath ?? resolveRegistryPath();
   const registry = loadRegistry(path);
   if (registry.state !== "ok") return;
   const boot = opts.currentBootId ?? readBootId();
   if (boot === undefined) return;
-  const pending = registry.entries.filter((entry) =>
-    entry.tool === "muse" && entry.source === "run" && isManagedLocalKind(entry.kind) &&
-    entry.sessionClass === "human" && entry.endedAt === undefined && entry.convId === undefined &&
-    entry.pid !== undefined && entry.pidStartTime !== undefined && entry.pidBootId === boot &&
-    !isEntryStoppedByOwner(entry, { currentBootId: boot }));
-  if (pending.length === 0) return;
+  const now = opts.nowMs ?? performance.now();
+  for (const [key, retryAt] of nextMuseProbeAt) {
+    if (retryAt <= now) nextMuseProbeAt.delete(key);
+  }
+  const due: RegistryEntry[] = [];
+  for (const entry of registry.entries) {
+    if (entry.tool !== "muse" || entry.source !== "run" || !isManagedLocalKind(entry.kind) ||
+        entry.sessionClass !== "human" || entry.endedAt !== undefined || entry.convId !== undefined ||
+        entry.pid === undefined || entry.pidStartTime === undefined || entry.pidBootId !== boot) continue;
+    const key = `${boot}:${entry.pid}:${entry.pidStartTime}`;
+    if (nextMuseProbeAt.has(key) || isEntryStoppedByOwner(entry, { currentBootId: boot })) continue;
+    nextMuseProbeAt.set(key, now + MUSE_PROBE_INTERVAL_MS);
+    due.push(entry);
+  }
+  if (due.length === 0) return;
   const procs = opts.procs ?? defaultListProcProcesses();
   if (!procs) return;
-  const bindings = pending.flatMap((entry) => {
+  const bindings = due.flatMap((entry) => {
     const result = resolvePaneConvId({
       ...opts, tool: "muse", cwd: entry.cwd, rootPids: [entry.pid!], expectedPid: entry.pid,
       expectedStartTime: entry.pidStartTime, expectedBootId: boot, currentBootId: boot, procs,
@@ -393,7 +358,7 @@ export function refreshPendingMuseConvIds(
       }
       return { result: undefined, entries, save: changed };
     });
-  } catch { /* The next panel refresh can retry. */ }
+  } catch { /* A later panel refresh can retry. */ }
 }
 
 /** Refresh a registry row's convId from its live pane PID tree (no-op on unknown/ambiguous). */
