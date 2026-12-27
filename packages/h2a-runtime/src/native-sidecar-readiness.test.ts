@@ -16,6 +16,7 @@ vi.mock("node:fs", async (original) => {
   } };
 });
 import { startNativeH2aSidecar } from "./native-host.js";
+import { renderTerminalScreen } from "./native-terminal/screen.js";
 import type { StructuredReadinessFailure } from "./tmux.js";
 
 // All PID/group observations are synthetic: this test never inspects a host.
@@ -33,12 +34,19 @@ const EXPECTED_STEP: Record<string, string | undefined> = {
   unreadable: "ack-invalid", "wrong-nonce": "ack-invalid", "wrong-mode": "ack-invalid",
   "parent-replaced": "probe-failed", "parent-exited": "agent-exited", "parent-unknown": "probe-failed",
   "parent-exited-with-output": "agent-exited",
+  "parent-exited-with-wrapped-secret": "agent-exited",
   "sidecar-replaced": "sidecar-exited", "exited-without-ack": "sidecar-exited",
 };
 
 describe("native sidecar readiness", () => {
-  for (const scenario of ["ready", "foreign-group", "foreign-parent", "zombie", "unreadable", "wrong-nonce", "wrong-mode", "parent-replaced", "parent-exited", "parent-exited-with-output", "parent-unknown", "sidecar-replaced", "exited-without-ack"]) {
-    it(`should ${scenario === "ready" ? "accept" : "refuse"} ${scenario} using the owned incarnation and correlated ACK`, () => {
+  for (const scenario of Object.keys(EXPECTED_STEP)) {
+    it(`should ${scenario === "ready" ? "accept" : "refuse"} ${scenario} using the owned incarnation and correlated ACK`, async () => {
+      const wrappedSecret = scenario === "parent-exited-with-wrapped-secret";
+      const exitedWithOutput = scenario === "parent-exited-with-output" || wrappedSecret;
+      const raw = wrappedSecret
+        ? `Starting Muse\r\nMuse refused sk-${"x".repeat(160)}tail ghp_fake eyJhbGciOiJIUzI1NiJ9.e30.c2ln Authorization: Token x\r\n`
+        : "Starting Muse\r\nMuse refused a tool-output root inside the workspace token=fixture-secret\r\n\n";
+      const lastLine = exitedWithOutput ? await renderTerminalScreen(raw, undefined, undefined, true) : "";
       let created = false;
       let challengeFile: string | undefined;
       let sidecarProbes = 0;
@@ -55,7 +63,7 @@ describe("native sidecar readiness", () => {
         if (operation === "probe") {
           const id = argv[argv.indexOf("--id") + 1]!;
           if (created) expect(argv).toContain("/synthetic.sock");
-          if (created && !id.endsWith(".h2a") && scenario === "parent-exited-with-output") {
+          if (created && !id.endsWith(".h2a") && exitedWithOutput) {
             payload = { verdict: "dead", state: { ...state(id, "parent", 222), status: "exited" } };
           } else if (!id.endsWith(".h2a")) payload = created && scenario === "parent-exited"
             ? { verdict: "dead" }
@@ -80,10 +88,10 @@ describe("native sidecar readiness", () => {
           created = true;
           payload = state("h2a-worker.h2a", "sidecar", 333);
         }
-        if (operation === "capture-since" && scenario === "parent-exited-with-output") {
-          expect(argv).toEqual(expect.arrayContaining(["--id", "h2a-worker", "--socket", "/synthetic.sock"]));
+        if (operation === "capture-since" && exitedWithOutput) {
+          expect(argv).toEqual(expect.arrayContaining(["--id", "h2a-worker", "--socket", "/synthetic.sock", "--format", "last-line"]));
           payload = { ...state("h2a-worker", "parent", 222), status: "exited", latestSeq: 1,
-            text: "Starting Muse\r\nMuse refused a tool-output root inside the workspace token=fixture-secret\r\n\n" };
+            text: lastLine };
         }
         return { status: 0, stdout: JSON.stringify(payload), stderr: "" };
       });
@@ -95,10 +103,11 @@ describe("native sidecar readiness", () => {
       // The gate names the step it refused at, so a caller never has to guess.
       const expected = EXPECTED_STEP[scenario];
       expect(failures.map(failure => failure.step)).toEqual(expected === undefined ? [] : [expected]);
-      if (scenario === "parent-exited-with-output") {
+      if (exitedWithOutput) {
         expect(failures[0]?.detail).toBe(
           "the agent session h2a-worker exited during sidecar readiness: " +
-          "Muse refused a tool-output root inside the workspace [REDACTED]",
+          (wrappedSecret ? "Muse refused [REDACTED] [REDACTED] [REDACTED] [REDACTED]"
+            : "Muse refused a tool-output root inside the workspace [REDACTED]"),
         );
       }
       expect(challengeFile).toBeDefined();

@@ -3394,9 +3394,10 @@ export async function runNativeTerminalOp(
       client.close();
       const raw = replay.chunks.map((chunk) => chunk.data).join("");
       const budget = Number(parsed.flags.get("bytes") ?? 16384);
-      const text = raw.length > 0 ? (await renderTerminalScreen(raw)).slice(-budget) : "";
+      const lastLineOnly = parsed.flags.get("format") === "last-line";
+      const screen = raw.length > 0 ? await renderTerminalScreen(raw, undefined, undefined, lastLineOnly) : "";
       emit({
-        text,
+        text: lastLineOnly ? screen : screen.slice(-budget),
         latestSeq: replay.latestSeq,
         status: state.status,
         pid: state.pid,

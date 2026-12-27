@@ -1,10 +1,23 @@
 /** Replay cursor moves/erasures before inspecting the current visible screen. */
-export async function renderTerminalScreen(raw: string, cols = 160, rows = 48): Promise<string> {
+export async function renderTerminalScreen(raw: string, cols = 160, rows = 48, lastLineOnly = false): Promise<string> {
   const { default: xterm } = await import("@xterm/headless");
   const terminal = new xterm.Terminal({ cols, rows, scrollback: 0, allowProposedApi: true });
   try {
     await new Promise<void>(resolve => terminal.write(raw, resolve));
     const buffer = terminal.buffer.active;
+    if (lastLineOnly) {
+      let text = "";
+      for (let row = terminal.rows - 1; row >= 0; row--) {
+        const line = buffer.getLine(buffer.viewportY + row);
+        if (!line) return "";
+        const part = line.translateToString(true);
+        if (!text && !part.trim()) continue;
+        text = part + text;
+        if (!line.isWrapped) return text;
+      }
+      // The start of the last logical line has scrolled out of the buffer.
+      return "";
+    }
     const lines: string[] = [];
     for (let row = 0; row < terminal.rows; row++) {
       lines.push(buffer.getLine(buffer.viewportY + row)?.translateToString(true) ?? "");
