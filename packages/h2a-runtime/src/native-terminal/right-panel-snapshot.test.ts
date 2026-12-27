@@ -1,5 +1,5 @@
 import { execFile as execFileCb } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -627,6 +627,33 @@ describe("station snapshot cache writes", () => {
       expect(loads).toBe(60);
       expect(writes + Number(statSync(filePath).ino !== previousInode)).toBe(0);
       expect(warmCache.get(partition, Date.now())?.attentionCount).toBe(60);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("omits last activity timestamps from disk and ignores them when deciding to write", async () => {
+    vi.useFakeTimers();
+    try {
+      const { filePath, cache } = fixture();
+      const snapshotWithActivity = (lastActivityAt: number) => buildRightPanelSnapshot({
+        groups: [{
+          title: "Portfolio",
+          sessions: [{ id: "live-1", label: "Live", status: "idle", lastActivityAt }],
+          pinned: [{ convId: "conv-1", label: "Pinned", lastActivityAt }],
+        }],
+        decisions: [],
+      });
+      const nowMs = Date.now();
+      cache.set(partition, nowMs, snapshotWithActivity(nowMs - 2));
+      await vi.advanceTimersByTimeAsync(intervalMs);
+      const inode = statSync(filePath).ino;
+      expect(readFileSync(filePath, "utf8")).not.toContain('"lastActivityAt"');
+
+      cache.set(partition, nowMs, snapshotWithActivity(nowMs - 1));
+      await vi.advanceTimersByTimeAsync(intervalMs);
+      expect(statSync(filePath).ino).toBe(inode);
+      cache.close();
     } finally {
       vi.useRealTimers();
     }
