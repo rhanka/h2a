@@ -8019,6 +8019,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
           let promptDelivery: PromptDeliveryResult | undefined;
           let launchGuard: LaunchGuard | undefined;
           let launchOwnership: LaunchOwnership | undefined;
+          const usesSharedHeadlessWrapper = profile === "codex" || profile === "claude";
           // Taken before any session is created: an end-record dated earlier
           // belongs to a previous launch of the same slug.
           const launchStartedAtMs = Date.now();
@@ -8058,7 +8059,9 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
             resultJson = join(runDir, "result.json");
             // Name admission above has completed. Retire the previous result
             // before returning a path or starting the new run-once supervisor.
-            if (profile === "agy" || profile === "muse") rmSync(resultJson, { force: true });
+            if (usesSharedHeadlessWrapper || profile === "agy" || profile === "muse") {
+              rmSync(resultJson, { force: true });
+            }
             const agyReview = profile === "agy" && opts.role === "review";
             const agyCage = shouldUseAgyCage({ profile, role: opts.role, headless: true, model: runModel ?? opts.model, effort: opts.effort, worktree: cwd });
             const headlessPromptInput =
@@ -8359,16 +8362,33 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
             }
           }
           const reportHeadlessCompletion = (): boolean => {
-            if (!((profile === "agy" || profile === "muse") && opts.headless && resultJson)) return false;
+            if (!opts.headless || !resultJson) return false;
             try {
-              const completed = JSON.parse(readFileSync(resultJson, "utf8"));
+              let completed = JSON.parse(readFileSync(resultJson, "utf8"));
               // The previous result was removed before this supervisor started.
               // Filesystem and wall-clock timestamps cannot prove generation.
-              if (!["h2a.run.failure", "h2a.run.completion"].includes(completed.kind)) return false;
+              let wrapperMessage: string | undefined;
+              if (usesSharedHeadlessWrapper) {
+                const { state, exitCode } = completed;
+                if ((state !== "done" && state !== "failed") || !Number.isInteger(exitCode)) return false;
+                let lastLine: string | undefined;
+                if (outputLog) {
+                  try {
+                    lastLine = readFileSync(outputLog, "utf8").trimEnd().split(/\r?\n/).at(-1) || undefined;
+                  } catch {} // The result still reports the exit if the log is unavailable.
+                }
+                wrapperMessage = `${profile} run ${state} (exit code ${exitCode})`;
+                if (lastLine) wrapperMessage += `: ${lastLine}`;
+                completed = {
+                  kind: state === "done" ? "h2a.run.completion" : "h2a.run.failure",
+                  version: 1, state, exitCode, lastLine,
+                  ...(state === "failed" ? { error: wrapperMessage, retrySafe: false } : {}),
+                };
+              } else if (!["h2a.run.failure", "h2a.run.completion"].includes(completed.kind)) return false;
               recordLane({ id: slug, cwd, close_reason: completed.state === "done" ? "done" : "failed" });
               launchGuard?.complete();
               if (opts.json) process.stdout.write(`${JSON.stringify({ ...completed, launchId: slug, result: { path: resultJson }, logs: { path: outputLog } })}\n`);
-              else process.stderr.write(`[h2a] ${completed.error ?? (profile === "muse" ? "Muse" : "AGY") + " run completed"}\n`);
+              else process.stderr.write(`[h2a] ${wrapperMessage ?? completed.error ?? (profile === "muse" ? "Muse" : "AGY") + " run completed"}\n`);
               process.exitCode = completed.state === "done" ? 0 : 1;
               return true;
             } catch { return false; } // Still running; the durable result may appear later.

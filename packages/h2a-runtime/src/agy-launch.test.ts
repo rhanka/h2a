@@ -343,6 +343,30 @@ describe.each(["native", "tmux"])("Muse bookkeeping on a fake %s host", host => 
   });
 });
 
+it("reports a Codex headless exit when the agent PID is gone", async () => {
+  vi.stubEnv("H2A_SESSION_HOST", "native");
+  const runDir = join(ws, ".h2a", "runs", "codex-fixture");
+  const resultPath = join(runDir, "result.json");
+  mkdirSync(runDir, { recursive: true });
+  writeFileSync(resultPath, JSON.stringify({ state: "done", exitCode: 0 }));
+  fake.headless.mockImplementation(() => {
+    expect(existsSync(resultPath)).toBe(false);
+    return { name: "h2a-codex-fixture", slug: "codex-fixture" };
+  });
+  fake.pid.mockImplementation(() => {
+    writeFileSync(join(runDir, "output.log"), "earlier output\nfixture provider error\n");
+    writeFileSync(resultPath, JSON.stringify({ state: "failed", exitCode: 23 }));
+    return undefined;
+  });
+  await main([process.execPath, "h2a", "run", "codex", ws, "--name", "codex-fixture",
+    "--prompt-stdin", "--background", "--no-attach", "--no-h2a", "--no-gw", "--json", "--headless"]);
+  const result = JSON.parse(stdout.mock.calls.map(call => String(call[0])).join(""));
+  expect(result).toMatchObject({ kind: "h2a.run.failure", version: 1, state: "failed", exitCode: 23,
+    launchId: "codex-fixture", error: "codex run failed (exit code 23): fixture provider error" });
+  expect(fake.stop).not.toHaveBeenCalled();
+  expect(process.exitCode).toBe(1);
+});
+
 async function launch(host: string, headless = false, model = "claude-opus-5-5-high", role?: string) {
   vi.stubEnv("H2A_SESSION_HOST",host);
   await main([process.execPath,"h2a","run","agy",ws,"--name","agy-review","--model",model,
