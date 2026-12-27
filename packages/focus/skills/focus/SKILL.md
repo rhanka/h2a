@@ -143,9 +143,10 @@ questions. It is not a reason to produce a longer dossier.
   `dataPayload` (R8 default until a process-arrow variant is decided); omit
   `grids.root.stage_columns` over bare cards so 9:16 renders 2 equal-width
   cards per row. The builder refuses immediately on any error.
-  For every new diagram, step workflows included, use the atlas presentation:
-  declare `generic@2` in `scene.profileRefs` and include
-  `sentropic:diagram-presentation@2`. Keep `sequence@1`, `state@1`, `erd@1`,
+  Propose only two drawings for a new diagram, both in the atlas presentation
+  (`sentropic:diagram-presentation@2`): the ArchiMate atlas (`archimate@2`) for
+  architecture, and the simple atlas (`generic@2`) for everything else, step
+  workflows included. Keep `sequence@1`, `state@1`, `erd@1`,
   `dataflow@1` and `generic@1` only in dossiers that already contain them;
   do not propose them while the design system replaces those drawings.
 - Follow the [diagram-core profiles](https://github.com/rhanka/sent-tech-design-system/tree/69769139/packages/diagram-core/src/profiles)

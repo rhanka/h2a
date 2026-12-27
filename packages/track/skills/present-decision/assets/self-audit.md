@@ -13,8 +13,8 @@ Missing input means **Incomplete**. Request input, never validation.
   native tool recommended first; cards name repo/package; zones/cards carry `kicker`/`subtitle`/`body`;
   declare `sentropic:diagram-intent@1` with `purpose`; peer review checks `justification`; architecture on
   `0.21.0` via `generic@2`/`archimate@2`, `engram:archi@2` for L3 (`>= 0.22.x`); other diagrams free of
-  component boxes. New diagrams use the atlas presentation: a `generic@2` scene with
-  `sentropic:diagram-presentation@2`.
+  component boxes. New diagrams are an ArchiMate atlas (`archimate@2`, architecture) or a
+  simple atlas (`generic@2`, everything else), with `sentropic:diagram-presentation@2`.
 - [ ] **Evidence (H1):** original bytes/digests; resolved citations; primary summaries/annex consultation; offline search/download/back.
 - [ ] **No hidden decisions:** every implied choice explicit; no nested sub-options.
   Evidence hides no choice or material risk.
