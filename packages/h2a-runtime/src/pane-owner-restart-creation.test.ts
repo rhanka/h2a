@@ -732,6 +732,7 @@ describe("serialized fresh creation and competing-writer exclusion (#997 F)", ()
     ]);
     expect(scored.code).toBe(0);
     expect(scored.json).toMatchObject({ kind: "h2a.resume.result", ok: true, state: "resumed" });
+    expect(scored.stderr).toContain("is still stopped-by-owner: a background resume does not release the stop");
     expect(startNativeSession).toHaveBeenCalledTimes(1);
 
     startNativeSession.mockClear();

@@ -51,6 +51,7 @@ import {
 import { loadHeadlessTerminal } from "./headless-terminal.js";
 import {
   HISTORY_WHEEL_LINES,
+  completeCutUrl,
   historyViewportFrame,
   lastTextLines,
   launchCardFrame,
@@ -63,6 +64,7 @@ import {
   type NativeTerminalPing,
   type NativePaneStopFence,
 } from "./protocol.js";
+import { isOuterColInChild, isOuterColInPanel } from "./panel-geometry.js";
 import type { PanelInputEvent } from "./panel-input.js";
 import {
   RightPanelController,
@@ -3130,6 +3132,7 @@ class Station {
       bracketedPasteEnabled: this.#transcript !== undefined || (view?.modes.isBracketedPasteEnabled() ?? false),
       kittyKeyboardEnabled: view?.modes.isKittyKeyboardEnabled() ?? false,
       statusBarActive: this.#bar?.isActive() ?? false,
+      localMain: this.#history !== undefined,
       sessionLinkAt: (row: number, col: number): boolean =>
         this.#transcript === undefined && this.#history === undefined && this.#bar?.linkAt?.({ row, col }) !== undefined,
     };
@@ -3423,9 +3426,14 @@ class Station {
 
   #sessionSelect(phase: "start" | "extend" | "end", point: SessionPoint, ctrl = false): void {
     const bar = this.#bar;
-    // The history viewport owns the session area while it is open.
+    // An open history viewport is what the bar mirrors: its frozen lines are
+    // selected like the live screen, without its footer.
     const transcript = this.#transcript;
-    if (!transcript && (!this.#liveView() || !bar?.setSessionSelection || this.#history !== undefined)) return;
+    if (!transcript && (!this.#liveView() || !bar?.setSessionSelection)) return;
+    if (this.#history !== undefined) {
+      const { viewRows } = this.#historyGeometry(this.#history.view);
+      point = { row: Math.min(point.row, viewRows - 1), col: point.col };
+    }
     if (phase === "start") {
       this.#clearSessionSelection();
       this.#selection = { sel: { anchor: point, head: point }, moved: false, ctrl, dragging: true };
@@ -3467,8 +3475,14 @@ class Station {
    * reaches the session.
    */
   #openSessionLink(point: SessionPoint): void {
-    const url = this.#bar?.linkAt?.(point);
+    let url = this.#bar?.linkAt?.(point);
     if (url === undefined) return;
+    const history = this.#history;
+    if (history !== undefined) {
+      const { cols, viewRows } = this.#historyGeometry(history.view);
+      const lines = this.#historyLines(history, viewRows, viewRows);
+      url = completeCutUrl(url, lines.slice(0, viewRows), lines.slice(viewRows), cols);
+    }
     let opened = false;
     try {
       opened = this.#runtime.openLink?.(url) ?? false;
@@ -5130,7 +5144,7 @@ class Station {
     if (row?.stoppedByOwner === true) {
       const label = row.label || row.id;
       const note = row.stopOutcome === "effect.unknown" ? " (effet inconnu)" : "";
-      const text = `${label} : arrêt manuel${note} — reprendre via h2a resume ${label}`;
+      const text = `${label} : arrêt manuel${note} — reprendre via h2a resume ${label} --attach`;
       this.#emit({ type: "card", kind: "ended", sessionId: row.convId ?? row.id, text });
       this.#showCard([text], this.#t("station.card.dismiss"));
       return;
@@ -5900,6 +5914,7 @@ class Station {
       loading: new Map(),
     };
     this.#history = history;
+    this.#selection = undefined;
     view.flushRelay();
     this.#emit({ type: "history", sessionId: view.sessionId, action: "open" });
     void (async () => {
@@ -5970,6 +5985,18 @@ class Station {
     }
   }
 
+  /** Lines of the viewport, then `below` lines under it (undefined: not read yet, or none). */
+  #historyLines(history: HistoryViewport, viewRows: number, below = 0): Array<string | undefined> {
+    const end = history.total + history.screen.length - history.offset;
+    const lines: Array<string | undefined> = [];
+    for (let i = end - viewRows; i < end + below; i += 1) {
+      if (i < 0) lines.push("\x1b[K");
+      else if (i >= history.total) lines.push(history.screen[i - history.total]);
+      else lines.push(history.lines.get(i));
+    }
+    return lines;
+  }
+
   /** Paint the viewport: history and screen lines, footer on the last row. */
   #renderHistory(history: HistoryViewport): void {
     const view = history.view;
@@ -6008,10 +6035,21 @@ class Station {
         }),
       }),
     );
+    // A page that arrives during a drag repaints the rows: highlight them again.
+    if (this.#selection?.moved === true) {
+      const frame = this.#bar?.setSessionSelection?.(this.#selection.sel);
+      if (frame) this.#stdout.write(frame);
+    }
     if (missingBefore !== undefined) {
       const before = Math.min(history.total, missingBefore + viewRows);
       void this.#loadHistoryPage(history, before, viewRows * 3).then(() => this.#renderHistory(history));
     }
+  }
+
+  /** Move the viewport: a selection belongs to the lines that were shown. */
+  #moveHistory(history: HistoryViewport): void {
+    this.#selection = undefined;
+    this.#renderHistory(history);
   }
 
   /** Close the viewport: the current screen comes back in one paint, then live. */
@@ -6019,6 +6057,7 @@ class Station {
     const history = this.#history;
     if (history === undefined) return;
     this.#history = undefined;
+    this.#selection = undefined;
     history.local?.dispose();
     this.#catchUpPending = true;
     this.#emit({ type: "history", sessionId: history.view.sessionId, action: "close" });
@@ -6055,13 +6094,16 @@ class Station {
     this.#bar?.paint(true);
   }
 
-  /** Input while the viewport is open: it scrolls, closes or pours. */
+  /** Input while the viewport is open: it scrolls, selects, closes or pours. */
   #historyInput(chunk: Buffer): Buffer | undefined {
     const history = this.#history;
     if (history === undefined) return chunk;
-    const { viewRows } = this.#historyGeometry(history.view);
+    const { rows, viewRows } = this.#historyGeometry(history.view);
     const commands = parseHistoryViewportInput(chunk.toString("utf8"));
     let rest: Buffer | undefined;
+    const pass = (raw: string): void => {
+      rest = Buffer.concat([rest ?? Buffer.alloc(0), Buffer.from(raw, "utf8")]);
+    };
     for (const command of commands) {
       if (this.#history !== history) break;
       if (command.kind === "scroll" || command.kind === "page") {
@@ -6071,25 +6113,35 @@ class Station {
           this.#closeHistory();
           break;
         }
-        this.#renderHistory(history);
+        this.#moveHistory(history);
       } else if (command.kind === "top") {
         history.offset = Number.MAX_SAFE_INTEGER;
-        this.#renderHistory(history);
+        this.#moveHistory(history);
       } else if (command.kind === "close") {
         this.#closeHistory();
       } else if (command.kind === "pour") {
         void this.#pourHistory(history);
       } else if (command.kind === "mouse") {
         const geom = this.#panel.geometry(this.#stdout.columns ?? 0, this.#stdout.rows ?? 0);
-        const inPanel =
-          geom.reservedCols > 0 && command.x >= geom.panelStartCol && command.x <= geom.panelEndCol;
-        // A click on the panel closes the viewport and acts as usual; a click
-        // in the session area only closes it.
-        if (!command.release) this.#closeHistory();
-        if (inPanel) rest = Buffer.concat([rest ?? Buffer.alloc(0), Buffer.from(command.raw, "utf8")]);
+        const press = !command.release && (command.button & 32) === 0;
+        if (!press) {
+          // The end or the course of a drag: it belongs to who took the press.
+          pass(command.raw);
+        } else if (isOuterColInChild(geom, command.x) && command.y < rows) {
+          // The frozen lines: the left button selects or opens a link, the
+          // others do nothing (the viewport stays).
+          if ((command.button & 3) === 0) pass(command.raw);
+        } else {
+          // The footer returns to the live screen; the panel acts as usual.
+          this.#closeHistory();
+          if (isOuterColInPanel(geom, command.x)) pass(command.raw);
+        }
+      } else if (command.kind === "focus") {
+        // Like on the live screen: the session may have asked for it.
+        pass(command.raw);
       } else {
         this.#closeHistory();
-        rest = Buffer.concat([rest ?? Buffer.alloc(0), Buffer.from(command.raw, "utf8")]);
+        pass(command.raw);
         break;
       }
     }
