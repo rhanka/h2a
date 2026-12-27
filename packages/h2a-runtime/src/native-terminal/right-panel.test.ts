@@ -1701,7 +1701,7 @@ describe("repo role profiles", () => {
   it.each([
     { seat: { conductor: "muse:surch:harvest", sessionId: "native-muse", stale: false }, heading: "orchard · Muse lead" },
     { seat: { conductor: "muse:surch:harvest", sessionId: "native-muse", stale: true }, heading: "orchard · Muse lead" },
-    { seat: { conductor: "muse:surch:harvest", stale: false }, heading: "orchard · terminal inconnu" },
+    { seat: { conductor: "muse:surch:harvest", reason: "terminal-keeper-unverified", stale: false }, heading: "orchard · terminal inconnu · muse:surch:harvest" },
     { seat: { conductor: null, stale: false }, heading: "orchard · conducteur inconnu" },
     { seat: undefined, heading: "orchard · Pinned lead" },
   ])("shows $heading on the repo line", ({ seat, heading }) => {
@@ -1757,9 +1757,9 @@ describe("repo role profiles", () => {
       expect(panel.handleInput(click(25, pin), INPUT).actions).toContainEqual(
         expect.objectContaining({ type: "activate-pinned-session", convId: "pin" }),
       );
-      expect(panel.handleInput(click(25, head), INPUT).actions).toContainEqual(
+      expect(panel.handleInput(click(25, head), INPUT).actions).toEqual([
         expect.objectContaining({ type: "select-workspace", workspace: "orchard" }),
-      );
+      ]);
       expect(rows.get(head)).not.toContain("Pinned lead");
       const before = out.chunks.length;
       expect(panel.handleInput(click(3, head), INPUT).actions).toContainEqual(

@@ -1107,8 +1107,6 @@ function projectConductorSeats(
   const local = records.filter((record) => record.local);
   const pathsBySession = new Map(local.flatMap((record) => record.nativeSession && record.workspacePath
     ? [[record.nativeSession, record.workspacePath] as const] : []));
-  const bindings = local.flatMap((record) => record.nativeSession
-    ? [{ instance: record.instance, nativeSession: record.nativeSession }] : []);
   const observations = new Map<string, ReturnType<typeof cache.observe>>();
 
   return (groups) => {
@@ -1147,7 +1145,7 @@ function projectConductorSeats(
       }
       return targets;
     });
-    cache.refresh(paths, bindings, opts.conductorSeatClock, opts.signal);
+    cache.refresh(paths, opts.conductorSeatClock, opts.signal);
 
     const assignedTerminals = new Set<string>();
     const holdersByRepo = new Map<string, string | undefined>();
@@ -1169,7 +1167,9 @@ function projectConductorSeats(
         const sessionId = holdersByRepo.get(key);
         conductorSeats.push({
           project, workspace: formatWorkspaceRepoName(project), stale,
-          conductor: value.reason === undefined && value.conductor ? sanitizeSingleLine(value.conductor) : null,
+          conductor: value.conductor && (value.reason === undefined || value.reason.startsWith("terminal-"))
+            ? sanitizeSingleLine(value.conductor) : null,
+          ...(value.reason !== undefined ? { reason: value.reason } : {}),
           ...(aliases.size > 0 ? { projectAliases: [...aliases] } : {}),
           ...(sessionId ? { sessionId } : {}),
           ...(sessionIds.size > 0 ? { cwdSessionIds: [...sessionIds] } : {}),

@@ -6,51 +6,46 @@ import { createInterface } from "node:readline";
 const REFRESH_MS = 30_000;
 const UNLISTED_RETENTION_MS = 5 * 60_000;
 const WORKERS = 4;
-const REPO_TIMEOUT_MS = 5_000;
+const REPO_TIMEOUT_MS = 10_000;
 const batchTimeout = (count: number, timeout: number): number =>
   1_000 + Math.ceil(count / WORKERS) * (timeout + 250);
 
 export type ConductorSeat = Readonly<{
   conductor: string | null;
   reason?: string;
-  /** Exact native session ID supplied by the seat adapter. */
+  /** Exact native session ID proven by conductorView. */
   terminal?: string;
 }>;
 
-type NativeBinding = Readonly<{ instance: string; nativeSession: string }>;
 export type ConductorSeatReader = (
-  root: string, paths: readonly string[], bindings: readonly NativeBinding[], signal: AbortSignal,
+  root: string, paths: readonly string[], signal: AbortSignal,
   onResult: (index: number, value: ConductorSeat) => void,
 ) => Promise<readonly (ConductorSeat | undefined)[]>;
 
-// The worker has its own permission configuration. Keep the current API's
-// presence sweep from writing anything, including on versions with different
-// worker permission inheritance. The API needs child-process access for Git.
+// Keep filesystem access read-only regardless of worker permission inheritance.
+// Workspace resolution and conductorView need child-process access for Git.
 const permissions = ["--permission", "--allow-fs-read=*", "--allow-child-process"];
-const seatWorker = `
+export const seatWorker = `
   import { execFileSync } from "node:child_process";
   import { parentPort, workerData } from "node:worker_threads";
 
-  async function readSeat({ root, checkout, conductorModule, workspaceModule, addressModule, bindings }) {
-    const { conductorFor } = await import(conductorModule);
+  async function readSeat({ root, checkout, conductorModule, workspaceModule }) {
+    const { conductorView } = await import(conductorModule);
+    if (typeof conductorView !== "function") throw new Error("Conductor module is missing conductorView");
     const { resolveLocalWorkspace } = await import(workspaceModule);
-    const { canonicalAddress } = await import(addressModule);
     const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_")));
     const firstWorktree = execFileSync("git", ["-C", checkout, "worktree", "list", "--porcelain", "-z"], {
       encoding: "utf8", env, timeout: 1500,
     }).split("\\0", 1)[0];
     if (!firstWorktree?.startsWith("worktree ")) throw new Error("Missing main checkout");
     const { id: workspaceId, path: workspacePath } = resolveLocalWorkspace(firstWorktree.slice(9));
-    // Replace this adapter with the no-sweep lookup when it ships. The
-    // current API only lets us bind the holder to its own native presence.
-    const seat = conductorFor({ root, workspacePath, workspaceId });
-    if (seat.reason !== undefined) return { conductor: null, reason: seat.reason };
+    const seat = conductorView({ root, workspacePath, workspaceId });
+    if (seat.reason !== undefined) {
+      // Terminal proof can fail while the live holder is still known.
+      return { conductor: seat.reason.startsWith("terminal-") ? seat.conductor : null, reason: seat.reason };
+    }
     if (!seat.live || !seat.conductor) return { conductor: null };
-    const instance = canonicalAddress(seat.conductor);
-    const terminals = new Set(bindings
-      .filter(binding => canonicalAddress(binding.instance) === instance)
-      .map(binding => binding.nativeSession));
-    return { conductor: seat.conductor, terminal: terminals.size === 1 ? [...terminals][0] : undefined };
+    return { conductor: seat.conductor, terminal: seat.terminal };
   }
 
   if (!process.permission || process.permission.has("fs.write")) {
@@ -106,15 +101,15 @@ export const seatBatch = `
   process.stdin.destroy();
 `;
 
-type SeatModules = { conductorModule: string; workspaceModule: string; addressModule: string };
+type SeatModules = { conductorModule: string; workspaceModule: string };
 
 function runConductorSeatBatch(
-  root: string, paths: readonly string[], bindings: readonly NativeBinding[], signal: AbortSignal,
-  onResult: Parameters<ConductorSeatReader>[4], modules: SeatModules,
+  root: string, paths: readonly string[], signal: AbortSignal,
+  onResult: Parameters<ConductorSeatReader>[3], modules: SeatModules,
   { timeout = REPO_TIMEOUT_MS, env = process.env }: { timeout?: number; env?: NodeJS.ProcessEnv } = {},
 ): ReturnType<ConductorSeatReader> {
   const payload = JSON.stringify({
-    root, paths, bindings, source: seatWorker, permissions, workers: WORKERS, timeout,
+    root, paths, source: seatWorker, permissions, workers: WORKERS, timeout,
     ...modules,
   });
   return new Promise((done) => {
@@ -138,11 +133,10 @@ function runConductorSeatBatch(
   });
 }
 
-const readInChild: ConductorSeatReader = async (root, paths, bindings, signal, onResult) =>
-  runConductorSeatBatch(root, paths, bindings, signal, onResult, {
+const readInChild: ConductorSeatReader = async (root, paths, signal, onResult) =>
+  runConductorSeatBatch(root, paths, signal, onResult, {
     conductorModule: import.meta.resolve("@sentropic/cluster-mesh/workstation/local/h2a/runtime/governance/conductor"),
     workspaceModule: import.meta.resolve("@sentropic/cluster-mesh/workstation/local/h2a/runtime/identity/workspace-id"),
-    addressModule: import.meta.resolve("@sentropic/cluster-mesh/workstation/local/h2a/runtime/local-files/index"),
   });
 
 type Repo = Readonly<{ key: string; path: string }>;
@@ -221,7 +215,7 @@ export class ConductorSeatCache {
   }
 
   refresh(
-    paths: ReadonlySet<string>, bindings: readonly NativeBinding[],
+    paths: ReadonlySet<string>,
     now: () => number = () => performance.now(), signal?: AbortSignal,
   ): void {
     if (signal?.aborted) return;
@@ -237,7 +231,7 @@ export class ConductorSeatCache {
 
     this.#pending = true;
     setImmediate(() => {
-      void this.#refresh(paths, bindings, now, signal).finally(() => {
+      void this.#refresh(paths, now, signal).finally(() => {
         this.#pruneRepos(now());
         this.#pending = false;
       });
@@ -245,7 +239,7 @@ export class ConductorSeatCache {
   }
 
   async #refresh(
-    paths: ReadonlySet<string>, bindings: readonly NativeBinding[], now: () => number, signal?: AbortSignal,
+    paths: ReadonlySet<string>, now: () => number, signal?: AbortSignal,
   ): Promise<void> {
     await Promise.all([...paths].map(async (path) => {
       if (!this.#listedPaths.has(path) || signal?.aborted) return;
@@ -289,7 +283,7 @@ export class ConductorSeatCache {
     let timer: NodeJS.Timeout | undefined;
     try {
       const results = await Promise.race([
-        this.read(this.root, due.map(repo => repo.path), bindings, readSignal, store),
+        this.read(this.root, due.map(repo => repo.path), readSignal, store),
         new Promise<undefined>(done => {
           timer = setTimeout(() => {
             abort.abort();
