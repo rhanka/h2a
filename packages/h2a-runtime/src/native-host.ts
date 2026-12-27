@@ -55,7 +55,7 @@ import {
 import { SESSION_CLASS_ENV, type SessionClass } from "./session-class.js";
 import { scrubCallerSessionEnv } from "./caller-session-env.js";
 import { withAttachTerminalRecovery } from "./native-terminal/attach-recovery.js";
-import { appendCrashLog } from "./crash-log.js";
+import { appendCrashLog, redactCrashText } from "./crash-log.js";
 import { recordInjectionBestEffort } from "./injection-ledger.js";
 import {
   classifyCliCommand,
@@ -1690,7 +1690,20 @@ export function startNativeH2aSidecar(
       const checkAgent = (): StructuredReadinessFailure | undefined => {
         const current = nativeSessionState(name, ownerSocket);
         if (current.state === "absent" || (current.state === "found" && current.session.status === "exited")) {
-          return { step: "agent-exited", detail: `the agent session ${name} exited during sidecar readiness` };
+          let detail = `the agent session ${name} exited during sidecar readiness`;
+          if (current.state === "found" && parent.state === "found") {
+            try {
+              const output = probeNativeOutputSince(name, 0, ownerSocket);
+              if (output?.status === "exited" && output.generation === parent.session.generation &&
+                output.incarnation === parent.session.incarnation) {
+                const lastLine = output.text.trimEnd().split("\n").at(-1)?.trim();
+                if (lastLine) detail += `: ${redactCrashText(lastLine)}`;
+              }
+            } catch {
+              // Best-effort diagnostic. Preserve the confirmed exit if capture fails.
+            }
+          }
+          return { step: "agent-exited", detail };
         }
         if (current.state !== "found" || current.session.status !== "running" || parent.state !== "found" ||
           current.session.generation !== parent.session.generation || current.session.incarnation !== parent.session.incarnation) {
