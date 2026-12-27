@@ -670,10 +670,10 @@ export function tmuxEnvironmentArgs(sessionClass?: SessionClass): string[] {
   return args;
 }
 
-function tmuxDisplayEnvironmentArgs(sessionClass: SessionClass | undefined): string[] {
+function tmuxDisplayEnvironmentArgs(interactive: boolean): string[] {
   const displayEnv: NodeJS.ProcessEnv = {};
   // tmux already inherits its own environment. Pass only fresh overrides.
-  refreshInteractiveDisplayEnv(displayEnv, sessionClass === "human", { sync: true });
+  refreshInteractiveDisplayEnv(displayEnv, interactive, { sync: true });
   return Object.entries(displayEnv).flatMap(([key, value]) => ["-e", `${key}=${value}`]);
 }
 
@@ -945,6 +945,8 @@ export type ManagedLaunchMetadata = {
   onCreateAttempt?: () => void;
   /** Durable class inherited by the agent's SessionStart/SessionEnd hooks. */
   sessionClass?: SessionClass;
+  /** Launch-only display refresh for sessions that a human will open later. */
+  refreshDisplayEnv?: boolean;
   /** Conversation id only; never pass arbitrary CLI argv as resume metadata. */
   resumeId?: string;
   /** Sidecar command selected for this launch, if any. */
@@ -1447,7 +1449,7 @@ export function respawnLocalSessionPane(
       "respawn-pane", "-k", "-t", agentPane, "-c", effectiveCwd,
       ...(isAgy ? ["-e", `PWD=${effectiveCwd}`] : []),
       ...tmuxEnvironmentArgs(sessionClass),
-      ...tmuxDisplayEnvironmentArgs(sessionClass),
+      ...tmuxDisplayEnvironmentArgs(sessionClass === "human"),
       ...tmuxTempEnvironmentArgs(effectiveCwd, session),
       ...agentCommand,
     ],
@@ -1480,6 +1482,7 @@ export function startLocalSession(
   const name = localSessionName(slug);
   const {
     sessionClass,
+    refreshDisplayEnv = false,
     terminateOnAgentExit = false,
     refuseExisting = false,
     attachedTerminal = false,
@@ -1487,6 +1490,7 @@ export function startLocalSession(
     launchBudgetMs,
     ...launchMetadata
   } = metadata;
+  const interactiveDisplay = sessionClass === "human" || refreshDisplayEnv;
   ensureScrollConfig(tmuxProfile);
   const existing = resolveLocalSessionSlug(slug);
   if (existing.kind === "ambiguous") {
@@ -1542,7 +1546,7 @@ export function startLocalSession(
         "#{pane_id}",
         ...(isAgy ? ["-e", `PWD=${effectiveCwd}`] : []),
         ...tmuxEnvironmentArgs(sessionClass),
-        ...(!attachedTerminal ? tmuxDisplayEnvironmentArgs(sessionClass) : []),
+        ...(!attachedTerminal ? tmuxDisplayEnvironmentArgs(interactiveDisplay) : []),
         ...tmuxTempEnvironmentArgs(effectiveCwd, name),
         ...(exitRecordDir ? ["-e", `H2A_EXIT_RECORD_DIR=${exitRecordDir}`] : []),
         "-s",
@@ -1594,7 +1598,7 @@ export function startLocalSession(
           effectiveCwd,
           ...(isAgy ? ["-e", `PWD=${effectiveCwd}`] : []),
           ...tmuxEnvironmentArgs(sessionClass),
-          ...tmuxDisplayEnvironmentArgs(sessionClass),
+          ...tmuxDisplayEnvironmentArgs(interactiveDisplay),
           ...tmuxTempEnvironmentArgs(effectiveCwd, name),
           ...agentCommand,
         ],

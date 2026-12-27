@@ -628,6 +628,8 @@ export type NativeLaunchMetadata = {
   readonly label?: string;
   readonly resumeId?: string;
   readonly sessionClass?: SessionClass;
+  /** Launch-only display refresh for sessions that a human will open later. */
+  readonly refreshDisplayEnv?: boolean;
   readonly terminateOnAgentExit?: boolean;
   readonly refuseExisting?: boolean;
   readonly seat?: MaterializedSeat;
@@ -638,7 +640,7 @@ export type NativeLaunchMetadata = {
 
 function interactiveDisplayArgs(metadata: NativeLaunchMetadata): string[] {
   // Materialized seats supply a closed launch environment.
-  return metadata.sessionClass === "human" && !metadata.seat
+  return (metadata.sessionClass === "human" || metadata.refreshDisplayEnv === true) && !metadata.seat
     ? ["--refresh-display-env", "true"]
     : [];
 }
