@@ -61,6 +61,9 @@ const TOOL_BINARIES: Readonly<Record<NonClaudePaneTool, readonly string[]>> = {
   codex: ["codex"], muse: ["muse"], agy: ["agy", "antigravity"], vibe: ["vibe", "mistral-vibe"],
 };
 
+/** h2a's own Muse supervisors run above the CLI and are not Muse processes. */
+const MUSE_SUPERVISORS = new Set(["muse-headless.js", "muse-outer.js"]);
+
 function namesCliBinary(names: readonly string[], path: string): boolean {
   const base = basename(path).toLowerCase();
   return names.some((n) => base === n || base.startsWith(`${n}-`) || new RegExp(`(?:^|/)${n}(?:/|$)`).test(path.toLowerCase()));
@@ -72,6 +75,7 @@ function cliArgsStart(tool: NonClaudePaneTool, argv: readonly string[]): number 
   const names = TOOL_BINARIES[tool];
   if (namesCliBinary(names, argv[0]!)) return 1;
   // Interpreter / shell shim (same shape as isClaudeProcessArgv): `node <tool-script> ...`.
+  if (tool === "muse" && argv[1] !== undefined && MUSE_SUPERVISORS.has(basename(argv[1]))) return undefined;
   if (SCRIPT_INTERPRETERS.has(basename(argv[0]!).toLowerCase()) && argv.length >= 2 && !argv[1]!.startsWith("-") && namesCliBinary(names, argv[1]!)) return 2;
   return undefined;
 }
