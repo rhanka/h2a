@@ -7977,7 +7977,25 @@ describe("pane copy fix: the session zone gestures, end to end in the station", 
     );
     await h.run();
     // The idle pause under way, then the short read that paints the echo.
+    // Then the usual cadence: the host counts reads before it answers a query.
     expect(h.delays.slice(after, after + 2)).toEqual([500, 10]);
+    expect(h.delays.slice(after + 2).every((ms) => ms >= 100)).toBe(true);
+  });
+
+  it("keeps the idle pause on pointer motion sent to the session", async () => {
+    const { h, api } = inHistory("\x1b[?1003h\x1b[?1006h");
+    let after = 0;
+    h.step(
+      () => api.emit("\x1b[?1003h\x1b[?1006hready"),
+      h.waitUntil((x) => x.delays.at(-1) === 500, "idle cadence"),
+      (x) => {
+        after = x.delays.length;
+        x.stdin.type(SGRM(35, X0 + 5, 5));
+      },
+      h.waitUntil(() => api.writes.length > 0, "motion sent"),
+    );
+    await h.run();
+    expect(h.delays.slice(after)).not.toContain(10);
   });
 
   it("consumes only the Escape that closes the history view", async () => {

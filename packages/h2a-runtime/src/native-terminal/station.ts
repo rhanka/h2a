@@ -267,7 +267,7 @@ const FOCUS_OUT = `${ESC}[O`;
 const SENTINEL_REPLY_BYTES = Buffer.from(STATION_SENTINEL_REPLY, "latin1");
 const LATE_TAIL_FLUSH_MS = 25;
 const PANEL_ESCAPE_FLUSH_MS = 25;
-/** First read after a keystroke; the idle doubling then slows it down again (#796). */
+/** Pause before the one early read that follows a keystroke (#796). */
 const ECHO_POLL_MS = 10;
 const IDLE_POLL_MIN_MS = 100;
 const IDLE_POLL_MAX_MS = 500;
@@ -872,6 +872,14 @@ class StationCardOverlay implements RightPanelOverlay {
   }
 }
 
+/** Pointer motion forwarded to a CLI: it has no echo worth an early read. */
+function isMouseMotion(bytes: Buffer): boolean {
+  const text = bytes.toString("latin1");
+  const sgr = /^\x1b\[<(\d+);/.exec(text);
+  const button = sgr ? Number(sgr[1]) : text.startsWith("\x1b[M") ? text.charCodeAt(3) - 32 : 0;
+  return (button & 32) !== 0;
+}
+
 class Station {
   readonly #runtime: StationRuntime;
   readonly #options: StationOptions;
@@ -939,6 +947,8 @@ class Station {
   #discardedStatusText: string | undefined;
   #pendingEscapeAt: number | undefined;
   #idlePollMs = IDLE_POLL_MIN_MS;
+  /** A key was sent: the next pause is short, once (#796). */
+  #echoRead = false;
   #statePollMs = STATE_POLL_MS;
   #nextStatePollAt = 0;
   #reconnectDelayMs = RECONNECT_MIN_MS;
@@ -3562,8 +3572,11 @@ class Station {
     }
     if (view.enqueueInput(bytes, ATTACH_PENDING_INPUT_MAX_BYTES)) {
       // The echo is read as soon as it lands, not after the idle pause (#796).
-      if (!isOnlyFocusReports(bytes)) {
-        this.#idlePollMs = ECHO_POLL_MS;
+      // One early read only: the host counts reads before it answers a cursor
+      // query itself. A reconnection keeps its own delay.
+      if (view.active !== undefined && !isOnlyFocusReports(bytes) && !isMouseMotion(bytes)) {
+        this.#echoRead = true;
+        this.#idlePollMs = IDLE_POLL_MIN_MS;
         this.#wakeLoop();
       }
       return;
@@ -7306,6 +7319,11 @@ class Station {
         const historyEscapeAt = this.#history?.pendingEscapeAt;
         if (historyEscapeAt !== undefined) {
           pauseMs = Math.min(pauseMs, Math.max(0, historyEscapeAt + PANEL_ESCAPE_FLUSH_MS - this.#runtime.now()));
+        }
+        if (this.#echoRead) {
+          // Also covers a key typed while the previous read was under way.
+          this.#echoRead = false;
+          pauseMs = Math.min(pauseMs, ECHO_POLL_MS);
         }
         await this.#pause(pauseMs);
       }
