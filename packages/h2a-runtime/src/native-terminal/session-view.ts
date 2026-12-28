@@ -738,7 +738,9 @@ export class NativeSessionView {
         if (
           this.detached ||
           this.terminalEnded ||
-          this.observerClient !== client
+          this.observerClient !== client ||
+          !this.observerIncarnation ||
+          !sameSessionIdentity(this.observerIncarnation, lease)
         ) {
           await client.releaseController(lease).catch(() => {});
           return;
@@ -793,7 +795,9 @@ export class NativeSessionView {
       if (
         this.detached ||
         this.terminalEnded ||
-        this.observerClient !== client
+        this.observerClient !== client ||
+        !this.observerIncarnation ||
+        !sameSessionIdentity(this.observerIncarnation, lease)
       ) {
         await client.releaseController(lease).catch(() => {});
         return { returned: true };
@@ -969,7 +973,8 @@ export class NativeSessionView {
       if (
         state.holderKind === "remote" &&
         state.status === "running" &&
-        state.stopSignal === null
+        state.stopSignal === null &&
+        sameSessionIdentity(state, current.lease)
       ) {
         const queued = [failedChunk, ...this.pendingInput.splice(0)];
         this.pendingInputBytes = 0;
@@ -1151,7 +1156,8 @@ export class NativeSessionView {
                 !this.terminalEnded &&
                 state.holderKind === "remote" &&
                 state.status === "running" &&
-                state.stopSignal === null
+                state.stopSignal === null &&
+                sameSessionIdentity(state, current.lease)
               ) {
                 this.#enterObserverMode(current.client, state);
                 return;
