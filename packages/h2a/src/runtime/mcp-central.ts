@@ -345,6 +345,7 @@ function createCentralApp(
   });
   const pendingClosures = new Set<() => Promise<void>>();
   let sweeping = false;
+  let nextArchivePruneAt = clock.now() + 60_000;
   const closeParticipantResilient = async (
     participant: import("./handover/participants.js").AttachmentParticipant,
     closeHandle: () => Promise<void>
@@ -406,6 +407,16 @@ function createCentralApp(
     try {
       const now = clock.now();
       const owner = participants();
+      // Bounded archive retention: one slice per tick until a pass completes, then hourly.
+      // Never waits for the mutation lock: a busy lock only postpones the slice.
+      if (owner?.ledger.ledgerMigrationComplete === true && !owner.registry.indeterminate && now >= nextArchivePruneAt) {
+        nextArchivePruneAt = now + 3_600_000;
+        try { if (!(await owner.ledger.pruneArchive({ lock: { nonBlocking: true } })).done) nextArchivePruneAt = now; }
+        catch (error) {
+          if (isLockUnavailableError(error)) nextArchivePruneAt = now + 5_000;
+          else process.stderr.write(`h2a central: archive_prune_error: ${error instanceof Error ? error.message : String(error)}\n`);
+        }
+      }
       // Opportunistically drain deferred closures and finishes when .mutation.lock is free.
       if (pendingClosures.size > 0) {
         for (const retry of Array.from(pendingClosures)) {
