@@ -379,6 +379,11 @@ describe("rootCommitsFromLog", () => {
     expect(rootCommitsFromLog(`${own} ${"a".repeat(40)}\n`)).toBe("a".repeat(40));
     expect(rootCommitsFromLog(`${own} ${"a".repeat(64)}\n`)).toBe("a".repeat(64));
   });
+  it("does not count an empty value beside the origin", () => {
+    const [own, old] = ["d", "a"].map((x) => x.repeat(40));
+    expect(rootCommitsFromLog(`${own} ${old},\n`)).toBe(old);
+    expect(rootCommitsFromLog(`${own} ,${old}\n`)).toBe(old);
+  });
   it("counts two roots with the same origin once, and reads Windows line ends", () => {
     const [a, b, c] = ["a", "b", "c"].map((x) => x.repeat(40));
     expect(rootCommitsFromLog(`${b} ${a}\r\n${c} ${a}\r\n`)).toBe(a);
