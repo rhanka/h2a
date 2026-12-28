@@ -396,6 +396,7 @@ function setupRealBridge(fx, sockets) {
     onCredit: (ch, available) => bridge.onCredit(ch, available),
     onRecord: (ch, record) => bridge.onRecord(ch, record),
     onClose: (ch, reason) => bridge.onClose(ch, reason),
+    closeWithdrawnChannels: () => bridge.closeWithdrawnChannels?.(),
     onLinkLost: (info) => bridge.onLinkLost(info),
     onLinkTerminated: (info) => bridge.onLinkTerminated(info),
     ...(bridge.onLinkReady ? { onLinkReady: (info) => bridge.onLinkReady(info) } : {})
