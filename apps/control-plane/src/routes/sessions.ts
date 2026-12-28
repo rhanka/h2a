@@ -469,7 +469,7 @@ export function createSessionsRouter(deps: SessionsRouterDeps): SessionsRouter {
 
   // Workspace archive staging: the CLI uploads a tar.gz of the cwd here after
   // session creation; the session-agent fetches it (with retry) on startup and
-  // extracts it into /workspace. Held in memory, dropped on stop.
+  // extracts it into /workspace. Written to disk by ArchiveStaging.
   router.post("/:id/workspace", requireLeaseToken(leaseRoot), async (c) => {
     const id = c.req.param("id");
     if (sessionTokenMismatch(c.var.auth!, id)) return notFound(c);

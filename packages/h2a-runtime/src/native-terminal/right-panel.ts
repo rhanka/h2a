@@ -1816,7 +1816,7 @@ function truncate(text: string, width: number): string {
   return truncateFit(text, width, true);
 }
 
-/** Canonical reason ids of the station plan; any other reason is a raw plan code. */
+/** Reason ids treated as canonical here; any other id, `portfolio-closed` included, is handled as a raw plan code. */
 const RESTORABLE_CANONICAL_REASONS: ReadonlySet<string> = new Set([
   "launch",
   "launch-cap",
