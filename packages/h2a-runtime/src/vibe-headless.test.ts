@@ -1,16 +1,19 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import os from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { headlessCommand } from "../dist/tmux.js";
 import { buildVibeHeadlessArgs, buildVibeHeadlessResumeArgs, createVibeIdleWatchdog, launchVibeHeadless, reapVibeGroup, resolveVibeApiKey, vibeOutputHasCompletionMarker, vibeTimeLimitSeconds } from "../dist/vibe-headless.js";
+import { assertVibeKeyringSupervised, loadVibeKeyringHome } from "../dist/vibe-keyring.js";
 
 let root: string;
 let checkout: string;
 let lane: string;
 let vibeHome: string;
+let configDirectory: string;
+let supervisorEntrypoint: string;
 // 60 s, not 1 s: a fake Vibe is a whole node process, and on a loaded runner
 // its boot alone can idle past a one-second watchdog and report a stall.
 const FIXTURE_IDLE_MS = 60_000;
@@ -38,7 +41,18 @@ async function waitProcessExit(pid: number): Promise<void> {
 
 function launchTracked(run: Parameters<typeof launchVibeHeadless>[0],
   authorizeFn: Parameters<typeof launchVibeHeadless>[1]) {
-  return launchVibeHeadless(run, authorizeFn, pid => { supervisors.add(pid); });
+  return launchVibeHeadless(run, authorizeFn, pid => { supervisors.add(pid); }, { configDirectory, supervisorEntrypoint });
+}
+
+function configureSupervisor(directory: string, before = "") {
+  configDirectory = directory;
+  supervisorEntrypoint = join(root, "supervisor.mjs");
+  const supervisor = new URL("../dist/vibe-headless.js", import.meta.url).href;
+  writeFileSync(supervisorEntrypoint, `
+    import { runVibeSupervisor } from ${JSON.stringify(supervisor)};
+    ${before}
+    await runVibeSupervisor(process.argv.slice(2), ${JSON.stringify(directory)});
+  `, { mode: 0o600 });
 }
 
 function git(...args: string[]) {
@@ -187,6 +201,8 @@ describe.runIf(process.platform === "linux")("delegated Vibe headless", () => {
     const scratch = join(process.cwd(), ".tmp");
     mkdirSync(scratch, { recursive: true });
     root = realpathSync(mkdtempSync(join(scratch, "vibe-fixture-")));
+    configureSupervisor(root);
+    vi.spyOn(os, "userInfo").mockReturnValue({ ...os.userInfo(), homedir: root });
     checkout = join(root, "checkout");
     lane = join(root, "lane");
     // The auto-approval guard reads the effective Vibe layers, so the fixture
@@ -206,6 +222,7 @@ describe.runIf(process.platform === "linux")("delegated Vibe headless", () => {
 
   afterEach(async () => {
     vi.unstubAllEnvs();
+    vi.restoreAllMocks();
     // A supervisor outlives its launch receipt by design and may still be
     // exiting when the case ends: never delete the fixture from under a
     // live writer. Await every tracked supervisor first; the bounded
@@ -216,6 +233,383 @@ describe.runIf(process.platform === "linux")("delegated Vibe headless", () => {
     // The teardown itself is bounded by waitProcessExit; the explicit hook
     // timeout keeps a hung supervisor inside this hook instead of Vitest's 10 s.
   }, 20_000);
+
+  describe("workstation keyring", () => {
+    const canary = "fictitious-keyring-leak-canary";
+    let station: string;
+    let settings: string;
+    let home: string;
+    const writeSettings = (value: unknown = { home }) =>
+      writeFileSync(settings, JSON.stringify(value), { mode: 0o600 });
+
+    beforeEach(() => {
+      // Policy and Vibe home must live outside a checkout.
+      station = realpathSync(mkdtempSync(join(process.env.H2A_TEST_QUALIFICATION_ROOT ?? "/tmp", "h2a-vibe-keyring-")));
+      vi.mocked(os.userInfo).mockReturnValue({ ...os.userInfo(), homedir: station });
+      const configDir = join(station, ".config", "sentropic", "h2a");
+      mkdirSync(configDir, { recursive: true, mode: 0o700 });
+      configureSupervisor(configDir);
+      settings = join(configDir, "vibe-keyring.json");
+      home = join(station, ".vibe-test");
+      mkdirSync(home, { mode: 0o700 });
+      vi.stubEnv("DBUS_SESSION_BUS_ADDRESS", "unix:abstract=fixture-user-bus");
+    });
+
+    afterEach(() => rmSync(station, { recursive: true, force: true }));
+
+    it.each([
+      ["process", () => { vi.stubEnv("H2A_VIBE_ENV_FILE", "/fictional/missing"); return {}; }],
+      ["delegation", () => ({ delegationEnv: { H2A_VIBE_ENV_FILE: "/fictional/missing" } })],
+      ["launch", () => ({ envFile: "/fictional/missing" })],
+    ] as const)("refuses a %s legacy pointer when the policy exists, before looking for a key", async (_source, override) => {
+      writeSettings({});
+      vi.stubEnv("MISTRAL_API_KEY", "invalid\nkey");
+      expect(await launchTracked({ ...fixture(), ...override() }, authorize)).toMatchObject({
+        state: "not-started", code: "vibe-unverified-failure", error: expect.stringContaining("conflicts"),
+      });
+      expect(existsSync(join(lane, ".h2a", "runs"))).toBe(false);
+    });
+
+    it("uses the legacy launch key first, then the configured file, without the policy", async () => {
+      const pointer = join(station, "legacy-fixture");
+      writeFileSync(pointer, "MISTRAL_API_KEY=fictitious-file-key\n", { mode: 0o600 });
+      fakeVibe(`console.log(process.env.MISTRAL_API_KEY === "fictitious-launch-key" ? "launch" :
+        process.env.MISTRAL_API_KEY === "fictitious-file-key" ? "file" : "missing");
+        console.log("DONE");`);
+      vi.stubEnv("H2A_VIBE_ENV_FILE", pointer);
+      for (const source of ["launch", "file"]) {
+        if (source === "file") vi.stubEnv("MISTRAL_API_KEY", undefined);
+        const launch = await launchTracked(fixture(lane, source), authorize);
+        if (launch.state !== "started") throw new Error(launch.error);
+        expect(await receipt(launch.result.path)).toMatchObject({ state: "done" });
+        expect(readFileSync(launch.logs.path, "utf8")).toBe(`${source}\nDONE\n`);
+      }
+    });
+
+    it("uses the launch key or refuses a missing key without either file", async () => {
+      fakeVibe('if (process.env.MISTRAL_API_KEY === "fictitious-launch-key") console.log("DONE");');
+      const launch = await launchTracked(fixture(), authorize);
+      if (launch.state !== "started") throw new Error(launch.error);
+      expect(await receipt(launch.result.path)).toMatchObject({ state: "done" });
+      vi.stubEnv("MISTRAL_API_KEY", undefined);
+      expect(await launchTracked(fixture(lane, "missing"), authorize)).toMatchObject({
+        state: "not-started", code: "vibe-headless-refused", error: expect.stringContaining("MISTRAL_API_KEY is missing"),
+      });
+    });
+
+    it.each([
+      ["malformed JSON", () => writeFileSync(settings, "{", { mode: 0o600 })],
+      ["unknown field", () => writeSettings({ home, model: "fake" })],
+      ["missing home", () => writeSettings({})],
+      ["non-string home", () => writeSettings({ home: 123 })],
+      ["oversized file", () => writeSettings({ home: "x".repeat(4096) })],
+      ["file permissions", () => { writeSettings(); chmodSync(settings, 0o640); }],
+      ["directory policy", () => mkdirSync(settings, { mode: 0o700 })],
+      ["FIFO policy", () => execFileSync("mkfifo", [settings])],
+      ["dangling policy", () => symlinkSync(join(station, "absent"), settings)],
+      ["linked policy", () => { writeSettings(); renameSync(settings, settings + ".real"); symlinkSync(settings + ".real", settings); }],
+      ["hardlinked policy", () => { writeSettings(); linkSync(settings, settings + ".extra"); }],
+      ["policy parent symlink", () => {
+        writeSettings();
+        const parent = join(settings, "..");
+        renameSync(parent, parent + ".real");
+        symlinkSync(parent + ".real", parent);
+      }],
+      ["wrong effective owner", () => { writeSettings(); vi.spyOn(process, "geteuid").mockReturnValue(123456); }],
+      ["relative home", () => writeSettings({ home: "vibe-test" })],
+      ["missing home directory", () => writeSettings({ home: join(station, "missing") })],
+      ["home file", () => { rmSync(home, { recursive: true }); writeFileSync(home, "", { mode: 0o700 }); writeSettings(); }],
+      ["noncanonical home", () => writeSettings({ home: `${station}/./.vibe-test` })],
+      ["home permissions", () => { writeSettings(); chmodSync(home, 0o750); }],
+      ["home symlink", () => { writeSettings(); renameSync(home, home + "-real"); symlinkSync(home + "-real", home); }],
+      ["home parent symlink", () => {
+        const alias = join(station, "alias");
+        symlinkSync(station, alias);
+        writeSettings({ home: join(alias, ".vibe-test") });
+      }],
+      ["writable home parent", () => {
+        const parent = join(station, "shared");
+        mkdirSync(parent);
+        renameSync(home, join(parent, ".vibe-test"));
+        chmodSync(parent, 0o777);
+        writeSettings({ home: join(parent, ".vibe-test") });
+      }],
+      ["home in a checkout", () => { writeSettings(); writeFileSync(join(home, ".git"), "gitdir: fixture\n"); }],
+      ["unsafe folder name", () => {
+        const address = join(station, "example@invalid");
+        renameSync(home, address);
+        writeSettings({ home: address });
+      }],
+    ] as const)("refuses %s before creating a run", async (_case, invalidate) => {
+      try {
+        invalidate();
+        expect(await launchTracked(fixture(), authorize)).toMatchObject({
+          state: "not-started", code: "vibe-unverified-failure",
+        });
+        expect(existsSync(join(lane, ".h2a", "runs"))).toBe(false);
+      } finally { vi.restoreAllMocks(); }
+    });
+
+    it.each(["file", "dangling link", "FIFO", "directory"])("refuses .env as a %s", async type => {
+      writeSettings();
+      const dotenv = join(home, ".env");
+      if (type === "file") writeFileSync(dotenv, "", { mode: 0o600 });
+      if (type === "dangling link") symlinkSync(join(station, "missing"), dotenv);
+      if (type === "FIFO") execFileSync("mkfifo", [dotenv]);
+      if (type === "directory") mkdirSync(dotenv, { mode: 0o700 });
+      expect(await launchTracked(fixture(), authorize)).toMatchObject({
+        state: "not-started", code: "vibe-unverified-failure", error: "Vibe folder .vibe-test. Remove .env before launching with the system keyring.",
+      });
+    });
+
+    it("passes only the selected folder and service bus through the gate", async () => {
+      writeSettings();
+      for (const name of ["MISTRAL_API_KEY", "mIsTrAl_ApI_KeY", "VIBE_HOME", "VIBE_TOKEN_STORE", "VIBE_AUTH_MECHANISM",
+        "VIBE_TEST_DISABLE_KEYRING", "VIBE_EXTENSION_KEY_FALLBACK", "VIBE_EXPERIMENTAL_SHARED_APP_SERVER",
+        "VIBE_APP_SERVER_CMD", "CLAUDE_CODE_SESSION_ID"]) vi.stubEnv(name, canary);
+      vi.stubEnv("H2A_VIBE_ENV_FILE", " ");
+      const gate = join(station, "gate");
+      writeFileSync(gate, '#!/bin/sh\n[ "$1" = vibe ] || exit 2\nexec "$@"\n', { mode: 0o700 });
+      vi.stubEnv("VIBE_GATE", gate);
+      fakeVibe(`
+        import { existsSync, readFileSync } from "node:fs";
+        const argv = process.argv.slice(2);
+        const handoff = argv[argv.indexOf("--prompt-file") + 1].replace(/prompt$/, "api-key");
+        const env = Object.fromEntries(Object.entries(process.env).filter(([key]) =>
+          /^(VIBE_|H2A_CRED_|MISTRAL_API_KEY$|H2A_VIBE_ENV_FILE$|CLAUDE_CODE_SESSION_ID$)/i.test(key)));
+        console.log(JSON.stringify({ argv, env, handoff: existsSync(handoff), path: process.env.PATH,
+          bus: process.env.DBUS_SESSION_BUS_ADDRESS, runtime: process.env.XDG_RUNTIME_DIR,
+          claimHome: JSON.parse(readFileSync(".tmp/vibe-active/claim", "utf8")).keyringHome }));
+        console.error("Reading API keys from the system keyring");
+        console.log("DONE");
+      `);
+      const launch = await launchTracked({ ...fixture(), delegationEnv: {
+        HOME: "/fictional/caller", REMOTE_CLI_CONFIG_HOME: "/fictional/caller", VIBE_HOME: "/fictional/poison",
+        DBUS_SESSION_BUS_ADDRESS: "unix:abstract=caller",
+      } }, authorize);
+      if (launch.state !== "started") throw new Error(launch.error);
+      expect(await receipt(launch.result.path)).toMatchObject({ state: "done", resumes: 0 });
+      const out = readFileSync(launch.logs.path, "utf8");
+      const seen = JSON.parse(out.split("\n")[0]!);
+      expect(seen).toMatchObject({
+        env: { VIBE_HOME: home, VIBE_TOKEN_STORE: "keyring", VIBE_EXPERIMENTAL_SHARED_APP_SERVER: "0", VIBE_GATE: gate },
+        claimHome: home, bus: "unix:abstract=fixture-user-bus", runtime: process.env.XDG_RUNTIME_DIR, handoff: false,
+      });
+      expect(Object.keys(seen.env).sort()).toEqual(["VIBE_EXPERIMENTAL_SHARED_APP_SERVER", "VIBE_GATE", "VIBE_HOME", "VIBE_TOKEN_STORE"]);
+      expect(seen.path).not.toContain("vibe-shim");
+      expect(readFileSync(launch.logs.stderr, "utf8")).toBe("");
+      for (const value of [out, JSON.stringify(launch), readFileSync(launch.result.path, "utf8")]) expect(value).not.toContain(canary);
+      expect(existsSync(join(launch.result.path, "..", "api-key"))).toBe(false);
+    });
+
+    it.each(["closes", "reopens"])("completes when the gate %s fd 3", async operation => {
+      writeSettings();
+      const gate = join(station, "gate");
+      const lock = join(station, "gate-lock");
+      const redirect = operation === "closes" ? "exec 3>&-" : `exec 3>"${lock}"\nprintf 'locked\\n' >&3`;
+      writeFileSync(gate, `#!/bin/sh\n[ "$1" = vibe ] || exit 2\n${redirect}\nexec "$@"\n`, { mode: 0o700 });
+      vi.stubEnv("VIBE_GATE", gate);
+      fakeVibe('console.log("DONE");');
+      const launch = await launchTracked(fixture(), authorize);
+      if (launch.state !== "started") throw new Error(launch.error);
+      expect(await receipt(launch.result.path)).toMatchObject({ state: "done", exitCode: 0, attempts: [{ markerFound: true }] });
+      expect(readFileSync(launch.logs.path, "utf8")).toBe("DONE\n");
+      expect(existsSync(join(launch.result.path, "..", "vibe-shim"))).toBe(false);
+      if (operation === "reopens") expect(readFileSync(lock, "utf8")).toBe("locked\n");
+    });
+
+    it("refuses a missing service bus before spawning", async () => {
+      writeSettings();
+      vi.stubEnv("DBUS_SESSION_BUS_ADDRESS", `unix:path=${join(station, "missing-bus")}`);
+      expect(await launchTracked(fixture(), authorize)).toMatchObject({
+        state: "not-started", code: "vibe-keyring-unavailable", error: expect.stringContaining("Vibe folder .vibe-test"),
+      });
+      expect(existsSync(join(lane, ".h2a", "runs"))).toBe(false);
+    });
+
+    it.each([
+      ["vibe-keyring-unavailable", "Error: The system keyring is locked", 1],
+      ["vibe-login-required", "Missing MISTRAL_API_KEY environment variable for mistral provider", 1],
+      ["vibe-login-required", '{"code":"sign_in_expired"}', 0],
+      ["vibe-quota-exhausted", '{"reason":"usage_limit"}', 0],
+      ["vibe-quota-exhausted", '{"code":"model_billing_denied"}', 0],
+      ["vibe-quota-exhausted", "HTTP 402 Payment Required", 0],
+      ["vibe-unverified-failure", "HTTP 429 Too Many Requests", 0],
+      ["vibe-unverified-failure", "Unknown provider failure", 1],
+    ] as const)("classifies %s from %s without persisting stderr or resuming", async (code, diagnostic, exitCode) => {
+      writeSettings();
+      const split = Math.floor(diagnostic.length / 2);
+      fakeVibe(`
+        console.log("Working.");
+        process.stderr.write("x".repeat(20000) + "\\n" + ${JSON.stringify(diagnostic.slice(0, split))});
+        setTimeout(() => {
+          process.stderr.write(${JSON.stringify(diagnostic.slice(split) + "\n" + canary + "\n")});
+          process.exitCode = ${exitCode};
+        }, 30);
+      `);
+      const launch = await launchTracked(fixture(), authorize);
+      if (launch.state !== "started") throw new Error(launch.error);
+      expect(await receipt(launch.result.path)).toMatchObject({
+        state: "failed", code, exitCode, retrySafe: false, resumes: 0,
+        error: expect.stringContaining("Vibe folder .vibe-test"),
+        attempts: [{ mode: "initial", exitCode }],
+      });
+      expect(readFileSync(launch.logs.stderr, "utf8")).toBe("");
+      expect(readFileSync(launch.result.path, "utf8")).not.toContain(canary);
+    });
+
+    it("spawns once when Vibe exits zero without a marker after running out of allowance", async () => {
+      writeSettings();
+      const calls = join(root, "vibe-calls");
+      fakeVibe(`
+        import { appendFileSync } from "node:fs";
+        appendFileSync(${JSON.stringify(calls)}, "spawn\\n");
+        console.log("Working.");
+        console.error("You're out of Vibe allowance.");
+      `);
+      const launch = await launchTracked(fixture(), authorize);
+      if (launch.state !== "started") throw new Error(launch.error);
+      expect(await receipt(launch.result.path)).toMatchObject({
+        state: "failed", exitCode: 0, code: "vibe-unverified-failure", retrySafe: false, maxResumes: 0, resumes: 0,
+        error: expect.stringContaining("Exhausted quota is one possible cause"),
+        attempts: [{ mode: "initial", markerFound: false }],
+      });
+      expect(readFileSync(calls, "utf8")).toBe("spawn\n");
+      expect(readFileSync(launch.logs.stderr, "utf8")).toBe("");
+    });
+
+    it("resolves the policy from the passwd home despite caller overrides", () => {
+      writeSettings();
+      const other = join(station, "elsewhere");
+      const otherConfig = join(other, ".config", "sentropic", "h2a");
+      mkdirSync(otherConfig, { recursive: true, mode: 0o700 });
+      writeFileSync(join(otherConfig, "vibe-keyring.json"), JSON.stringify({ home: other }), { mode: 0o600 });
+      vi.stubEnv("HOME", other);
+      vi.stubEnv("REMOTE_CLI_CONFIG_HOME", other);
+      expect(loadVibeKeyringHome()).toBe(home);
+      rmSync(settings);
+      expect(loadVibeKeyringHome()).toBeUndefined();
+    });
+
+    it("keeps launch, gate, stall and time limit diagnostics in keyring mode", async () => {
+      writeSettings();
+      const name = join(lane, ".h2a", "runs", "fixture");
+      mkdirSync(name, { recursive: true });
+      expect(await launchTracked(fixture(), authorize)).toMatchObject({ state: "not-started", code: "vibe-headless-refused",
+        error: "Vibe headless name already exists in this worktree; choose a new name" });
+      const active = join(lane, ".tmp", "vibe-active");
+      mkdirSync(active);
+      expect(await launchTracked(fixture(), authorize)).toMatchObject({ state: "not-started", code: "vibe-headless-refused",
+        error: "This worktree already has a Vibe run reservation in .tmp/vibe-active" });
+      rmSync(active, { recursive: true });
+      const gate = join(root, "gate");
+      vi.stubEnv("VIBE_GATE", gate);
+      expect(await launchTracked(fixture(), authorize)).toMatchObject({ state: "not-started", code: "vibe-headless-refused",
+        error: "the configured Vibe gate is not an executable file" });
+      fakeVibe(`
+        console.error("HTTP 402 Payment Required");
+        setInterval(() => {}, 10_000);
+      `);
+      writeFileSync(gate, '#!/bin/sh\necho "HTTP 402 Payment Required" >&2\nexit 75\n', { mode: 0o700 });
+      const gated = await launchTracked(fixture(lane, "gated"), authorize);
+      if (gated.state !== "started") throw new Error(gated.error);
+      expect(await receipt(gated.result.path)).toMatchObject({ state: "failed", code: "vibe-gate-timeout",
+        error: "the Vibe fleet gate waited past its timeout (exit 75); Vibe was not started, wait for a lane to finish and launch again" });
+      vi.stubEnv("VIBE_GATE", undefined);
+      for (const [name, idleTimeoutMs, maxDurationMs, expected] of [
+        ["stall", 1_500, 30_000, { state: "stalled", code: "vibe-stalled", error: "Vibe stalled for 1500 ms with no CPU or output progress" }],
+        ["deadline", FIXTURE_IDLE_MS, 1_500, { state: "failed", code: "vibe-process-failed", error: "Vibe stopped: time-limit (maxDurationMs=1500)" }],
+      ] as const) {
+        const launch = await launchTracked({ ...fixture(lane, name), idleTimeoutMs, maxDurationMs }, authorize);
+        if (launch.state !== "started") throw new Error(launch.error);
+        expect(await receipt(launch.result.path)).toMatchObject(expected);
+      }
+    }, 20_000);
+
+    it("removes a legacy handoff when the policy appears before reservation proof fails", async () => {
+      fakeVibe('console.log("Should never run");');
+      configureSupervisor(configDirectory, `
+        import { rmSync, writeFileSync } from "node:fs";
+        writeFileSync(${JSON.stringify(settings)}, ${JSON.stringify(JSON.stringify({ home }))}, { mode: 0o600 });
+        rmSync(".tmp/vibe-active/claim");
+      `);
+      const launch = await launchTracked(fixture(), authorize);
+      if (launch.state !== "started") throw new Error(launch.error);
+      expect(await receipt(launch.result.path)).toMatchObject({
+        state: "failed", code: "vibe-process-failed", error: "Vibe headless supervisor requires a valid worktree reservation",
+      });
+      expect(existsSync(join(launch.result.path, "..", "api-key"))).toBe(false);
+      expect(existsSync(launch.logs.path)).toBe(false);
+    });
+
+    it("accepts a completion marker and zero exit after a transient 429", async () => {
+      writeSettings();
+      fakeVibe('console.error("HTTP 429 Too Many Requests"); console.log("DONE");');
+      const launch = await launchTracked(fixture(), authorize);
+      if (launch.state !== "started") throw new Error(launch.error);
+      expect(await receipt(launch.result.path)).toMatchObject({ state: "done", exitCode: 0, resumes: 0 });
+      expect(readFileSync(launch.logs.stderr, "utf8")).toBe("");
+    });
+
+    it("checks .env after a gate wait before spawning Vibe", async () => {
+      writeSettings();
+      const gate = join(root, "gate");
+      const waiting = join(root, "waiting");
+      const admitted = join(root, "admitted");
+      writeFileSync(gate, `#!/bin/sh\ntouch '${waiting}'\nwhile [ ! -e '${admitted}' ]; do sleep 0.05; done\nexec "$@"\n`, { mode: 0o700 });
+      vi.stubEnv("VIBE_GATE", gate);
+      fakeVibe('console.log("Should never run");');
+      const launch = await launchTracked(fixture(), authorize);
+      if (launch.state !== "started") throw new Error(launch.error);
+      try {
+        for (let attempt = 0; attempt < 160 && !existsSync(waiting); attempt++) await delay(25);
+        expect(existsSync(waiting)).toBe(true);
+        symlinkSync(join(station, "absent"), join(home, ".env"));
+      } finally { writeFileSync(admitted, ""); }
+      expect(await receipt(launch.result.path)).toMatchObject({ state: "failed", code: "vibe-unverified-failure",
+        error: "Vibe folder .vibe-test. Verify that .env is absent before launching with the system keyring." });
+      expect(readFileSync(launch.logs.path, "utf8")).toBe("");
+    });
+
+    it("keeps the inherited credential pointer outside the Vibe denylist", async () => {
+      writeSettings();
+      vi.stubEnv("H2A_CRED_ENV_FILE", "/fictional/h2a-credential-pointer");
+      fakeVibe('console.log(process.env.H2A_CRED_ENV_FILE); console.log("DONE");');
+      const launch = await launchTracked(fixture(), authorize);
+      if (launch.state !== "started") throw new Error(launch.error);
+      expect(await receipt(launch.result.path)).toMatchObject({ state: "done" });
+      expect(readFileSync(launch.logs.path, "utf8")).toBe("/fictional/h2a-credential-pointer\nDONE\n");
+    });
+
+    it("keeps legacy key launches when the caller config path cannot be traversed", async () => {
+      const blocked = join(root, "config-home-file");
+      writeFileSync(blocked, "");
+      vi.stubEnv("REMOTE_CLI_CONFIG_HOME", blocked);
+      configureSupervisor(blocked);
+      expect(loadVibeKeyringHome()).toBeUndefined();
+      expect(loadVibeKeyringHome(false, blocked)).toBeUndefined();
+      fakeVibe('if (process.env.MISTRAL_API_KEY === "fictitious-launch-key") console.log("DONE");');
+      const launch = await launchTracked(fixture(), authorize);
+      if (launch.state !== "started") throw new Error(launch.error);
+      expect(await receipt(launch.result.path)).toMatchObject({ state: "done" });
+    });
+
+    it("refuses structured and delegate launch guards whenever the file exists", async () => {
+      writeSettings({});
+      expect(assertVibeKeyringSupervised).toThrow(/requires a supervised headless launch/);
+      const resultPath = join(station, "delegate-result");
+      const outputPath = join(station, "delegate-output");
+      expect(() => headlessCommand("vibe", "fake-vibe", [], resultPath, outputPath, ""))
+        .toThrow(/requires a supervised headless launch/);
+      const wrapper = supervisorEntrypoint;
+      const result = spawnSync(process.execPath, [wrapper, "--delegate", resultPath, outputPath, "", "fake-vibe"], {
+        cwd: lane, stdio: "pipe", timeout: 5_000,
+      });
+      expect(result.status).toBe(1);
+      expect(await receipt(resultPath)).toMatchObject({ state: "failed", code: "vibe-unverified-failure", retrySafe: false });
+      expect(existsSync(outputPath)).toBe(false);
+    });
+  });
 
   it("refuses main, a plain directory, MCP-enabled and attached launches before creating output", async () => {
     for (const [run, message] of [
@@ -439,7 +833,7 @@ describe.runIf(process.platform === "linux")("delegated Vibe headless", () => {
       process.stdout.write(JSON.stringify({ stampedByParent: claim.supervisor === process.ppid,
         alive: claim.supervisor > 1, holder: claim.holder }));
     `);
-    execFileSync(process.execPath, [fileURLToPath(new URL("../dist/vibe-headless.js", import.meta.url)),
+    execFileSync(process.execPath, [supervisorEntrypoint,
       directory, "1000", "5000", claim], {
       cwd: lane, stdio: "pipe", timeout: 15_000,
       env: { ...process.env, MISTRAL_API_KEY: "fictitious-key", TMPDIR: join(lane, ".tmp"),
@@ -463,7 +857,7 @@ describe.runIf(process.platform === "linux")("delegated Vibe headless", () => {
     writeFileSync(join(active, "claim"), foreign);
     const handed = JSON.stringify({ lane, main: checkout, holder: process.pid,
       token: "e".repeat(32), delegation: { depth: 1 } });
-    execFileSync(process.execPath, [fileURLToPath(new URL("../dist/vibe-headless.js", import.meta.url)),
+    execFileSync(process.execPath, [supervisorEntrypoint,
       directory, "1000", "5000", handed], {
       cwd: lane, stdio: "pipe", timeout: 15_000,
       env: { ...process.env, MISTRAL_API_KEY: "fictitious-key" },
@@ -487,7 +881,7 @@ describe.runIf(process.platform === "linux")("delegated Vibe headless", () => {
       token: "f".repeat(32), delegation: { depth: 1 } });
     writeFileSync(join(active, "claim"), claim);
     fakeVibe("console.log('cleanup throws');");
-    expect(() => execFileSync(process.execPath, [fileURLToPath(new URL("../dist/vibe-headless.js", import.meta.url)),
+    expect(() => execFileSync(process.execPath, [supervisorEntrypoint,
       directory, "1000", "5000", claim], {
       cwd: lane, stdio: "pipe", timeout: 15_000,
       env: { ...process.env, MISTRAL_API_KEY: "fictitious-key", TMPDIR: join(lane, ".tmp"),
@@ -868,7 +1262,7 @@ exec "$@"
       writeFileSync(join(active, "claim"), claim);
       // A supervisor launched directly inherits the key and finds no private
       // file: the gate shim can only see it if the supervisor writes it first.
-      execFileSync(process.execPath, [fileURLToPath(new URL("../dist/vibe-headless.js", import.meta.url)),
+      execFileSync(process.execPath, [supervisorEntrypoint,
         directory, "1000", "5000", claim], {
         cwd: lane, stdio: "pipe", timeout: 15_000,
         env: { ...process.env, MISTRAL_API_KEY: secret, TMPDIR: temp, TMP: temp, TEMP: temp, VIBE_GATE: gate },
@@ -891,7 +1285,7 @@ exec "$@"
       const keyFile = join(directory, "api-key");
       if (status === "unreadable") mkdirSync(keyFile);
       if (status === "malformed") writeFileSync(keyFile, "");
-      execFileSync(process.execPath, [fileURLToPath(new URL("../dist/vibe-headless.js", import.meta.url)),
+      execFileSync(process.execPath, [supervisorEntrypoint,
         directory, "1000", "5000", claim], {
         cwd: lane, env: { ...process.env, MISTRAL_API_KEY: undefined }, stdio: "pipe", timeout: 15_000,
       });
@@ -936,7 +1330,7 @@ exec "$@"
     // A stale pending receipt makes the supervisor's atomic publish fail:
     // the run must still not wedge the worktree behind it (#767).
     writeFileSync(join(directory, "result.json.pending"), "");
-    expect(() => execFileSync(process.execPath, [fileURLToPath(new URL("../dist/vibe-headless.js", import.meta.url)),
+    expect(() => execFileSync(process.execPath, [supervisorEntrypoint,
       directory, "1000", "5000", claim], {
       cwd: lane, stdio: "pipe", timeout: 15_000,
       env: { ...process.env, MISTRAL_API_KEY: "fictitious-key", TMPDIR: temp, TMP: temp, TEMP: temp },
@@ -952,7 +1346,7 @@ exec "$@"
     const claim = JSON.stringify({ lane, main: checkout, holder: process.pid,
       token: "4".repeat(32), delegation: { depth: 0 } });
     writeFileSync(join(active, "claim"), claim);
-    execFileSync(process.execPath, [fileURLToPath(new URL("../dist/vibe-headless.js", import.meta.url)),
+    execFileSync(process.execPath, [supervisorEntrypoint,
       directory, "1000", "5000", claim], {
       cwd: lane, stdio: "pipe", timeout: 15_000,
       env: { ...process.env, MISTRAL_API_KEY: undefined },
@@ -1138,7 +1532,7 @@ exec "$@"
         { mode: 0o700 });
       const doneCmd = headlessCommand("vibe", fake, ["-p", "Fictitious delegate task"],
         join(dirDone, "result.json"), join(dirDone, "output.log"), "");
-      const doneRun = spawnSync(doneCmd[0]!, doneCmd.slice(1), { cwd: lane, encoding: "utf8" });
+      const doneRun = spawnSync(doneCmd[0]!, [supervisorEntrypoint, ...doneCmd.slice(2)], { cwd: lane, encoding: "utf8" });
       expect(doneRun.status).toBe(0);
       const calls = readFileSync(callsDone, "utf8").trim().split("\n").map(line => JSON.parse(line) as { argv: string[]; prompt: string });
       expect(calls).toHaveLength(2);
@@ -1161,7 +1555,7 @@ exec "$@"
         + `console.log('Still thinking...');\n`, { mode: 0o700 });
       const incCmd = headlessCommand("vibe", fake, [],
         join(dirIncomplete, "result.json"), join(dirIncomplete, "output.log"), promptFile);
-      const incRun = spawnSync(incCmd[0]!, incCmd.slice(1), { cwd: lane, encoding: "utf8" });
+      const incRun = spawnSync(incCmd[0]!, [supervisorEntrypoint, ...incCmd.slice(2)], { cwd: lane, encoding: "utf8" });
       expect(incRun.status).not.toBe(0);
       expect(existsSync(promptFile)).toBe(false);
       const incCalls = readFileSync(callsInc, "utf8").trim().split("\n").map(line => JSON.parse(line).argv as string[]);

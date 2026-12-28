@@ -17,6 +17,7 @@ import { spawn, spawnSync, type SpawnSyncOptions, type SpawnSyncOptionsWithStrin
 import { createHash, randomUUID } from "node:crypto";
 
 import { getTmuxProfileConfig } from "./config.js";
+import { assertVibeKeyringSupervised } from "./vibe-keyring.js";
 import { APPLICATION_ROLE_ENV } from "./native-terminal/application-facet.js";
 import {
   CALLER_SESSION_SCRUB_PRELUDE,
@@ -449,6 +450,7 @@ export function headlessCommand(
     return supervisor;
   }
   if (profile === "vibe") {
+    assertVibeKeyringSupervised();
     return [process.execPath, fileURLToPath(new URL("./vibe-headless.js", import.meta.url)),
       "--delegate", result, log, prompt, command, ...args];
   }

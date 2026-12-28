@@ -15,6 +15,12 @@ import { recordLane } from "./lane-journal.js";
 import {
   readyVibeGate, resolveVibeGate, vibeGateCommand, VIBE_GATE_ENV, VIBE_GATE_TIMEOUT_CODE, VIBE_GATE_TIMEOUT_EXIT,
 } from "./vibe-gate.js";
+import {
+  assertVibeKeyringSupervised, loadVibeKeyringHome, VIBE_ENV_FILE_ENV,
+  verifyVibeKeyringHome, vibeKeyringBus, vibeKeyringConfigured, vibeKeyringDiagnostic, VibeKeyringError,
+} from "./vibe-keyring.js";
+
+export { VIBE_ENV_FILE_ENV } from "./vibe-keyring.js";
 
 const DEFAULT_IDLE_MS = 120_000;
 /**
@@ -34,6 +40,10 @@ const MAX_DURATION_MS = 180 * 60_000;
 const KILL_GRACE_MS = 2_000;
 const FAILURE_CODE = "vibe-headless-refused";
 const VIBE_KEY_VAR = "MISTRAL_API_KEY";
+const MAX_STDERR_TAIL_BYTES = 16_384;
+const GATE_VIBE_READY = "ready";
+const GATE_DOTENV_REFUSED = "dotenv";
+const GATE_STATUS_WRITE_ERROR = "The Vibe gate shim could not write its private status file";
 /** Bound on proving a SIGKILLed Vibe process group is gone before teardown. */
 const GROUP_REAP_MS = 5_000;
 export const DEFAULT_VIBE_COMPLETION_MARKER = "DONE";
@@ -73,6 +83,7 @@ type VibeReservation = {
   readonly holder: number;
   readonly token: string;
   readonly delegation: { readonly depth: number };
+  readonly keyringHome?: string;
   /** Completion contract + fixed session identity for bounded intent-stop resume. */
   readonly guard?: VibeCompletionGuard;
   /** Supervisor pid, stamped by the supervisor itself once it proves the claim; reap liveness prefers it over `holder`. */
@@ -200,13 +211,26 @@ function vibeMaxDuration(value: number = DEFAULT_BUILD_DURATION_MS): number {
  * can compute the delegation verdict (which is per lane) BEFORE reserving
  * anything: the launcher and the supervisor both re-derive it, never trust it.
  */
-export function dedicatedRunWorktree(workspace: string): { lane: string; main: string } {
+function keepVibeEnvironmentName(key: string, keyring: boolean): boolean {
+  const upper = key.toUpperCase();
+  return upper !== VIBE_KEY_VAR && (!keyring ||
+    (upper !== VIBE_ENV_FILE_ENV &&
+      (!upper.startsWith("VIBE_") || key === VIBE_GATE_ENV)));
+}
+
+function inheritedVibeEnvironment(keyring: boolean): NodeJS.ProcessEnv {
+  return Object.fromEntries(Object.keys(process.env).filter(key => keepVibeEnvironmentName(key, keyring))
+    .map(key => [key, process.env[key]]));
+}
+
+export function dedicatedRunWorktree(workspace: string, keyring = false): { lane: string; main: string } {
   const refusal = "Vibe headless requires the root of a dedicated linked Git worktree outside the home directory itself and system temporary directories";
   try {
     const lane = realpathSync(workspace);
     if (!lstatSync(join(lane, ".git")).isFile() || lane === realpathSync(homedir()) ||
         /^\/(?:private\/)?(?:tmp|var\/tmp)(?:\/|$)/.test(lane)) throw new Error(refusal);
-    const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_") && key.toUpperCase() !== VIBE_KEY_VAR));
+    const env = inheritedVibeEnvironment(keyring);
+    for (const key of Object.keys(env)) if (key.startsWith("GIT_")) delete env[key];
     const listing = execFileSync("git", ["-C", lane, "worktree", "list", "--porcelain", "-z"], {
       env, encoding: "utf8", timeout: 5_000, stdio: ["ignore", "pipe", "ignore"],
     });
@@ -229,20 +253,15 @@ function localDirectory(parent: string, name: string): string {
   return path;
 }
 
-function buildEnvironment(lane: string, temp: string, depth: number): NodeJS.ProcessEnv {
-  const env = { ...process.env };
+function buildEnvironment(lane: string, temp: string, depth: number, keyringHome?: string): NodeJS.ProcessEnv {
+  const env = inheritedVibeEnvironment(keyringHome !== undefined);
   scrubCallerSessionEnv(env, "vibe");
-  // Keep the user's Vibe MCP environment/config (e.g. h2a MCP enabled via
-  // `h2a host setup --host vibe --write`). Only the API key is stripped here;
-  // the supervisor receives it through a private file (see supervise()).
-  for (const key of Object.keys(env)) {
-    if (key.toUpperCase() === VIBE_KEY_VAR) delete env[key];
-  }
+  if (keyringHome !== undefined) Object.assign(env, vibeKeyringBus(env, keyringHome), {
+    VIBE_HOME: keyringHome, VIBE_TOKEN_STORE: "keyring", VIBE_EXPERIMENTAL_SHARED_APP_SERVER: "0",
+  });
   return { ...env, PWD: lane, TMPDIR: temp, TMP: temp, TEMP: temp,
     H2A_SESSION_CLASS: "background", [DEPTH_ENV]: childDepthEnvValue(depth) };
 }
-
-export const VIBE_ENV_FILE_ENV = "H2A_VIBE_ENV_FILE";
 
 /** Remove every occurrence of a secret from text that may reach a log or an error. */
 export function scrubSecret(text: string, secret: string | undefined): string {
@@ -369,6 +388,21 @@ function executableOnPath(name: string, pathValue: string | undefined): string |
 
 const shellQuote = (value: string) => `'${value.replace(/'/g, "'\\''")}'`;
 
+function keyringGateShim(home: string, executable: string, path: string, statusPath: string): string {
+  const keyringModule = new URL("./vibe-keyring.js", import.meta.url).href;
+  const preflight = `
+    import { writeFileSync } from "node:fs";
+    import { assertVibeDotenvAbsent } from ${JSON.stringify(keyringModule)};
+    let status = ${JSON.stringify(GATE_VIBE_READY)};
+    try { assertVibeDotenvAbsent(${JSON.stringify(home)}); }
+    catch { status = ${JSON.stringify(GATE_DOTENV_REFUSED)}; process.exitCode = 1; }
+    try { writeFileSync(${JSON.stringify(statusPath)}, status, { mode: 0o600, flag: "wx" }); }
+    catch { console.error(${JSON.stringify(GATE_STATUS_WRITE_ERROR)}); process.exitCode = 1; }
+  `;
+  return `#!/bin/sh\n${shellQuote(process.execPath)} --input-type=module -e ${shellQuote(preflight)} || exit $?\n`
+    + `export PATH=${shellQuote(path)}\nexec ${shellQuote(executable)} "$@"\n`;
+}
+
 function readOptional(path: string): string | undefined {
   try { return readFileSync(path, "utf8"); }
   catch (error) {
@@ -399,11 +433,12 @@ function assertNoOccupant(lane: string, liveSessions: readonly string[]): void {
  * up would otherwise wedge the worktree forever: a claim whose holder is gone
  * is reaped once, then re-created with `wx` semantics.
  */
-function reserveWorktree(lane: string, main: string, temp: string, depth: number, guard?: VibeCompletionGuard): VibeReservation {
+function reserveWorktree(lane: string, main: string, temp: string, depth: number, guard: VibeCompletionGuard,
+  keyringHome: string | undefined): VibeReservation {
   const active = join(temp, "vibe-active");
   const claim = join(active, "claim");
   const reservation: VibeReservation = { lane, main, holder: process.pid, token: randomToken(), delegation: { depth },
-    ...(guard ? { guard } : {}) };
+    guard, ...(keyringHome === undefined ? {} : { keyringHome }) };
   try { mkdirSync(active, { mode: 0o700 }); }
   catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
@@ -436,10 +471,13 @@ function reserveWorktree(lane: string, main: string, temp: string, depth: number
 
 /** The token a supervisor was handed, when its serialized claim still parses. */
 function reservationToken(serialized: string): string | undefined {
-  try {
-    const token = (JSON.parse(serialized) as { token?: unknown }).token;
-    return typeof token === "string" && /^[0-9a-f]{32}$/.test(token) ? token : undefined;
-  } catch { return undefined; }
+  const token = parseReservation(serialized)?.token;
+  return typeof token === "string" && /^[0-9a-f]{32}$/.test(token) ? token : undefined;
+}
+
+function parseReservation(serialized: string): VibeReservation | undefined {
+  try { return JSON.parse(serialized) ?? undefined; }
+  catch { return undefined; }
 }
 
 /**
@@ -495,7 +533,8 @@ export function buildVibeHeadlessResumeArgs(promptFile: string, workspace: strin
     "--output", "streaming", "--time-limit", String(vibeTimeLimitSeconds(maxDurationMs))];
 }
 
-export async function launchVibeHeadless(run: VibeRun, authorize?: VibeDelegationCheck, onSpawn?: (pid: number) => void) {
+export async function launchVibeHeadless(run: VibeRun, authorize?: VibeDelegationCheck, onSpawn?: (pid: number) => void,
+  internal?: { configDirectory: string; supervisorEntrypoint: string }) {
   let apiKey: string | undefined;
   let runDir: string | undefined;
   let reserved: string | undefined;
@@ -512,27 +551,33 @@ export async function launchVibeHeadless(run: VibeRun, authorize?: VibeDelegatio
     const maxDurationMs = vibeMaxDuration(run.maxDurationMs);
     const completionMarker = vibeCompletionMarker(run.completionMarker);
     const maxResumes = vibeMaxResumes(run.maxResumes);
-    const { lane, main } = dedicatedRunWorktree(run.workspace);
+    const keyringConfigured = vibeKeyringConfigured(internal?.configDirectory);
+    const { lane, main } = dedicatedRunWorktree(run.workspace, keyringConfigured);
     authorize(lane, main);
+    const keyringHome = loadVibeKeyringHome([process.env[VIBE_ENV_FILE_ENV], run.delegationEnv?.[VIBE_ENV_FILE_ENV], run.envFile]
+      .some(pointer => Boolean(pointer?.trim())), internal?.configDirectory);
     // An occupied worktree is refused before anything is created, so a refusal
     // leaves no partial run tree behind.
     assertNoOccupant(lane, run.liveSessions?.(lane) ?? []);
     // A gate configured but not executable refuses here, before anything exists.
     // Only the validated absolute path travels: the supervisor resolves its own
     // env against the lane's cwd, not the launcher's.
-    const configured = resolveVibeGate(run.delegationEnv ?? process.env);
+    const configured = resolveVibeGate(keyringHome === undefined ? run.delegationEnv ?? process.env : {
+      ...inheritedVibeEnvironment(true), [VIBE_GATE_ENV]: run.delegationEnv?.[VIBE_GATE_ENV] ?? process.env[VIBE_GATE_ENV],
+    });
     const gate = configured === undefined ? undefined : readyVibeGate(configured);
     if (gate?.reason) throw new Error(gate.reason);
     const gatePath = gate?.path;
-    apiKey = resolveVibeApiKey(process.env, run.delegationEnv ?? process.env, run.envFile);
+    if (keyringHome === undefined) apiKey = resolveVibeApiKey(process.env, run.delegationEnv ?? process.env, run.envFile);
+    const env = buildEnvironment(lane, join(lane, ".tmp"), depth, keyringHome);
     const temp = localDirectory(lane, ".tmp");
     const runs = localDirectory(localDirectory(lane, ".h2a"), "runs");
     const directory = join(runs, run.name);
     const promptFile = join(directory, "prompt");
     const sessionId = randomUUID();
-    const guard: VibeCompletionGuard = { sessionId, completionMarker, maxResumes };
+    const guard: VibeCompletionGuard = { sessionId, completionMarker, maxResumes: keyringHome === undefined ? maxResumes : 0 };
     const args = buildVibeHeadlessArgs(promptFile, lane, run.model, run.effort, maxDurationMs, sessionId);
-    const reservation = reserveWorktree(lane, main, temp, depth, guard);
+    const reservation = reserveWorktree(lane, main, temp, depth, guard, keyringHome);
     reserved = join(temp, "vibe-active");
     reservedToken = reservation.token;
     // Exclusive name reservation shared by MCP and CLI. A prior receipt is immutable.
@@ -540,11 +585,11 @@ export async function launchVibeHeadless(run: VibeRun, authorize?: VibeDelegatio
     runDir = directory;
     writeFileSync(promptFile, initialPromptWithMarker(run.prompt, completionMarker), { mode: 0o600, flag: "wx" });
     // The key reaches the supervisor through this private file only.
-    writeFileSync(join(directory, "api-key"), apiKey, { mode: 0o600, flag: "wx" });
-    const child = spawn(process.execPath, [fileURLToPath(import.meta.url), directory, String(idleMs),
+    if (apiKey !== undefined) writeFileSync(join(directory, "api-key"), apiKey, { mode: 0o600, flag: "wx" });
+    const child = spawn(process.execPath, [internal?.supervisorEntrypoint ?? fileURLToPath(import.meta.url), directory, String(idleMs),
       String(maxDurationMs), JSON.stringify(reservation), ...args], {
       cwd: lane, detached: true, stdio: "ignore",
-      env: { ...buildEnvironment(lane, temp, depth), H2A_LANE_CONDUCTOR: run.delegation?.delegatorInstance ?? process.env.H2A_LANE_CONDUCTOR,
+      env: { ...env, H2A_LANE_CONDUCTOR: run.delegation?.delegatorInstance ?? process.env.H2A_LANE_CONDUCTOR,
         ...(gatePath === undefined ? {} : { [VIBE_GATE_ENV]: gatePath }) },
     });
     const pid = await new Promise<number>((resolvePid, reject) => {
@@ -567,11 +612,12 @@ export async function launchVibeHeadless(run: VibeRun, authorize?: VibeDelegatio
     // Same token-checked release as every other path: never remove another launch's claim.
     if (reserved && reservedToken) releaseReservation(reserved, reservedToken);
     if (runDir) rmSync(runDir, { recursive: true, force: true });
+    const keyringError = error instanceof VibeKeyringError ? error : undefined;
     const raw = (error as NodeJS.ErrnoException).code === "EEXIST"
       ? "Vibe headless name already exists in this worktree; choose a new name" : (error as Error).message;
     // A spawn failure can echo the rejected value; the key never rides along.
-    const message = scrubSecret(raw, apiKey);
-    return { kind: "h2a.run.failure", version: 1, state: "not-started", code: FAILURE_CODE,
+    const message = keyringError?.message ?? scrubSecret(raw, apiKey);
+    return { kind: "h2a.run.failure", version: 1, state: "not-started", code: keyringError?.code ?? FAILURE_CODE,
       launchId: run.name, error: message, retrySafe: false } as const;
   }
 }
@@ -620,23 +666,22 @@ export async function reapVibeGroup(group: number | undefined, deps: {
  * the same workspace guard, the same claim identity and a run directory that
  * belongs to the lane it claims to supervise.
  */
-function proveReservation(directory: string, serialized: string): {
-  lane: string; main: string; active: string; token: string; guard?: VibeCompletionGuard;
+function proveReservation(directory: string, reservation: VibeReservation | undefined, keyringConfigured: boolean): {
+  lane: string; main: string; active: string; token: string; depth: number; guard?: VibeCompletionGuard; keyringHome?: string;
 } {
   const refusal = "Vibe headless supervisor requires a valid worktree reservation";
-  let reservation: VibeReservation;
-  try { reservation = JSON.parse(serialized) as VibeReservation; }
-  catch { throw new Error(refusal); }
   const lane = realpathSync(process.cwd());
-  if (reservation.lane !== lane || !/^[0-9a-f]{32}$/.test(reservation.token ?? "") ||
+  if (!reservation || reservation.lane !== lane || !/^[0-9a-f]{32}$/.test(reservation.token ?? "") ||
       !Number.isSafeInteger(reservation.holder) || reservation.holder <= 1) throw new Error(refusal);
-  const { lane: provenLane, main } = dedicatedRunWorktree(lane);
+  const { lane: provenLane, main } = dedicatedRunWorktree(lane, reservation.keyringHome !== undefined || keyringConfigured);
   if (provenLane !== lane || main !== reservation.main) throw new Error(refusal);
   const active = join(lane, ".tmp", "vibe-active");
   let claim: VibeReservation & { claimedAt?: number };
   try { claim = JSON.parse(readFileSync(join(active, "claim"), "utf8")); }
   catch { throw new Error(refusal); }
-  if (claim.token !== reservation.token || claim.holder !== reservation.holder || claim.lane !== lane || claim.main !== main) {
+  if (claim.token !== reservation.token || claim.holder !== reservation.holder || claim.lane !== lane || claim.main !== main ||
+      claim.keyringHome !== reservation.keyringHome ||
+      (claim.keyringHome !== undefined && typeof claim.keyringHome !== "string")) {
     throw new Error(refusal);
   }
   // Re-check the delegation proof the launcher recorded: a direct invocation can
@@ -654,7 +699,8 @@ function proveReservation(directory: string, serialized: string): {
   }
   const runs = join(lane, ".h2a", "runs");
   if (dirname(directory) !== runs) throw new Error(refusal);
-  return { lane, main, active, token: reservation.token, ...(guard ? { guard } : {}) };
+  return { lane, main, active, token: reservation.token, depth: delegation.depth, ...(guard ? { guard } : {}),
+    ...(claim.keyringHome === undefined ? {} : { keyringHome: claim.keyringHome }) };
 }
 
 type GuardedRunOutcome = {
@@ -662,6 +708,7 @@ type GuardedRunOutcome = {
   exitCode: number | null;
   signal: NodeJS.Signals | null;
   error: string | undefined;
+  code?: VibeKeyringError["code"];
   gateRebuffed: boolean;
   attempts: VibeAttemptRecord[];
 };
@@ -676,18 +723,23 @@ async function runGuardedVibeAttempts(opts: {
   idleMs: number;
   maxDurationMs: number;
   gate: string | undefined;
+  gateStatusPath?: string | undefined;
   guard: VibeCompletionGuard | undefined;
   apiKey: string | undefined;
+  keyringHome?: string;
+  configDirectory?: string | undefined;
   childEnv: NodeJS.ProcessEnv;
   getInterrupted: () => boolean;
   setInterrupt: (fn: (() => void) | undefined) => void;
 }): Promise<GuardedRunOutcome> {
   const { stdoutFd, stderrFd, resumePromptFile, workdir, command, initialArgs,
-    idleMs, maxDurationMs, gate, guard, apiKey, childEnv, getInterrupted, setInterrupt } = opts;
+    idleMs, maxDurationMs, gate, gateStatusPath, guard, apiKey, keyringHome, configDirectory, childEnv,
+    getInterrupted, setInterrupt } = opts;
   let state: GuardedRunOutcome["state"] = "failed";
   let exitCode: number | null = null;
   let signal: NodeJS.Signals | null = null;
   let error: string | undefined;
+  let keyringFailure: VibeKeyringError | undefined;
   let gateRebuffed = false;
   let groupGone = true;
   const attempts: VibeAttemptRecord[] = [];
@@ -701,7 +753,7 @@ async function runGuardedVibeAttempts(opts: {
     stopReason ??= "time-limit";
     activeInterrupt?.();
   }, maxDurationMs);
-  const maxAttempts = guard ? guard.maxResumes + 1 : 1;
+  const maxAttempts = guard && keyringHome === undefined ? guard.maxResumes + 1 : 1;
   try {
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
       if (stopReason || getInterrupted()) {
@@ -723,11 +775,26 @@ async function runGuardedVibeAttempts(opts: {
           buildVibeHeadlessResumeArgs(resumePromptFile, workdir, guard.sessionId, remainingMs));
       }
       const outWriter = scrubbedWriter(stdoutFd, apiKey);
-      const errWriter = scrubbedWriter(stderrFd, apiKey);
+      const errWriter = keyringHome === undefined ? scrubbedWriter(stderrFd, apiKey) : undefined;
+      let stderrTail = Buffer.alloc(0);
+      let stderrBytes = 0;
+      if (keyringHome !== undefined) {
+        verifyVibeKeyringHome(keyringHome, configDirectory);
+        vibeKeyringBus(childEnv, keyringHome);
+      }
+      if (gateStatusPath !== undefined) rmSync(gateStatusPath, { force: true });
       const child = spawn(attemptWrapped.command, [...attemptWrapped.args],
         { detached: true, stdio: ["ignore", "pipe", "pipe"], env: childEnv });
       child.stdout!.on("data", (chunk: Buffer) => outWriter.write(chunk));
-      child.stderr!.on("data", (chunk: Buffer) => errWriter.write(chunk));
+      child.stderr!.on("data", (chunk: Buffer) => {
+        if (errWriter) errWriter.write(chunk);
+        else {
+          stderrBytes += chunk.length;
+          const recent = chunk.subarray(Math.max(0, chunk.length - MAX_STDERR_TAIL_BYTES));
+          const retained = stderrTail.subarray(Math.max(0, stderrTail.length + recent.length - MAX_STDERR_TAIL_BYTES));
+          stderrTail = Buffer.concat([retained, recent]);
+        }
+      });
       const killGroup = (sig: NodeJS.Signals) => {
         if (!child.pid) return;
         try { process.kill(-child.pid, sig); }
@@ -749,7 +816,7 @@ async function runGuardedVibeAttempts(opts: {
       const isStalled = createVibeIdleWatchdog(idleMs);
       const watchdog = setInterval(() => {
         if (!child.pid || stopReason) return;
-        const bytes = fstatSync(stdoutFd).size + fstatSync(stderrFd).size;
+        const bytes = fstatSync(stdoutFd).size + fstatSync(stderrFd).size + stderrBytes;
         const cpu = readProcessTreeCpuMs(child.pid, procReaderDeps(child.pid));
         if (isStalled(performance.now(), cpu, bytes)) stop("stalled");
       }, Math.min(1_000, Math.floor(idleMs / 4)));
@@ -760,7 +827,7 @@ async function runGuardedVibeAttempts(opts: {
         });
       } finally {
         outWriter.flush();
-        errWriter.flush();
+        errWriter?.flush();
         clearInterval(watchdog);
         clearTimeout(escalation);
         escalation = undefined;
@@ -785,20 +852,44 @@ async function runGuardedVibeAttempts(opts: {
         break;
       }
       if (stopReason) { error = `Vibe stopped: ${stopReason}`; break; }
-      if (gate !== undefined && exitCode === VIBE_GATE_TIMEOUT_EXIT) {
+      let gateStatus: string | undefined;
+      if (gateStatusPath !== undefined) {
+        if (exitCode === 1 && stderrTail.toString("utf8").includes(GATE_STATUS_WRITE_ERROR)) {
+          error = GATE_STATUS_WRITE_ERROR;
+          break;
+        }
+        try { gateStatus = readOptional(gateStatusPath); }
+        catch { error = "The Vibe gate shim's private status file could not be read"; break; }
+      }
+      if (gate !== undefined && gateStatus !== GATE_VIBE_READY && exitCode === VIBE_GATE_TIMEOUT_EXIT) {
         gateRebuffed = true;
         error = `the Vibe fleet gate waited past its timeout (exit ${exitCode}); Vibe was not started, wait for a lane to finish and launch again`;
         break;
       }
-      if (exitCode !== 0) { error = `Vibe exited with ${signal ?? `code ${exitCode}`}`; break; }
+      if (keyringHome === undefined && exitCode !== 0) { error = `Vibe exited with ${signal ?? `code ${exitCode}`}`; break; }
       if (!groupGone) { error = `Vibe child process group did not exit within ${GROUP_REAP_MS} ms after SIGKILL`; break; }
+      if (keyringHome !== undefined) {
+        if (gateStatus === GATE_DOTENV_REFUSED) {
+          keyringFailure = new VibeKeyringError("vibe-unverified-failure", keyringHome,
+            "Verify that .env is absent before launching with the system keyring.");
+          break;
+        }
+        if (gateStatusPath === undefined || gateStatus === GATE_VIBE_READY) {
+          if (exitCode === 0 && (guard ? markerFound : fstatSync(stdoutFd).size > 0)) state = "done";
+          else keyringFailure = vibeKeyringDiagnostic(stderrTail.toString("utf8"), keyringHome) ??
+            new VibeKeyringError("vibe-unverified-failure", keyringHome);
+          break;
+        }
+        error = `The Vibe gate shim did not report a valid private status (exited with ${signal ?? `code ${exitCode}`})`;
+        break;
+      }
       if (!guard) {
         if (fstatSync(stdoutFd).size === 0) error = "Vibe exited successfully without output";
         else state = "done";
         break;
       }
       if (markerFound) { state = "done"; break; }
-      if (attempt < guard.maxResumes && performance.now() < deadline) {
+      if (attempt + 1 < maxAttempts && performance.now() < deadline) {
         writeSync(stderrFd, scrubSecret(`[h2a] vibe-headless: attempt ${attempt + 1}/${maxAttempts} (session ${guard.sessionId}) `
           + `exited 0 without completion marker "${guard.completionMarker}"; resuming session `
           + `(retry ${attempt + 1}/${guard.maxResumes})\n`, apiKey));
@@ -813,7 +904,10 @@ async function runGuardedVibeAttempts(opts: {
     clearTimeout(wallTimer);
     clearTimeout(escalation);
   }
-  return { state, exitCode, signal, error, gateRebuffed, attempts };
+  return {
+    state, exitCode, signal, error: keyringFailure?.message ?? error, gateRebuffed, attempts,
+    ...(keyringFailure ? { code: keyringFailure.code } : {}),
+  };
 }
 
 function writeVibeReceipt(finalPath: string, outcome: GuardedRunOutcome, idleMs: number, maxDurationMs: number,
@@ -825,8 +919,8 @@ function writeVibeReceipt(finalPath: string, outcome: GuardedRunOutcome, idleMs:
     ...(guard ? { sessionId: guard.sessionId, completionMarker: guard.completionMarker,
       maxResumes: guard.maxResumes, resumes: Math.max(0, outcome.attempts.length - 1), attempts: outcome.attempts } : {}),
     ...(outcome.error ? { error: outcome.error,
-      code: outcome.gateRebuffed ? VIBE_GATE_TIMEOUT_CODE : outcome.state === "stalled" ? "vibe-stalled"
-        : outcome.state === "incomplete" ? "vibe-incomplete" : "vibe-process-failed",
+      code: outcome.code ?? (outcome.gateRebuffed ? VIBE_GATE_TIMEOUT_CODE : outcome.state === "stalled" ? "vibe-stalled"
+        : outcome.state === "incomplete" ? "vibe-incomplete" : "vibe-process-failed"),
       retrySafe: false } : {}) })}\n`,
   { mode: 0o600, flag: "wx" });
   beforeRename?.();
@@ -850,7 +944,7 @@ function extractDelegatePrompt(promptFile: string, args: readonly string[]): { p
 }
 
 async function superviseDelegate(resultPath: string, stdoutPath: string, promptFile: string,
-  command: string, args: string[]): Promise<void> {
+  command: string, args: string[], configDirectory?: string): Promise<void> {
   const directory = dirname(resultPath);
   const stderrPath = join(directory, "stderr.log");
   const resumePromptFile = join(directory, "resume-prompt");
@@ -862,7 +956,7 @@ async function superviseDelegate(resultPath: string, stdoutPath: string, promptF
     completionMarker: DEFAULT_VIBE_COMPLETION_MARKER,
     maxResumes: DEFAULT_VIBE_MAX_RESUMES,
   };
-  const apiKey = process.env[VIBE_KEY_VAR]?.trim() || undefined;
+  let apiKey: string | undefined;
   let outcome: GuardedRunOutcome = { state: "failed", exitCode: null, signal: null,
     error: undefined, gateRebuffed: false, attempts: [] };
   let stdoutFd: number | undefined;
@@ -873,6 +967,8 @@ async function superviseDelegate(resultPath: string, stdoutPath: string, promptF
   process.on("SIGTERM", onSignal);
   process.on("SIGINT", onSignal);
   try {
+    assertVibeKeyringSupervised(configDirectory);
+    apiKey = process.env[VIBE_KEY_VAR]?.trim() || undefined;
     const { prompt, extraArgs } = extractDelegatePrompt(promptFile, args);
     assertAgentLaunchPrompt(prompt);
     writeFileSync(initialPromptFile, initialPromptWithMarker(prompt, guard.completionMarker), { mode: 0o600 });
@@ -886,6 +982,7 @@ async function superviseDelegate(resultPath: string, stdoutPath: string, promptF
     });
   } catch (cause) {
     outcome.error = scrubSecret((cause as Error).message, apiKey);
+    if (cause instanceof VibeKeyringError) outcome.code = cause.code;
   } finally {
     if (stdoutFd !== undefined) closeSync(stdoutFd);
     if (stderrFd !== undefined) closeSync(stderrFd);
@@ -903,7 +1000,8 @@ async function superviseDelegate(resultPath: string, stdoutPath: string, promptF
   }
 }
 
-async function supervise(directory: string, idleMs: number, maxDurationMs: number, serialized: string, args: string[]): Promise<void> {
+async function supervise(directory: string, idleMs: number, maxDurationMs: number, serialized: string, args: string[],
+  configDirectory?: string): Promise<void> {
   const stdout = join(directory, "output.log");
   const stderr = join(directory, "stderr.log");
   const resumePromptFile = join(directory, "resume-prompt");
@@ -943,54 +1041,66 @@ async function supervise(directory: string, idleMs: number, maxDurationMs: numbe
   process.on("SIGTERM", onSignal);
   process.on("SIGINT", onSignal);
   try {
-    // Scrub the key from this environment before any auxiliary command can inherit it.
-    const fromEnvironment = Object.keys(process.env).filter(key => key.toUpperCase() === VIBE_KEY_VAR)
-      .map(key => { const value = process.env[key]; delete process.env[key]; return value; }).find(value => value !== undefined);
-    const proven = proveReservation(directory, serialized);
+    const keyringConfigured = vibeKeyringConfigured(configDirectory);
+    const reservation = parseReservation(serialized);
+    const proven = proveReservation(directory, reservation, keyringConfigured);
     active = proven.active;
     token = proven.token;
     guard = proven.guard;
+    const keyringHome = verifyVibeKeyringHome(proven.keyringHome, configDirectory);
     // The supervisor owns `.tmp/vibe-active` now: it publishes the liveness the next launch reaps on.
     stampSupervisor(proven.active, proven.token);
-    const key = readKeyFile(keyFile) ?? fromEnvironment;
-    if (key === undefined) throw new Error(`${VIBE_KEY_VAR} is missing from the private handoff file`);
-    apiKey = validApiKey(key);
-    // The gate's shim can only inject the key from this private file, so a key
-    // inherited from the environment is materialized here before the gate
-    // starts; `wx` leaves a file the launcher already wrote untouched.
-    try { writeFileSync(keyFile, apiKey, { mode: 0o600, flag: "wx" }); }
-    catch (writeError) { if ((writeError as NodeJS.ErrnoException).code !== "EEXIST") throw writeError; }
+    if (keyringHome === undefined) {
+      const fromEnvironment = Object.keys(process.env).filter(key => key.toUpperCase() === VIBE_KEY_VAR)
+        .map(key => { const value = process.env[key]; delete process.env[key]; return value; }).find(value => value !== undefined);
+      const key = readKeyFile(keyFile) ?? fromEnvironment;
+      if (key === undefined) throw new Error(`${VIBE_KEY_VAR} is missing from the private handoff file`);
+      apiKey = validApiKey(key);
+      // The gate shim reads the private handoff, including for supervisors started with a legacy environment key.
+      try { writeFileSync(keyFile, apiKey, { mode: 0o600, flag: "wx" }); }
+      catch (writeError) { if ((writeError as NodeJS.ErrnoException).code !== "EEXIST") throw writeError; }
+    } else {
+      for (const key of Object.keys(process.env)) if (!keepVibeEnvironmentName(key, true)) delete process.env[key];
+    }
     recordLane({ id: basename(directory), cwd: proven.lane, scope: proven.main });
     const temp = join(proven.lane, ".tmp");
     if (realpathSync(temp) !== temp || [process.env.TMPDIR, process.env.TMP, process.env.TEMP].some(path => path !== temp)) {
       throw new Error("Vibe headless requires worktree-local temporary storage");
     }
-    // The gate wraps the exact Vibe argv but never receives the key: a private
-    // `vibe` shim, first on its PATH, injects it as the gate execs Vibe.
+    // The gate keeps the Vibe argv. Its shim checks .env after admission in
+    // keyring mode, or injects the private handoff in legacy mode.
     const gate = resolveVibeGate(process.env);
-    let childEnv: NodeJS.ProcessEnv = { ...process.env, [VIBE_KEY_VAR]: apiKey };
+    let gateStatusPath: string | undefined;
+    let childEnv = keyringHome === undefined
+      ? { ...process.env, [VIBE_KEY_VAR]: apiKey }
+      : buildEnvironment(proven.lane, temp, proven.depth, keyringHome);
     if (gate !== undefined) {
       const realVibe = executableOnPath("vibe", process.env.PATH);
       if (realVibe === undefined) throw new Error("Vibe executable was not found on PATH for the fleet gate");
       shimDir = join(directory, "vibe-shim");
       mkdirSync(shimDir, { mode: 0o700 });
-      writeFileSync(join(shimDir, "vibe"),
+      const path = process.env.PATH ?? "/usr/bin:/bin";
+      if (keyringHome !== undefined) gateStatusPath = join(shimDir, "status");
+      writeFileSync(join(shimDir, "vibe"), keyringHome !== undefined && gateStatusPath !== undefined
+        ? keyringGateShim(keyringHome, realVibe, path, gateStatusPath) :
         `#!/bin/sh\n${VIBE_KEY_VAR}="$(/bin/cat ${shellQuote(keyFile)} 2>/dev/null)" || { printf '%s\\n' '${VIBE_KEY_VAR} private handoff file cannot be read' >&2; exit 1; }\nexport ${VIBE_KEY_VAR}\nexec ${shellQuote(realVibe)} "$@"\n`,
         { mode: 0o700 });
-      childEnv = { ...process.env, PATH: `${shimDir}:${process.env.PATH ?? "/usr/bin:/bin"}` };
+      childEnv = { ...(keyringHome === undefined ? process.env : childEnv), PATH: `${shimDir}:${path}` };
     }
     // The supervisor is the only writer of this run's private files, and the
     // only reader of the child's streams: both are expurged before writing.
     stdoutFd = openSync(stdout, "wx+", 0o600);
     stderrFd = openSync(stderr, "wx", 0o600);
-    if (gate === undefined) rmSync(keyFile, { force: true });
+    if (gate === undefined && keyringHome === undefined) rmSync(keyFile, { force: true });
     outcome = await runGuardedVibeAttempts({
       stdoutFd, stderrFd, resumePromptFile, workdir: proven.lane, command: "vibe", initialArgs: args,
-      idleMs, maxDurationMs, gate, guard, apiKey, childEnv,
+      idleMs, maxDurationMs, gate, gateStatusPath, guard, apiKey, childEnv, configDirectory,
+      ...(keyringHome === undefined ? {} : { keyringHome }),
       getInterrupted: () => interrupted, setInterrupt: fn => { interrupt = fn; },
     });
   } catch (cause) {
     outcome.error = scrubSecret((cause as Error).message, apiKey);
+    if (cause instanceof VibeKeyringError) outcome.code = cause.code;
   }
   const final = join(directory, "result.json");
   // One exit path from cleanup to publish: a throw anywhere here still frees the worktree.
@@ -1013,17 +1123,20 @@ async function supervise(directory: string, idleMs: number, maxDurationMs: numbe
   }
 }
 
-if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
-  const args = process.argv.slice(2);
+export async function runVibeSupervisor(args: string[], configDirectory?: string): Promise<void> {
   if (args[0] === "--delegate") {
     const [, resultPath, stdoutPath, promptFile, command, ...rest] = args;
     if (resultPath && stdoutPath !== undefined && promptFile !== undefined && command) {
-      await superviseDelegate(resultPath, stdoutPath, promptFile, command, rest);
+      await superviseDelegate(resultPath, stdoutPath, promptFile, command, rest, configDirectory);
     }
   } else {
     const [directory, idleMs, maxDurationMs, serialized, ...rest] = args;
     if (directory && idleMs && maxDurationMs && serialized) {
-      await supervise(directory, Number(idleMs), vibeMaxDuration(Number(maxDurationMs)), serialized, rest);
+      await supervise(directory, Number(idleMs), vibeMaxDuration(Number(maxDurationMs)), serialized, rest, configDirectory);
     }
   }
+}
+
+if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
+  await runVibeSupervisor(process.argv.slice(2));
 }
