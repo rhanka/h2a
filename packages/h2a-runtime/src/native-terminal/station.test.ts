@@ -3695,6 +3695,9 @@ describe("Inventory — endpoint publication between polls", () => {
       },
       x => {
         expect(published.connects).toBeGreaterThan(0);
+        x.now += 1_000;
+      },
+      x => {
         expect(x.lastSnapshot().degraded).toBe(false);
       },
     );
