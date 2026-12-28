@@ -104,11 +104,11 @@ export type NativeOwnerResolution<C extends NativeInventoryClient = NativeTermin
   | { state: "unknown"; reason: string }
   | { state: "absent" };
 
-export function resolveNativeOwner<C extends NativeInventoryClient = NativeTerminalClient>(id: string, inventory: NativeInventory<C>): NativeOwnerResolution<C> {
+export function resolveNativeOwner<C extends NativeInventoryClient = NativeTerminalClient>(id: string, inventory: NativeInventory<C>, requireComplete = false): NativeOwnerResolution<C> {
   const matches = inventory.sessions.filter(session => session.id === id);
   if (matches.length > 1) return { state: "ambiguous-owner", sockets: matches.map(session => session.socketPath) };
   const session = matches[0];
-  if (session) return { state: "found", session, socketPath: session.socketPath,
+  if (session && (inventory.complete || !requireComplete)) return { state: "found", session, socketPath: session.socketPath,
     client: inventory.hosts.find(host => host.socketPath === session.socketPath)!.client! };
   if (!inventory.complete) return { state: "unknown", reason: inventory.hosts.filter(host => host.reason)
     .map(host => `${host.socketPath}: ${host.reason}`).join("; ") };

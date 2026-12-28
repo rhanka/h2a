@@ -37,7 +37,7 @@
  */
 import { existsSync, readFileSync, readlinkSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname } from "node:path";
+import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
@@ -71,7 +71,7 @@ import type {
 } from "./host.js";
 import { NativeTerminalHostSupervisor } from "./supervisor.js";
 import { proveNativeTerminalEndpointAbsent, withNativeTerminalStartupLock } from "./server.js";
-import { defaultNativeTerminalSocketPath, knownNativeTerminalSocketPaths,
+import { defaultNativeTerminalSocketPath, knownNativeTerminalSocketPaths, launchNativeTerminalSocketPaths,
   inspectPrivateNativeTerminalSocket, sameNativeTerminalSocket } from "./socket-path.js";
 import { collectNativeInventory, publicationContenderObserved, readNativeTerminalSuccessor, resolveNativeOwner, type NativeInventory } from "./fleet.js";
 import { renderTerminalLastLine, renderTerminalScreen } from "./screen.js";
@@ -244,9 +244,20 @@ class NativeOwnerError extends Error {
   }
 }
 
+function inventoryEndpoints(pinned?: string): readonly string[] {
+  return knownNativeTerminalSocketPaths(pinned ? { H2A_NATIVE_SOCKET: pinned } : process.env);
+}
+
 async function inventoryFor(parsed: Parsed): Promise<NativeInventory> {
-  const pinned = parsed.flags.get("socket");
-  return collectNativeInventory(pinned ? [pinned] : knownNativeTerminalSocketPaths(), connectExisting, proveNativeTerminalEndpointAbsent);
+  return collectNativeInventory(inventoryEndpoints(parsed.flags.get("socket")), connectExisting, proveNativeTerminalEndpointAbsent);
+}
+
+function resolvePinnedOwner(id: string, inventory: NativeInventory, pinned?: string, requireComplete = false) {
+  const owner = resolveNativeOwner(id, inventory, requireComplete);
+  if (owner.state === "found" && pinned && resolve(pinned) !== resolve(owner.socketPath)) {
+    return { state: "unknown" as const, reason: `session owner is on ${owner.socketPath}, outside pinned socket ${pinned}` };
+  }
+  return owner;
 }
 
 /** Same three-state proof for in-process callers and the one-shot probe.
@@ -261,10 +272,10 @@ export async function probeNativeSession(id: string, socketPath?: string, ensure
     client.close();
     openClients.delete(client);
   }
-  const inventory = await collectNativeInventory(socketPath ? [socketPath] : knownNativeTerminalSocketPaths(),
+  const inventory = await collectNativeInventory(inventoryEndpoints(socketPath),
     path => connectExisting(path, false), proveNativeTerminalEndpointAbsent);
   try {
-    const owner = resolveNativeOwner(id, inventory);
+    const owner = resolvePinnedOwner(id, inventory, socketPath);
     if (owner.state === "found") return { verdict: owner.session.status === "running" ? "live" : "dead",
       state: { ...owner.session, socketPath: owner.socketPath } };
     if (owner.state === "absent") return { verdict: "dead" };
@@ -275,8 +286,8 @@ export async function probeNativeSession(id: string, socketPath?: string, ensure
   }
 }
 
-async function owningClient(parsed: Parsed, id: string): Promise<{ client: NativeTerminalClient; socketPath: string }> {
-  const owner = resolveNativeOwner(id, await inventoryFor(parsed));
+async function owningClient(parsed: Parsed, id: string, requireComplete = false): Promise<{ client: NativeTerminalClient; socketPath: string }> {
+  const owner = resolvePinnedOwner(id, await inventoryFor(parsed), parsed.flags.get("socket"), requireComplete);
   if (owner.state !== "found") throw new NativeOwnerError({ code: owner.state, id,
     ...(owner.state === "unknown" ? { reason: owner.reason } : {}),
     ...(owner.state === "ambiguous-owner" ? { sockets: owner.sockets } : {}) });
@@ -284,20 +295,12 @@ async function owningClient(parsed: Parsed, id: string): Promise<{ client: Nativ
 }
 
 async function selectLaunchClient(fenced: boolean): Promise<{ client: NativeTerminalClient; socketPath: string }> {
-  const paths = knownNativeTerminalSocketPaths();
-  const imposed = process.env["H2A_NATIVE_SOCKET"];
-  if (imposed) {
-    const client = await launchClient(imposed);
-    // An imposed endpoint can never silently redirect, even when its mate is
-    // available. Capability certification is performed by the caller.
-    return { client, socketPath: imposed };
-  }
-  const historical = paths[0]!;
+  const [historical, compatible] = launchNativeTerminalSocketPaths();
   const client = await launchClient(historical);
+  if (!compatible) return { client, socketPath: historical };
   try {
     const ping = await client.ping();
-    if (!fenced || paths.length === 1) return { client, socketPath: historical };
-    const compatible = paths[1]!;
+    if (!fenced) return { client, socketPath: historical };
     // Initialize the second known endpoint so admission obtains a complete
     // inventory even when the historical host already provides the fence.
     const second = await launchClient(compatible);

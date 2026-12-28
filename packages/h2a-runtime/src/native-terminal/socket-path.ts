@@ -73,6 +73,27 @@ export function knownNativeTerminalSocketPaths(
   return [historical, compatibleNativeTerminalSocketPath(historical)];
 }
 
+const RESERVE_SOCKET = "native-terminal.lf2.sock";
+
+export function assertNativeTerminalLaunchSocket(socketPath: string): void {
+  if (basename(socketPath) === RESERVE_SOCKET) {
+    throw new Error(`native terminal launches are disabled on ${socketPath}`);
+  }
+}
+
+export function launchNativeTerminalSocketPaths(
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): readonly [string, string?] {
+  const explicit = env["H2A_NATIVE_SOCKET"];
+  if (explicit) {
+    assertWorkPath(explicit);
+    assertNativeTerminalLaunchSocket(explicit);
+    return [explicit];
+  }
+  const historical = defaultNativeTerminalSocketPath(env);
+  return [historical, compatibleNativeTerminalSocketPath(historical)];
+}
+
 /**
  * Shared ownership check for user-private runtime resources. Callers still own
  * their resource-specific type and mode checks.
