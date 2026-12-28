@@ -1,7 +1,9 @@
+import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { parseArgs } from "node:util";
 import { addAbortSignal } from "node:stream";
 import { gatewayTurn, PromptError, readBounded } from "./gateway.mjs";
+import { openJournal } from "./journal.mjs";
 
 const limit = 64 * 1024;
 
@@ -31,14 +33,25 @@ export async function runPrompt(argv, deps) {
     process.once("SIGINT", cancel);
     process.once("SIGTERM", cancel);
   }
+  let journal, model;
   try {
     signal.throwIfAborted();
     const input = await question(argv, stdin, signal);
+    const sessionId = randomUUID(), home = env.HOME || homedir();
+    try { journal = openJournal({ ...deps.journalScope, env, home }, sessionId); }
+    catch { throw new PromptError("Cannot open the local session journal"); }
     const answer = await turn({
-      ...input, signal, env, home: env.HOME || homedir(), fetchImpl: deps.fetchImpl,
-      onModel: (id) => { if (stdin.isTTY && process.stdout.isTTY) error(`Model: ${id}`); },
+      ...input, sessionId, signal, env, home, fetchImpl: deps.fetchImpl,
+      onModel: (id) => {
+        model = id;
+        if (stdin.isTTY && process.stdout.isTTY) error(`Model: ${id}`);
+      },
     });
     signal.throwIfAborted();
+    try {
+      journal.append({ type: "commit", model, prompt: input.prompt, content: answer });
+      journal.close();
+    } catch { throw new PromptError("Cannot commit the local session journal"); }
     log(answer);
     return 0;
   } catch (err) {
@@ -48,5 +61,6 @@ export async function runPrompt(argv, deps) {
   } finally {
     process.off("SIGINT", cancel);
     process.off("SIGTERM", cancel);
+    journal?.close();
   }
 }
