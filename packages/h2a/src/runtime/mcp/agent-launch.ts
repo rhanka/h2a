@@ -87,6 +87,8 @@ export type H2aRunRequest = {
   effort?: H2aRunEffort;
   role?: "review" | "challenge" | "build";
   allowClaudeBuild?: boolean;
+  /** Names one resume of the session of this name on its recorded conversation. */
+  resume?: string;
   outputFile?: string;
   /** Server-attested launch provenance; never supplied by the MCP caller. */
   delegation?: H2aRunDelegation;
@@ -115,7 +117,7 @@ const ALLOWED_KEYS = new Set([
   "agent",
   "model",
   "effort",
-  "role", "allowClaudeBuild", "outputFile",
+  "role", "allowClaudeBuild", "outputFile", "resume",
 ]);
 const SAFE_NAME = /^[A-Za-z0-9_-]{1,64}$/;
 const SAFE_MODEL = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/;
@@ -365,6 +367,11 @@ export function validateH2aRunRequest(
     throw new Error("h2a_run: outputFile must be an absolute path for an AGY Claude headless run");
   }
 
+  const { resume } = args;
+  if (resume !== undefined && (typeof resume !== "string" || !SAFE_NAME.test(resume) || headless)) {
+    throw new Error("h2a_run: 'resume' names one resume ([A-Za-z0-9_-]{1,64}) of an interactive launch (headless: false)");
+  }
+
   return {
     profile: profile as H2aRunProfile,
     name,
@@ -383,6 +390,7 @@ export function validateH2aRunRequest(
     ...(role !== undefined ? { role: role as H2aRunRequest["role"] } : {}),
     ...(allowClaudeBuild !== undefined ? { allowClaudeBuild: allowClaudeBuild as boolean } : {}),
     ...(outputFile !== undefined ? { outputFile: outputFile as string } : {}),
+    ...(resume !== undefined ? { resume: resume as string } : {}),
   };
 }
 
@@ -454,6 +462,7 @@ export function buildH2aRunInvocation(
       ...(request.role ? ["--role", request.role] : []),
       ...(request.allowClaudeBuild ? ["--allow-claude-build"] : []),
       ...(request.outputFile ? ["--output-file", request.outputFile] : []),
+      ...(request.resume ? ["--resume-named"] : []),
       ...(request.profile === "agy" ? ["--launch-budget-ms", String(MCP_AGY_LAUNCH_BUDGET_MS)] : []),
       ...(request.profile === "vibe" && request.headless && request.maxDurationMs !== undefined
         ? ["--max-duration-ms", String(request.maxDurationMs)] : []),
@@ -832,7 +841,9 @@ export function createH2aRunLauncher(
     const { launchAuthority: _authority, ...initialArguments } = request;
     const digest = argumentsDigest(initialArguments);
     const existing = launches.get(request.name);
-    if (existing) {
+    // A resume is a new launch of a settled session name (see LaunchJournal).
+    const resumes = request.resume !== undefined && existing?.state !== "launching" && argumentsByName.get(request.name) !== digest;
+    if (existing && !resumes) {
       if (argumentsByName.get(request.name) !== digest) throw new Error("launch_arguments_conflict");
       // A run-once launch outlives the initial MCP response. Read its durable
       // completion on polling; never launch again or return stale "started".
