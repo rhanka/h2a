@@ -3,7 +3,7 @@ import type { State } from './state/fold.js'
 import { VERSION } from './version.js'
 
 /**
- * Engram (`graphify`) alignment contract for the 12-stage / 8-status owner report
+ * Engram alignment contract for the 12-stage / 8-status owner report
  * and append-only ETA journal (SPEC §3.4):
  * - `request-lifecycle` shares the exact 12 `REPORT_STAGES` (`brainstorm..done`,
  *   with benchmark/spike/note mapping to `brainstorm`, `preprod` vs `prod` split,

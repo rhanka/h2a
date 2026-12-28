@@ -50,13 +50,13 @@ function assertSafeExportTarget(stateDir: string, outDir: string): void {
   const resolvedOut = resolve(outDir);
   if (resolvedOut === resolvedState) {
     throw new Error(
-      `refusing to export into the state dir (${resolvedState}); choose a separate out dir like .graphify/studio`,
+      `refusing to export into the state dir (${resolvedState}); choose a separate out dir like .engram/studio`,
     );
   }
   const rel = relative(resolvedOut, resolvedState);
   if (rel && !rel.startsWith("..") && !isAbsolute(rel)) {
     throw new Error(
-      `refusing to export into ${resolvedOut}: it contains the state dir ${resolvedState}; choose a separate out dir like .graphify/studio`,
+      `refusing to export into ${resolvedOut}: it contains the state dir ${resolvedState}; choose a separate out dir like .engram/studio`,
     );
   }
 }

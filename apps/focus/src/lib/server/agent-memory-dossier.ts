@@ -103,7 +103,7 @@ export const agentMemoryDossier: AgentMemoryDossier = {
   previousRevision: 'agent-memory-2026-07-24',
   title: 'Dossier de décisions — mémoire de l’agent persistant (révision 2)',
   context:
-    'Un agent persistant est ici repensé comme une MÉMOIRE durable — le substrat qui reste — consommée par une ou plusieurs sessions éphémères, partagée entre plusieurs CLI (claude, codex, gemini, hermes…), multi-session, local-first sous contrainte RAM/OOM. Cette révision 2 fait deux choses que la révision 1 ne faisait pas. D’abord elle descend au niveau des MÉCANISMES : comment Hermes écrit réellement, ce que fait le chemin d’écriture bi-temporel de Graphiti, ce que graphify sait déjà faire et ce qui lui manque, ce qu’un hook de compaction permet et interdit — chaque fait est posé sur la carte qui en a besoin, jamais en annexe, et ce que la recherche n’a pas pu établir est marqué NON VÉRIFIÉ plutôt que présenté comme acquis. Ensuite elle transforme vos réponses du premier passage en nouvelles décisions : vos réponses désignaient des COMPOSITIONS qui ne figuraient dans aucune liste d’options, et c’est là qu’est la vraie question de conception. Le dossier reste neutre : aucune option n’est recommandée, et le champ « critère » de chaque carte nomme ce qu’il faut peser, jamais un choix.',
+    'Un agent persistant est ici repensé comme une MÉMOIRE durable — le substrat qui reste — consommée par une ou plusieurs sessions éphémères, partagée entre plusieurs CLI (claude, codex, gemini, hermes…), multi-session, local-first sous contrainte RAM/OOM. Cette révision 2 fait deux choses que la révision 1 ne faisait pas. D’abord elle descend au niveau des MÉCANISMES : comment Hermes écrit réellement, ce que fait le chemin d’écriture bi-temporel de Graphiti, ce que engram sait déjà faire et ce qui lui manque, ce qu’un hook de compaction permet et interdit — chaque fait est posé sur la carte qui en a besoin, jamais en annexe, et ce que la recherche n’a pas pu établir est marqué NON VÉRIFIÉ plutôt que présenté comme acquis. Ensuite elle transforme vos réponses du premier passage en nouvelles décisions : vos réponses désignaient des COMPOSITIONS qui ne figuraient dans aucune liste d’options, et c’est là qu’est la vraie question de conception. Le dossier reste neutre : aucune option n’est recommandée, et le champ « critère » de chaque carte nomme ce qu’il faut peser, jamais un choix.',
   carryOver: {
     from: 'agent-memory-2026-07-24',
     carried: ['D1', 'D2', 'D3', 'D4', 'D5', 'D6', 'D7'],
@@ -154,10 +154,10 @@ export const agentMemoryDossier: AgentMemoryDossier = {
       source: 'recherche §10',
     },
     {
-      subject: 'graphify — « build puis query »',
+      subject: 'engram — « build puis query »',
       wasStated: 'Archétype corpus-de-référence, pas un écrivain de mémoire vivante.',
       actually:
-        'Plusieurs manques supposés sont déjà comblés : un adaptateur d’ingestion de conversations Claude/Codex/Cursor/Gemini qui parse des événements typés session_start, session_end, turn, user_prompt, tool_call, skill_invoke et COMPACTION ; un puits de mémoire autorisée .graphify/memory/ ; une temporalité uni-temporelle t/t_end avec un rappel ponctuel graphify recall --as-of ; un serveur MCP graphify serve à 18 outils dont 2 en écriture ; un journal de décisions d’ontologie append-only ; et un pilote de fusion git pour graph.json. D’autres manques, eux, apparaissent — ils sont sur les cartes D8 à D12.',
+        'Plusieurs manques supposés sont déjà comblés : un adaptateur d’ingestion de conversations Claude/Codex/Cursor/Gemini qui parse des événements typés session_start, session_end, turn, user_prompt, tool_call, skill_invoke et COMPACTION ; un puits de mémoire autorisée .engram/memory/ ; une temporalité uni-temporelle t/t_end avec un rappel ponctuel engram recall --as-of ; un serveur MCP engram serve à 18 outils dont 2 en écriture ; un journal de décisions d’ontologie append-only ; et un pilote de fusion git pour graph.json. D’autres manques, eux, apparaissent — ils sont sur les cartes D8 à D12.',
       source: 'recherche §0.1 / §4 — src/conversations.ts, src/ingest.ts:345, src/temporal-recall.ts, src/serve.ts',
     },
   ],
@@ -167,13 +167,13 @@ export const agentMemoryDossier: AgentMemoryDossier = {
       question:
         'Quelle est la nature de la mémoire : corpus de référence curé, capture de conversation vivante, ou hybride des deux ?',
       whyNow:
-        'Le repositionnement récent (mémoire = la brique durable, sessions = éphémères) rend ce choix fondateur : il détermine si la mémoire est un corpus qu’on construit une fois puis qu’on interroge (à la graphify) ou un flux qu’on alimente à chaque tour (à la mem0/Letta) — les deux impliquent une architecture de fond différente.',
+        'Le repositionnement récent (mémoire = la brique durable, sessions = éphémères) rend ce choix fondateur : il détermine si la mémoire est un corpus qu’on construit une fois puis qu’on interroge (à la engram) ou un flux qu’on alimente à chaque tour (à la mem0/Letta) — les deux impliquent une architecture de fond différente.',
       options: [
         {
           key: 'corpus-de-reference',
           title: 'Corpus de référence curé (documents/code)',
           behavior:
-            'Un pipeline batch transforme un corpus documentaire en graphe ontologique typé et dédupliqué. graphify : JSON local avec citations au niveau du localisateur, cycle de vie de revue à 9 états (inferred, proposed, guessed, candidate, validated, reference, attached, needs_review, rejected, superseded), déclencheurs d’écriture attachés à git. cognee : Extract-Cognify-Load, embarqué par défaut (SQLite + LanceDB + Kuzu/Ladybug), l’ontologie appliquée APRÈS extraction par appariement flou.',
+            'Un pipeline batch transforme un corpus documentaire en graphe ontologique typé et dédupliqué. engram : JSON local avec citations au niveau du localisateur, cycle de vie de revue à 9 états (inferred, proposed, guessed, candidate, validated, reference, attached, needs_review, rejected, superseded), déclencheurs d’écriture attachés à git. cognee : Extract-Cognify-Load, embarqué par défaut (SQLite + LanceDB + Kuzu/Ladybug), l’ontologie appliquée APRÈS extraction par appariement flou.',
           consequence:
             'Structure typée et auditable pour le savoir stable, avec une provenance vérifiable fait par fait. Mais l’écriture est batch et déclenchée par git, pas par un tour de conversation ; et le plancher mesuré d’une écriture sur ce poste est d’environ 620 ms pour 373 Mo de RSS, parce que le modèle d’écriture réécrit le graphe entier.',
         },
@@ -189,9 +189,9 @@ export const agentMemoryDossier: AgentMemoryDossier = {
           key: 'hybride',
           title: 'Hybride : corpus curé et capture vivante en couches distinctes',
           behavior:
-            'Le corpus documentaire reste construit et réconcilié séparément pendant qu’une couche de capture alimente une mémoire complémentaire consommée par les sessions éphémères. C’est déjà la forme du couple graphify + adaptateur de conversations : l’adaptateur SAIT lire les tours et les compactions, mais c’est un scanner de lecture, à la demande — rien ne le déclenche en fin de tour.',
+            'Le corpus documentaire reste construit et réconcilié séparément pendant qu’une couche de capture alimente une mémoire complémentaire consommée par les sessions éphémères. C’est déjà la forme du couple engram + adaptateur de conversations : l’adaptateur SAIT lire les tours et les compactions, mais c’est un scanner de lecture, à la demande — rien ne le déclenche en fin de tour.',
           consequence:
-            'Couvre les deux besoins, mais double le nombre de substrats à opérer et exige une frontière explicite entre « ce que sait le corpus » et « ce que retient la session ». C’est cette frontière que votre réponse du premier passage déplace : vous voulez graphify des deux côtés — voir la carte D8, qui n’existait pas en révision 1.',
+            'Couvre les deux besoins, mais double le nombre de substrats à opérer et exige une frontière explicite entre « ce que sait le corpus » et « ce que retient la session ». C’est cette frontière que votre réponse du premier passage déplace : vous voulez engram des deux côtés — voir la carte D8, qui n’existait pas en révision 1.',
         },
       ],
       mechanisms: [
@@ -234,12 +234,12 @@ export const agentMemoryDossier: AgentMemoryDossier = {
       ],
       unknowns: [
         'Sur les 8 fournisseurs de mémoire externes livrés par Hermes, un seul (Honcho) a été lu de bout en bout. Les 7 autres (byterover, hindsight, holographic, mem0, openviking, retaindb, supermemory) sont NON VÉRIFIÉS au-delà de leur déclaration.',
-        'Le corpus ne dit pas si le rappel de graphify est déjà branché sur ce qu’une revue accepte : aucun consommateur ne rejoue le journal de décisions de réconciliation à la reconstruction (voir D12). Si c’est confirmé, « écritures soumises à revue » et « graphe régénéré depuis le corpus » ne sont pas connectés — ce qui change la lecture de cette carte.',
+        'Le corpus ne dit pas si le rappel de engram est déjà branché sur ce qu’une revue accepte : aucun consommateur ne rejoue le journal de décisions de réconciliation à la reconstruction (voir D12). Si c’est confirmé, « écritures soumises à revue » et « graphe régénéré depuis le corpus » ne sont pas connectés — ce qui change la lecture de cette carte.',
       ],
       recommendation:
-        'Trancher d’abord si l’agent doit avant tout SAVOIR (corpus stable interrogeable) ou SE SOUVENIR (ce qui s’est dit et fait en session) — et, au vu des mécanismes ci-dessus, peser un point que la révision 1 masquait : les deux archétypes ne diffèrent pas seulement par ce qu’ils stockent, mais par le moment où l’écriture devient visible (instantané gelé jusqu’à la session suivante chez Hermes, immédiat chez Letta, à la reconstruction chez graphify).',
+        'Trancher d’abord si l’agent doit avant tout SAVOIR (corpus stable interrogeable) ou SE SOUVENIR (ce qui s’est dit et fait en session) — et, au vu des mécanismes ci-dessus, peser un point que la révision 1 masquait : les deux archétypes ne diffèrent pas seulement par ce qu’ils stockent, mais par le moment où l’écriture devient visible (instantané gelé jusqu’à la session suivante chez Hermes, immédiat chez Letta, à la reconstruction chez engram).',
       nextWork:
-        'Lister les sources déjà disponibles (corpus documentaire graphify, historiques de session existants, adaptateur de conversations) et vérifier lesquelles sont réellement exploitables avant de choisir une couche.',
+        'Lister les sources déjà disponibles (corpus documentaire engram, historiques de session existants, adaptateur de conversations) et vérifier lesquelles sont réellement exploitables avant de choisir une couche.',
     },
     {
       key: 'D2',
@@ -259,7 +259,7 @@ export const agentMemoryDossier: AgentMemoryDossier = {
           key: 'graphe-ontologique-corpus',
           title: 'Graphe ontologique de corpus',
           behavior:
-            'Un pipeline batch transforme un corpus en graphe typé dédupliqué avec entités canoniques. graphify : JSON graphology avec citations, evidence_refs, confidence_handle, provenance_handle et un cycle de vie de revue à 9 états ; déjà uni-temporel (t, t_end, t_iso, t_src) avec recall --as-of. cognee : l’ontologie n’est PAS une contrainte de prompt mais un ancrage POST-extraction — l’extraction tourne d’abord sans contrainte, le LLM ne voit jamais les classes de l’ontologie dans le chemin par défaut, puis un résolveur apparie par chaîne floue (difflib, cutoff 0,8) et renomme vers le nom canonique.',
+            'Un pipeline batch transforme un corpus en graphe typé dédupliqué avec entités canoniques. engram : JSON graphology avec citations, evidence_refs, confidence_handle, provenance_handle et un cycle de vie de revue à 9 états ; déjà uni-temporel (t, t_end, t_iso, t_src) avec recall --as-of. cognee : l’ontologie n’est PAS une contrainte de prompt mais un ancrage POST-extraction — l’extraction tourne d’abord sans contrainte, le LLM ne voit jamais les classes de l’ontologie dans le chemin par défaut, puis un résolveur apparie par chaîne floue (difflib, cutoff 0,8) et renomme vers le nom canonique.',
           consequence:
             'Structure la plus auditable et token-efficiente pour un savoir stable. Mais elle est pensée pour un corpus construit par lots, et sa temporalité est à UN seul axe : elle sait « quand le fait valait », pas « quand nous l’avons appris ». Ajouter le second axe est la question de la carte D9.',
         },
@@ -308,7 +308,7 @@ export const agentMemoryDossier: AgentMemoryDossier = {
           source: 'recherche §3 / §13',
         },
         {
-          system: 'graphify',
+          system: 'engram',
           fact:
             'La sémantique d’intervalle se contredit DÉJÀ aujourd’hui, sur un seul axe : la spécification écrit un intervalle fermé [t, t_end] alors que le rendeur de scène le traite en demi-ouvert [t, t_end) — soit une erreur d’un cran systématique aux bornes de bucket. Un second axe temporel multiplierait cette incohérence par quatre.',
           source: 'recherche §13 — SPEC_AGENTSTATS_TIMEORIENTED.md:42 vs src/studio-scene.ts:32-34',
@@ -335,7 +335,7 @@ export const agentMemoryDossier: AgentMemoryDossier = {
       recommendation:
         'Peser le besoin de structure relationnelle et de temporalité contre le coût d’opération, en tenant compte d’un chiffre que la révision 1 n’avait pas : la structure la plus fidèle coûte un nombre d’appels LLM linéaire en nombre d’arêtes par épisode, et ce coût n’est écrit nulle part dans sa documentation.',
       nextWork:
-        'Prototyper un rappel sur un échantillon réel de requêtes de l’agent pour chaque structure candidate et comparer précision, latence et RAM — et, avant tout arbitrage temporel, lever l’incohérence d’intervalle fermé/demi-ouvert déjà présente dans graphify.',
+        'Prototyper un rappel sur un échantillon réel de requêtes de l’agent pour chaque structure candidate et comparer précision, latence et RAM — et, avant tout arbitrage temporel, lever l’incohérence d’intervalle fermé/demi-ouvert déjà présente dans engram.',
     },
     {
       key: 'D3',
@@ -363,7 +363,7 @@ export const agentMemoryDossier: AgentMemoryDossier = {
           key: 'curee-revue',
           title: 'Écriture explicite et curée',
           behavior:
-            'Seules des commandes explicites déposent un fait, avec revue humaine possible. graphify offre la surface de revue la plus solide du corpus : file de candidats, validate_ontology_patch puis apply_ontology_patch, dry-run par défaut, journal de décisions autoritaire plus un audit JSONL, cycle de vie à 9 états, chemin mis en prison, et une exposition MCP derrière un drapeau d’écriture explicite. La file est estampillée graph_hash, profile_hash et generated_at pour que la péremption soit détectable.',
+            'Seules des commandes explicites déposent un fait, avec revue humaine possible. engram offre la surface de revue la plus solide du corpus : file de candidats, validate_ontology_patch puis apply_ontology_patch, dry-run par défaut, journal de décisions autoritaire plus un audit JSONL, cycle de vie à 9 états, chemin mis en prison, et une exposition MCP derrière un drapeau d’écriture explicite. La file est estampillée graph_hash, profile_hash et generated_at pour que la péremption soit détectable.',
           consequence:
             'Précision et auditabilité maximales, aucune dérive silencieuse, mais couverture partielle. Et une propriété de conception à connaître : ce cycle de vie a été bâti pour des candidats par LOTS ; la capture continue inverse le rapport — c’est l’objet de la carte D11.',
         },
@@ -442,9 +442,9 @@ export const agentMemoryDossier: AgentMemoryDossier = {
       ],
       mechanisms: [
         {
-          system: 'graphify',
+          system: 'engram',
           fact:
-            'Le point décisif pour votre réponse « on repose au maximum sur graphify pour cela » : graphify fait de la réconciliation d’IDENTITÉ (deux nœuds désignent-ils la même entité ?), pas de la réconciliation d’ASSERTION (ce fait contredit-il celui-là ?). Ce sont deux algorithmes différents. graphify a le vocabulaire (superseded, previous_status) et un point d’accroche naturel (une opération de patch de type supersede_relation), mais le DÉTECTEUR est un travail neuf — et c’est justement la partie chère de Graphiti.',
+            'Le point décisif pour votre réponse « on repose au maximum sur engram pour cela » : engram fait de la réconciliation d’IDENTITÉ (deux nœuds désignent-ils la même entité ?), pas de la réconciliation d’ASSERTION (ce fait contredit-il celui-là ?). Ce sont deux algorithmes différents. engram a le vocabulaire (superseded, previous_status) et un point d’accroche naturel (une opération de patch de type supersede_relation), mais le DÉTECTEUR est un travail neuf — et c’est justement la partie chère de Graphiti.',
           source: 'recherche §13',
         },
         {
@@ -464,7 +464,7 @@ export const agentMemoryDossier: AgentMemoryDossier = {
         'Il n’existe aucun adaptateur cognee ↔ Graphiti maintenu : le POC de blog enveloppe des nœuds Graphiti dans un objet Pydantic lié à un commit précis et à un notebook, présenté comme une démonstration d’extensibilité. C’est une absence de preuve, marquée NON VÉRIFIÉE.',
       ],
       recommendation:
-        'Décider si répondre à « que savait l’agent à la date T, et pourquoi a-t-il changé d’avis » a de la valeur ici — et, si la réponse est oui et que le substrat retenu est graphify, mesurer que ce qui manque n’est pas le champ temporel (il est presque gratuit) mais le DÉTECTEUR de contradiction, qui est un algorithme différent de celui que graphify possède.',
+        'Décider si répondre à « que savait l’agent à la date T, et pourquoi a-t-il changé d’avis » a de la valeur ici — et, si la réponse est oui et que le substrat retenu est engram, mesurer que ce qui manque n’est pas le champ temporel (il est presque gratuit) mais le DÉTECTEUR de contradiction, qui est un algorithme différent de celui que engram possède.',
       nextWork:
         'Construire 3 à 5 scénarios de contradiction réels (changement de préférence, correction d’un fait) et vérifier comment chaque stratégie les traite, en distinguant explicitement réconciliation d’identité et réconciliation d’assertion.',
     },
@@ -478,15 +478,15 @@ export const agentMemoryDossier: AgentMemoryDossier = {
           key: 'embarque-local',
           title: 'Embarqué, local-first',
           behavior:
-            'Bibliothèque intégrée au process de l’agent, sans serveur séparé — cognee en mode par défaut, LanceDB (fichier disque, gère des jeux plus grands que la RAM), mem0 en mode librairie, ctx (fichiers), graphify (JSON local), txtai.',
+            'Bibliothèque intégrée au process de l’agent, sans serveur séparé — cognee en mode par défaut, LanceDB (fichier disque, gère des jeux plus grands que la RAM), mem0 en mode librairie, ctx (fichiers), engram (JSON local), txtai.',
           consequence:
-            'Empreinte la plus faible et déploiement le plus simple. Mais la mesure prise sur ce poste donne le plancher réel du modèle actuel de graphify : lecture 95 ms, parsing 161 ms, sérialisation 246 ms, écriture 118 ms, soit environ 620 ms à 267 Mo de tas et 373 Mo de RSS pour UN aller-retour de graphe complet, AVANT toute extraction. Au vu de l’historique d’OOM de cet espace de travail, une écriture par tour est une décision de gouvernance des ressources, pas un détail.',
+            'Empreinte la plus faible et déploiement le plus simple. Mais la mesure prise sur ce poste donne le plancher réel du modèle actuel de engram : lecture 95 ms, parsing 161 ms, sérialisation 246 ms, écriture 118 ms, soit environ 620 ms à 267 Mo de tas et 373 Mo de RSS pour UN aller-retour de graphe complet, AVANT toute extraction. Au vu de l’historique d’OOM de cet espace de travail, une écriture par tour est une décision de gouvernance des ressources, pas un détail.',
         },
         {
           key: 'serveur-plus-bd',
           title: 'Serveur applicatif + base de données',
           behavior:
-            'Un serveur dédié porte la mémoire, les sessions s’y connectent en client — Letta (serveur + Postgres/pgvector), Zep/Graphiti (Neo4j ou FalkorDB), mem0 en mode serveur. Côté graphify, le port GraphStore expose déjà quatre implémentations : file, neo4j, spanner, postgres.',
+            'Un serveur dédié porte la mémoire, les sessions s’y connectent en client — Letta (serveur + Postgres/pgvector), Zep/Graphiti (Neo4j ou FalkorDB), mem0 en mode serveur. Côté engram, le port GraphStore expose déjà quatre implémentations : file, neo4j, spanner, postgres.',
           consequence:
             'State partagé nativement entre process et sessions. Mais la disparité de capacités entre backends n’est pas cosmétique : queryWindow — le chemin de LECTURE de recall --as-of, donc de tout ce qui est temporel — n’existe QUE sur postgres. Choisir neo4j pour le web, c’est perdre la lecture temporelle à la couche de stockage.',
         },
@@ -501,21 +501,21 @@ export const agentMemoryDossier: AgentMemoryDossier = {
       ],
       mechanisms: [
         {
-          system: 'graphify — le port GraphStore',
+          system: 'engram — le port GraphStore',
           fact:
-            'Le point qui compte pour votre réponse (« graphify embarque un backend db et pourrait être configuré pour l’usage d’une tierce db, surtout lorsque h2a devient intégré à sentropic, version web ») : il n’y a AUCUN insert, update ou delete par élément sur le port. La seule écriture est pushGraph d’une instance graphology COMPLÈTE, avec un mode replace ou merge — et replace est le défaut de la CLI. Le magasin est donc un MIROIR AVAL, pas un backend co-égal : le fichier reste la source de vérité. Si une interface web sentropic doit ÉCRIRE — un relecteur qui approuve — cette écriture n’a nulle part où atterrir dans le port actuel. Ajouter un upsert est le vrai poste de travail, et c’est LE MÊME que celui de la carte D8.',
+            'Le point qui compte pour votre réponse (« engram embarque un backend db et pourrait être configuré pour l’usage d’une tierce db, surtout lorsque h2a devient intégré à sentropic, version web ») : il n’y a AUCUN insert, update ou delete par élément sur le port. La seule écriture est pushGraph d’une instance graphology COMPLÈTE, avec un mode replace ou merge — et replace est le défaut de la CLI. Le magasin est donc un MIROIR AVAL, pas un backend co-égal : le fichier reste la source de vérité. Si une interface web sentropic doit ÉCRIRE — un relecteur qui approuve — cette écriture n’a nulle part où atterrir dans le port actuel. Ajouter un upsert est le vrai poste de travail, et c’est LE MÊME que celui de la carte D8.',
           source: 'recherche §8 — src/storage/types.ts:203-260',
         },
         {
-          system: 'graphify — les agrégats',
+          system: 'engram — les agrégats',
           fact:
             'aggregate et window sont « scopés au dernier instantané REPLACE ». En capture vivante, cela signifie soit re-pousser le graphe à chaque capture pour re-dériver les agrégats, soit accepter un retard — détectable via readSnapshotMeta() et topology_signature, mais structurel.',
           source: 'recherche §8',
         },
         {
-          system: 'graphify — l’échelle actuelle',
+          system: 'engram — l’échelle actuelle',
           fact:
-            'Mesuré localement en v0.17.2 : 8 919 nœuds, 81 260 liens, 54 039 561 octets — et .graphify/graph.json EST suivi par git (le .gitignore le dé-ignore explicitement). En revanche .graphify/memory/, l’unique puits de mémoire autorisée actuel, EST ignoré par git : il ne voyage pas, ne fusionne pas, et reste invisible au pilote de fusion.',
+            'Mesuré localement en v0.17.2 : 8 919 nœuds, 81 260 liens, 54 039 561 octets — et .engram/graph.json EST suivi par git (le .gitignore le dé-ignore explicitement). En revanche .engram/memory/, l’unique puits de mémoire autorisée actuel, EST ignoré par git : il ne voyage pas, ne fusionne pas, et reste invisible au pilote de fusion.',
           source: 'recherche §4 — .gitignore:22-25 et :35',
         },
       ],
@@ -529,7 +529,7 @@ export const agentMemoryDossier: AgentMemoryDossier = {
       question:
         'Comment gérer les écritures concurrentes entre plusieurs sessions CLI (claude/codex/gemini/hermes) sur la même mémoire ?',
       whyNow:
-        'La mémoire doit être « une, partagée » entre claude/codex/gemini/hermes. Si deux sessions écrivent le même fait au même moment sans règle choisie, le comportement par défaut de la plupart des systèmes peut effacer silencieusement une écriture légitime. Cette révision a lu le pilote de fusion de graphify de près, et ce qu’il fait n’est pas ce que « git gère la concurrence » laisse croire.',
+        'La mémoire doit être « une, partagée » entre claude/codex/gemini/hermes. Si deux sessions écrivent le même fait au même moment sans règle choisie, le comportement par défaut de la plupart des systèmes peut effacer silencieusement une écriture légitime. Cette révision a lu le pilote de fusion de engram de près, et ce qu’il fait n’est pas ce que « git gère la concurrence » laisse croire.',
       options: [
         {
           key: 'crdt-append-log',
@@ -558,21 +558,21 @@ export const agentMemoryDossier: AgentMemoryDossier = {
       ],
       mechanisms: [
         {
-          system: 'graphify — le pilote de fusion',
+          system: 'engram — le pilote de fusion',
           fact:
             'C’est une UNION 2-VOIES À CROISSANCE SEULE, pas une fusion 3-voies : l’ancêtre est bien lu, mais uniquement dans un garde-fou — la fusion porte sur [courant, autre]. Conséquence structurelle : LES SUPPRESSIONS NE SE PROPAGENT PAS. Un nœud supprimé sur une branche est RESSUSCITÉ par l’autre (le cas d’école du G-Set, ou d’un 2P-Set sans pierres tombales). Donc « git gère la concurrence » est vrai pour les ajouts et FAUX pour les retraits : une mémoire corrigée ou oubliée sur une branche revient par l’autre.',
           source: 'recherche §5 — src/merge-driver.ts',
         },
         {
-          system: 'graphify — le pilote de fusion',
+          system: 'engram — le pilote de fusion',
           fact:
             'Deux politiques de conflit COHABITENT dans le même fichier : les attributs scalaires de nœuds sont en dernier-écrivain-gagnant avec « theirs » qui gagne (l’ordre de boucle est [courant, autre] et le mergeNode de graphology est un LWW peu profond), tandis que les ARÊTES sont en premier-écrivain-gagnant (« garder la première arête compatible »). Aucune des deux n’est ce qu’on veut pour une correction de mémoire. Les citations sont l’exception délibérée : unionées par identité avec citation_count = max(existant, entrant, taille de l’union).',
           source: 'recherche §5',
         },
         {
-          system: 'graphify — les plafonds',
+          system: 'engram — les plafonds',
           fact:
-            'MERGE_MAX_GRAPH_BYTES vaut 52 428 800 octets (50 Mio) et la limite de nœuds 100 000 — or le graph.json suivi par git de ce dépôt pèse 54 039 561 octets. LE PILOTE DE FUSION LÈVERAIT DONC AUJOURD’HUI SUR LE GRAPHE COMMITTÉ DE GRAPHIFY LUI-MÊME. La capture vivante ne peut que le faire grossir.',
+            'MERGE_MAX_GRAPH_BYTES vaut 52 428 800 octets (50 Mio) et la limite de nœuds 100 000 — or le graph.json suivi par git de ce dépôt pèse 54 039 561 octets. LE PILOTE DE FUSION LÈVERAIT DONC AUJOURD’HUI SUR LE GRAPHE COMMITTÉ DE ENGRAM LUI-MÊME. La capture vivante ne peut que le faire grossir.',
           source: 'recherche §5 / §15.1',
         },
         {
@@ -615,7 +615,7 @@ export const agentMemoryDossier: AgentMemoryDossier = {
           behavior:
             'D’autres projets partagent ce nom sans forcément correspondre au besoin — ctxrs/ctx (Rust, indexe des logs d’agents existants vers SQLite, rappel en lecture seule, 953 étoiles), context-hub/generator (PHP, générateur de doc de code plus MCP).',
           consequence:
-            'L’ambiguïté est réelle (6 projets recensés) — il faut faire confirmer lequel était visé avant d’investir. Le même piège existe pour graphify : une recherche web publique sur « graphify » fait remonter Graphify-Labs/graphify, qui n’est PAS ce dépôt.',
+            'L’ambiguïté est réelle (6 projets recensés) — il faut faire confirmer lequel était visé avant d’investir. Le même piège existe pour engram : une recherche web publique sur « engram » fait remonter Engram-Labs/engram, qui n’est PAS ce dépôt.',
         },
       ],
       mechanisms: [
@@ -636,70 +636,70 @@ export const agentMemoryDossier: AgentMemoryDossier = {
       addedInRevision: 'agent-memory-2026-07-25',
       parent: ['D1', 'D4'],
       fromAnswer:
-        'Zep/Graphiti ressemble a ce qu’on fait avec graphify. on pourrait donc utiliser a la fois graphify pour la mémoire d’archive et la capture vivante. (D1) — on repose a maxima sur graphify pour cela (évolution bi temporelle a co-design). (D4)',
+        'Zep/Graphiti ressemble a ce qu’on fait avec engram. on pourrait donc utiliser a la fois engram pour la mémoire d’archive et la capture vivante. (D1) — on repose a maxima sur engram pour cela (évolution bi temporelle a co-design). (D4)',
       question:
-        'Jusqu’où graphify porte-t-il À LA FOIS la mémoire d’archive et la capture vivante — et qu’est-ce que cela exige concrètement ?',
+        'Jusqu’où engram porte-t-il À LA FOIS la mémoire d’archive et la capture vivante — et qu’est-ce que cela exige concrètement ?',
       whyNow:
-        'Votre réponse ne choisit pas un archétype de la liste : elle demande une COMPOSITION que le benchmark ne contient pas. Elle est défendable — graphify est effectivement plus proche de la cible que la révision 1 ne le disait. Mais cinq mécanismes précis manquent aujourd’hui, et aucun n’est un détail d’effort : ce sont des propriétés absentes, y compris du port de stockage. Les nommer maintenant est moins coûteux que de les découvrir en implémentant.',
+        'Votre réponse ne choisit pas un archétype de la liste : elle demande une COMPOSITION que le benchmark ne contient pas. Elle est défendable — engram est effectivement plus proche de la cible que la révision 1 ne le disait. Mais cinq mécanismes précis manquent aujourd’hui, et aucun n’est un détail d’effort : ce sont des propriétés absentes, y compris du port de stockage. Les nommer maintenant est moins coûteux que de les découvrir en implémentant.',
       options: [
         {
-          key: 'graphify-substrat-unique',
-          title: 'Un seul substrat : graphify devient aussi le puits vivant',
+          key: 'engram-substrat-unique',
+          title: 'Un seul substrat : engram devient aussi le puits vivant',
           behavior:
-            'graphify reçoit ce qui lui manque pour être écrit au fil de l’eau : une écriture par élément (aujourd’hui inexistante), un déclencheur au niveau du tour, une politique d’éviction ou de saillance, une classe d’exception documentée pour une assertion sans localisateur de corpus, et un verrou d’écriture.',
+            'engram reçoit ce qui lui manque pour être écrit au fil de l’eau : une écriture par élément (aujourd’hui inexistante), un déclencheur au niveau du tour, une politique d’éviction ou de saillance, une classe d’exception documentée pour une assertion sans localisateur de corpus, et un verrou d’écriture.',
           consequence:
-            'Un seul magasin, une seule surface de requête, un seul cycle de vie de revue, une seule chose à sauvegarder. En contrepartie, les cinq mécanismes ci-dessus sont à construire, et l’un d’eux touche l’invariant qui rend graphify digne de confiance : une assertion conversationnelle n’a pas de source_file:page, donc l’invariant de citation devrait gagner une exception explicite — ou les tours devraient devenir des documents de corpus citables.',
+            'Un seul magasin, une seule surface de requête, un seul cycle de vie de revue, une seule chose à sauvegarder. En contrepartie, les cinq mécanismes ci-dessus sont à construire, et l’un d’eux touche l’invariant qui rend engram digne de confiance : une assertion conversationnelle n’a pas de source_file:page, donc l’invariant de citation devrait gagner une exception explicite — ou les tours devraient devenir des documents de corpus citables.',
         },
         {
           key: 'deux-couches-un-graphe',
           title: 'Deux couches, une promotion sur revue',
           behavior:
-            'graphify reste l’archive (batch, adossée aux citations, déclenchée par git) ; une couche de capture distincte tient les assertions conversationnelles et n’est projetée dans graphify qu’à la promotion, après revue.',
+            'engram reste l’archive (batch, adossée aux citations, déclenchée par git) ; une couche de capture distincte tient les assertions conversationnelles et n’est projetée dans engram qu’à la promotion, après revue.',
           consequence:
             'Préserve l’invariant de citation intact et garde l’aller-retour de graphe complet — environ 620 ms et 373 Mo de RSS — hors du chemin par tour. Mais cela fait deux magasins à opérer et une frontière de promotion à définir : exactement la « frontière claire » que l’option hybride de D1 réclamait déjà, sauf qu’ici elle devient un mécanisme, pas une intention.',
         },
         {
-          key: 'capture-hors-graphify',
-          title: 'La capture vivante hors de graphify',
+          key: 'capture-hors-engram',
+          title: 'La capture vivante hors de engram',
           behavior:
-            'La capture vit dans un système de mémoire vivante déjà outillé pour ça (routeur mem0, blocs Letta, fichier borné à la Hermes) et graphify n’est jamais un puits vivant.',
+            'La capture vit dans un système de mémoire vivante déjà outillé pour ça (routeur mem0, blocs Letta, fichier borné à la Hermes) et engram n’est jamais un puits vivant.',
           consequence:
             'On obtient gratuitement un chemin d’écriture éprouvé, une éviction et une écriture par fait. Mais on abandonne l’objectif du substrat unique et, pour la mémoire vivante, le cycle de vie citations plus revue — et on ajoute un second modèle de réconciliation à opérer.',
         },
       ],
       mechanisms: [
         {
-          system: 'graphify — l’écriture',
+          system: 'engram — l’écriture',
           fact:
             'IL N’EXISTE AUCUN UPSERT PAR ÉLÉMENT, nulle part : ni dans le chemin fichier, ni sur le port GraphStore, dont la seule écriture est pushGraph d’un graphe complet. Tout ce qui écrit aujourd’hui réécrit le graphe entier, à environ 620 ms et 373 Mo de RSS à la taille actuelle.',
           source: 'recherche §4(1) / §8 — src/storage/types.ts:203-260',
         },
         {
-          system: 'graphify — le déclencheur',
+          system: 'engram — le déclencheur',
           fact:
-            'Les déclencheurs d’écriture sont de forme GIT, pas de forme TOUR : post-commit, post-checkout, post-merge et post-rewrite écrivent .graphify/needs_update, exportent GRAPHIFY_CHANGED et lancent hook-rebuild en détaché. AUCUN hook PreCompact, SessionEnd ou Stop n’existe où que ce soit dans graphify. L’adaptateur de conversations SAIT parser turn et compaction, mais c’est un scanner de LECTURE à la demande : rien ne le déclenche en fin de tour. À noter aussi : l’intégration Codex est un hook-check volontairement inerte, et l’intégration Claude est une CONSIGNE dans AGENTS.md — donc de la conformité de modèle, pas une garantie de harnais.',
+            'Les déclencheurs d’écriture sont de forme GIT, pas de forme TOUR : post-commit, post-checkout, post-merge et post-rewrite écrivent .engram/needs_update, exportent ENGRAM_CHANGED et lancent hook-rebuild en détaché. AUCUN hook PreCompact, SessionEnd ou Stop n’existe où que ce soit dans engram. L’adaptateur de conversations SAIT parser turn et compaction, mais c’est un scanner de LECTURE à la demande : rien ne le déclenche en fin de tour. À noter aussi : l’intégration Codex est un hook-check volontairement inerte, et l’intégration Claude est une CONSIGNE dans AGENTS.md — donc de la conformité de modèle, pas une garantie de harnais.',
           source: 'recherche §4(2) — src/hooks.ts',
         },
         {
-          system: 'graphify — l’invariant de citation',
+          system: 'engram — l’invariant de citation',
           fact:
-            'C’est le point le plus structurel, et il n’est pas un problème d’effort : une assertion conversationnelle comme « l’utilisateur préfère la documentation en français » N’A PAS DE LOCALISATEUR DE CORPUS — pas de source_file:page:section:paragraph_id. L’invariant de citation de graphify n’a donc AUCUNE réponse pour elle. Deux issues seulement : une classe d’exception documentée avec sa propre base d’assertion et son propre statut, ou faire des tours des documents de corpus citables. Relâcher l’invariant en silence éroderait précisément la propriété qui rend graphify fiable comme archive.',
+            'C’est le point le plus structurel, et il n’est pas un problème d’effort : une assertion conversationnelle comme « l’utilisateur préfère la documentation en français » N’A PAS DE LOCALISATEUR DE CORPUS — pas de source_file:page:section:paragraph_id. L’invariant de citation de engram n’a donc AUCUNE réponse pour elle. Deux issues seulement : une classe d’exception documentée avec sa propre base d’assertion et son propre statut, ou faire des tours des documents de corpus citables. Relâcher l’invariant en silence éroderait précisément la propriété qui rend engram fiable comme archive.',
           source: 'recherche §4(3) / §15.4',
         },
         {
-          system: 'graphify — l’éviction',
+          system: 'engram — l’éviction',
           fact:
             'IL N’Y EN A AUCUNE : pas de décroissance, pas d’oubli, pas de consolidation forcée par un plafond — seulement GRAPH_JSON_MAX_BYTES à 512 Mio et un semantic-cleanup. Or TOUS les systèmes du corpus qui ont survécu à une capture continue en ont une. L’issue Hermes #66654 (« pollution de mémoire et accumulation périmée… aucun mécanisme de nettoyage ») est exactement ce à quoi ressemble son absence.',
           source: 'recherche §4(5)',
         },
         {
-          system: 'graphify — les écrivains concurrents',
+          system: 'engram — les écrivains concurrents',
           fact:
             'Aucun fichier de verrou n’a été trouvé dans le chemin d’écriture. Combiné au pilote de fusion aveugle aux suppressions de la carte D6, cela signifie qu’une capture vivante multi-CLI n’a aujourd’hui ni exclusion à l’écriture, ni propagation des retraits.',
           source: 'recherche §4(4) / §5',
         },
         {
-          system: 'graphify — l’observabilité',
+          system: 'engram — l’observabilité',
           fact:
             'Leçon généralisée du corpus, et elle vise cette carte : pour un substrat de mémoire, ÉCHOUER FORT à l’écriture et rendre l’état du fournisseur observable comptent plus que le modèle de stockage. needs_update, topology_signature et dirtyWorktree sont les bons instincts — mais RIEN aujourd’hui ne rend BRUYANTE une écriture de mémoire échouée ou sautée.',
           source: 'recherche §15.6',
@@ -730,7 +730,7 @@ export const agentMemoryDossier: AgentMemoryDossier = {
           behavior:
             'On ajoute une paire tx/tx_end à côté du t/t_end existant, en miroir de observed_at et ttl déjà présents dans la provenance d’extraction, plus deux colonnes indexées côté postgres.',
           consequence:
-            'C’est ADDITIF ET PEU CHER côté écriture, précisément parce que graphify est déjà uni-temporel (t, t_end, t_iso, t_src, recall --as-of, spécification marquée IMPLÉMENTATION PARTIELLE). Mais sans détecteur, rien ne pose jamais invalid_at : les paires restent des MÉTADONNÉES D’AUDIT et non un mécanisme de gestion de mémoire — et « la bi-temporalité comme gestion de mémoire longue » ne se réalise pas.',
+            'C’est ADDITIF ET PEU CHER côté écriture, précisément parce que engram est déjà uni-temporel (t, t_end, t_iso, t_src, recall --as-of, spécification marquée IMPLÉMENTATION PARTIELLE). Mais sans détecteur, rien ne pose jamais invalid_at : les paires restent des MÉTADONNÉES D’AUDIT et non un mécanisme de gestion de mémoire — et « la bi-temporalité comme gestion de mémoire longue » ne se réalise pas.',
         },
         {
           key: 'detecteur-assertions',
@@ -738,7 +738,7 @@ export const agentMemoryDossier: AgentMemoryDossier = {
           behavior:
             'On ajoute un détecteur de contradiction qui pose invalid_at — par exemple une opération de patch supersede_relation — en réutilisant le vocabulaire existant (superseded, previous_status).',
           consequence:
-            'C’est le seul chemin où la bi-temporalité gère réellement la mémoire. Mais c’est un ALGORITHME DIFFÉRENT de celui que graphify possède : graphify réconcilie des IDENTITÉS, pas des ASSERTIONS. Et c’est exactement la partie chère de Graphiti, dont le coût mesuré par lecture de code est d’environ 2 + 3E + N appels LLM par épisode, linéaire en nombre d’arêtes.',
+            'C’est le seul chemin où la bi-temporalité gère réellement la mémoire. Mais c’est un ALGORITHME DIFFÉRENT de celui que engram possède : engram réconcilie des IDENTITÉS, pas des ASSERTIONS. Et c’est exactement la partie chère de Graphiti, dont le coût mesuré par lecture de code est d’environ 2 + 3E + N appels LLM par épisode, linéaire en nombre d’arêtes.',
         },
         {
           key: 'graphiti-couche-vivante',
@@ -764,13 +764,13 @@ export const agentMemoryDossier: AgentMemoryDossier = {
           status: 'unverified',
         },
         {
-          system: 'graphify',
+          system: 'engram',
           fact:
-            'La partie chère, dite franchement : la bi-temporalité n’est utile QUE lorsque quelque chose pose invalid_at. graphify a le vocabulaire et un point d’accroche naturel, mais le détecteur est un travail neuf, et sa nature diffère de la réconciliation d’identité existante.',
+            'La partie chère, dite franchement : la bi-temporalité n’est utile QUE lorsque quelque chose pose invalid_at. engram a le vocabulaire et un point d’accroche naturel, mais le détecteur est un travail neuf, et sa nature diffère de la réconciliation d’identité existante.',
           source: 'recherche §13 / §14.3',
         },
         {
-          system: 'graphify — friction immédiate',
+          system: 'engram — friction immédiate',
           fact:
             'Deux frictions précèdent le second axe. D’abord une incohérence d’intervalle DÉJÀ présente : la spécification écrit [t, t_end] fermé, le rendeur de scène traite [t, t_end) demi-ouvert — une erreur d’un cran aux bornes de bucket, qu’un second axe multiplierait par quatre. Ensuite queryWindow, le chemin de lecture temporel, n’existe QUE sur le backend postgres.',
           source: 'recherche §13 / §8 — SPEC_AGENTSTATS_TIMEORIENTED.md:42, src/studio-scene.ts:32-34',
@@ -820,9 +820,9 @@ export const agentMemoryDossier: AgentMemoryDossier = {
         },
         {
           key: 'commit-git',
-          title: 'Le commit git — le déclencheur actuel de graphify',
+          title: 'Le commit git — le déclencheur actuel de engram',
           behavior:
-            'post-commit, post-checkout, post-merge et post-rewrite écrivent needs_update, exportent GRAPHIFY_CHANGED et lancent une reconstruction détachée. C’est déjà câblé et éprouvé.',
+            'post-commit, post-checkout, post-merge et post-rewrite écrivent needs_update, exportent ENGRAM_CHANGED et lancent une reconstruction détachée. C’est déjà câblé et éprouvé.',
           consequence:
             'C’est le SEUL déclencheur du corpus qui coïncide avec une unité d’intention DÉCLARÉE PAR UN HUMAIN — un commit dit « voilà un tout cohérent ». Mais une session peut brûler tout son contexte sans un seul commit : ce déclencheur peut ne jamais se produire quand il faudrait.',
         },
@@ -857,13 +857,13 @@ export const agentMemoryDossier: AgentMemoryDossier = {
         {
           system: 'La critique la plus tranchante',
           fact:
-            '« Résumer puis jeter… est techniquement de l’éviction, mais c’est une COMPACTION AVEC PERTE plutôt qu’une CONSOLIDATION. » Déclencher la consolidation à la frontière d’éviction consolide CE QUI A SURVÉCU, pas ce qui importait : ce qui n’a jamais été consolidé est simplement perdu, et a peut-être déjà été élagué. S’y ajoutent une perte cumulative sur compactions répétées et un effet de « lexique fantôme » (le vocabulaire que le modèle avait construit disparaît). Le risque miroir est la double écriture d’un cycle à l’autre, ce qui EXIGE des écritures idempotentes clés par le contenu — graphify a déjà la clé d’identité de citation source_file|page|section|paragraph_id, cognee son id_for().',
+            '« Résumer puis jeter… est techniquement de l’éviction, mais c’est une COMPACTION AVEC PERTE plutôt qu’une CONSOLIDATION. » Déclencher la consolidation à la frontière d’éviction consolide CE QUI A SURVÉCU, pas ce qui importait : ce qui n’a jamais été consolidé est simplement perdu, et a peut-être déjà été élagué. S’y ajoutent une perte cumulative sur compactions répétées et un effet de « lexique fantôme » (le vocabulaire que le modèle avait construit disparaît). Le risque miroir est la double écriture d’un cycle à l’autre, ce qui EXIGE des écritures idempotentes clés par le contenu — engram a déjà la clé d’identité de citation source_file|page|section|paragraph_id, cognee son id_for().',
           source: 'recherche §6',
         },
         {
           system: 'Les déclencheurs disponibles',
           fact:
-            'Ils sont tous réels et mesurent tous un signal DIFFÉRENT : pression de tokens (hooks de compaction), silence (débounce LangMem), inactivité horloge (temps de sommeil Letta), COMPTE DE TOURS (modulo N de Letta — le plus prévisible), capacité (plafond dur de Hermes, FIFO de MemoryOS), et COMMIT GIT (graphify aujourd’hui — le seul qui coïncide avec une unité d’intention déclarée par un humain).',
+            'Ils sont tous réels et mesurent tous un signal DIFFÉRENT : pression de tokens (hooks de compaction), silence (débounce LangMem), inactivité horloge (temps de sommeil Letta), COMPTE DE TOURS (modulo N de Letta — le plus prévisible), capacité (plafond dur de Hermes, FIFO de MemoryOS), et COMMIT GIT (engram aujourd’hui — le seul qui coïncide avec une unité d’intention déclarée par un humain).',
           source: 'recherche §6 / §14.2',
         },
       ],
@@ -913,7 +913,7 @@ export const agentMemoryDossier: AgentMemoryDossier = {
       ],
       mechanisms: [
         {
-          system: 'graphify — l’arithmétique de la file',
+          system: 'engram — l’arithmétique de la file',
           fact:
             'Le cycle de vie de revue a été conçu pour des candidats par LOTS. La capture vivante INVERSE le rapport : capture continue d’un côté, revue humaine par à-coups de l’autre. Comme la file est estampillée graph_hash, profile_hash et generated_at, une reconstruction entre capture et revue rend les candidats en attente périmés — donc un relecteur lent peut faire face à une file DÉFINITIVEMENT périmée. C’est le mécanisme même qui protège la correction qui se met à affamer la revue. dirtyWorktree est déjà suivi dans le contexte du patch.',
           source: 'recherche §7 / §15.5',
@@ -970,7 +970,7 @@ export const agentMemoryDossier: AgentMemoryDossier = {
           behavior:
             'Le journal append-only devient la source de vérité et le graphe une projection déterministe, rejouable, forkable à n’importe quel événement. Art antérieur nommé : « The Log is the Agent », journal append-only comme source de vérité, graphe comme projection déterministe, fork bon marché.',
           consequence:
-            'C’est la cible dont graphify est DÉJÀ LE PLUS PROCHE : trois journaux append-only existent (.graphify/memory/*.md, les patches appliqués et rejetés en JSONL, et le journal de décisions autoritaire), graph.json est déjà un artefact dérivé avec topology_signature, needs_update, built_from_commit et un tri déterministe, et une primitive d’idempotence existe déjà (la clé d’identité de citation). Quatre pièces manquent, toutes nommables : un FOLD qui rejoue le journal de décisions au build, des événements de pierre tombale ou de supersession pour que les suppressions survivent à une union, un mécanisme d’instantané pour borner le rejeu, et une règle pour les opérations non commutatives.',
+            'C’est la cible dont engram est DÉJÀ LE PLUS PROCHE : trois journaux append-only existent (.engram/memory/*.md, les patches appliqués et rejetés en JSONL, et le journal de décisions autoritaire), graph.json est déjà un artefact dérivé avec topology_signature, needs_update, built_from_commit et un tri déterministe, et une primitive d’idempotence existe déjà (la clé d’identité de citation). Quatre pièces manquent, toutes nommables : un FOLD qui rejoue le journal de décisions au build, des événements de pierre tombale ou de supersession pour que les suppressions survivent à une union, un mécanisme d’instantané pour borner le rejeu, et une règle pour les opérations non commutatives.',
         },
         {
           key: 'crdt-sur-le-document',
@@ -985,7 +985,7 @@ export const agentMemoryDossier: AgentMemoryDossier = {
         {
           system: 'Automerge — les chiffres',
           fact:
-            'Automerge 2.0 dépliait l’historique d’opérations non compressé au chargement : sur un gros document réel (Moby Dick avec tout son historique) cela a pris 17 HEURES et a quand même échoué. La 3.0 garde l’encodage colonnaire compressé vivant : 9 secondes, mémoire de pointe 700 Mo ramenée à 1,3 Mo, soit environ 500×. Le colonnaire coûte environ 1,1 octet par opération contre environ 55 en naïf, soit environ 50×. IMPLICATION DIRECTE POUR GRAPHIFY : un flux de travail qui RÉGÉNÈRE de façon répétée un gros graphe dérivé gonflerait l’historique d’opérations exactement de la manière pathologique — chaque reconstruction devient de la métadonnée CRDT permanente, sauf si une compaction est conçue exprès.',
+            'Automerge 2.0 dépliait l’historique d’opérations non compressé au chargement : sur un gros document réel (Moby Dick avec tout son historique) cela a pris 17 HEURES et a quand même échoué. La 3.0 garde l’encodage colonnaire compressé vivant : 9 secondes, mémoire de pointe 700 Mo ramenée à 1,3 Mo, soit environ 500×. Le colonnaire coûte environ 1,1 octet par opération contre environ 55 en naïf, soit environ 50×. IMPLICATION DIRECTE POUR ENGRAM : un flux de travail qui RÉGÉNÈRE de façon répétée un gros graphe dérivé gonflerait l’historique d’opérations exactement de la manière pathologique — chaque reconstruction devient de la métadonnée CRDT permanente, sauf si une compaction est conçue exprès.',
           source: 'recherche §9',
         },
         {
@@ -997,11 +997,11 @@ export const agentMemoryDossier: AgentMemoryDossier = {
         {
           system: 'Le piège du build non déterministe',
           fact:
-            'Un mode de défaillance pour lequel AUCUN art antérieur n’a été trouvé : « résoudre les conflits dans la source, régénérer le fichier dérivé » suppose un BUILD DÉTERMINISTE. Avec un LLM dans l’extraction, la description ou l’étiquetage, la même source produit un graphe DIFFÉRENT d’une régénération à l’autre, ce qui sape la propriété de sûreté centrale du patron « pilote de fusion sur artefact dérivé ». graphify y échappe en partie — son chemin AST est déterministe et sans LLM — mais une couche de mémoire à capture vivante se situe du côté NON déterministe.',
+            'Un mode de défaillance pour lequel AUCUN art antérieur n’a été trouvé : « résoudre les conflits dans la source, régénérer le fichier dérivé » suppose un BUILD DÉTERMINISTE. Avec un LLM dans l’extraction, la description ou l’étiquetage, la même source produit un graphe DIFFÉRENT d’une régénération à l’autre, ce qui sape la propriété de sûreté centrale du patron « pilote de fusion sur artefact dérivé ». engram y échappe en partie — son chemin AST est déterministe et sans LLM — mais une couche de mémoire à capture vivante se situe du côté NON déterministe.',
           source: 'recherche §9',
         },
         {
-          system: 'graphify — ce qui existe déjà',
+          system: 'engram — ce qui existe déjà',
           fact:
             'La réconciliation est DÉJÀ un journal append-only qui NE MUTE PAS le graphe : applyOntologyPatch() ajoute au journal de décisions autoritaire en JSONL plus les patches appliqués et rejetés, et écrit needs_update. Dry-run par défaut, chemin de décisions mis en prison, file estampillée pour que la péremption soit détectable. Autrement dit, la moitié « journal » du patron est déjà là ; c’est la moitié « fold » qui manque.',
           source: 'recherche §4 — src/ontology-patch.ts:578-620',
@@ -1014,7 +1014,7 @@ export const agentMemoryDossier: AgentMemoryDossier = {
       recommendation:
         'Avant de choisir entre différer et construire, faire trancher l’inconnue ci-dessus : si le journal de décisions n’est PAS rejoué à la reconstruction, alors « journal plus fold » n’est pas une cible lointaine mais la réparation d’un chaînon déjà manquant, et « mono-écrivain d’abord » ne diffère pas une dépense, il laisse une incohérence en place. C’est le seul élément qui réordonne réellement les options de cette carte.',
       nextWork:
-        'Poser la question au propriétaire du code de reconstruction de graphify (une heure), puis, selon la réponse, spécifier soit le fold manquant, soit les événements de pierre tombale et l’instantané qui rendraient le journal autoritaire.',
+        'Poser la question au propriétaire du code de reconstruction de engram (une heure), puis, selon la réponse, spécifier soit le fold manquant, soit les événements de pierre tombale et l’instantané qui rendraient le journal autoritaire.',
     },
     {
       key: 'D13',
@@ -1038,7 +1038,7 @@ export const agentMemoryDossier: AgentMemoryDossier = {
           behavior:
             'Les forks du germe et son invariant de confiance restent en vigueur ; les réponses de ce dossier doivent être réconciliées contre F1, F4 et F5, et contre sa note de périmètre.',
           consequence:
-            'On garde l’invariant de confiance et la table d’ownership, et la bonne nouvelle est que vos réponses ATTERRISSENT largement sur les positions déjà posées : D5 rejoint F4 (« le port de backend GraphStore EST le port de mémoire externe »), D3 rejoint F5, D1 rejoint F1 (étendre le schéma en place). Mais on hérite aussi de ses points ouverts — F6 bloque le périmètre final — et de sa frontière de périmètre, qui est le vrai obstacle : la spécification de graphify enregistre que la mémoire autorisée et la sémantique de persona/connaissance h2a « restent non approuvées et hors périmètre », ce que la réponse D1 franchirait.',
+            'On garde l’invariant de confiance et la table d’ownership, et la bonne nouvelle est que vos réponses ATTERRISSENT largement sur les positions déjà posées : D5 rejoint F4 (« le port de backend GraphStore EST le port de mémoire externe »), D3 rejoint F5, D1 rejoint F1 (étendre le schéma en place). Mais on hérite aussi de ses points ouverts — F6 bloque le périmètre final — et de sa frontière de périmètre, qui est le vrai obstacle : la spécification de engram enregistre que la mémoire autorisée et la sémantique de persona/connaissance h2a « restent non approuvées et hors périmètre », ce que la réponse D1 franchirait.',
         },
         {
           key: 'fusionner-en-un-document',
@@ -1053,7 +1053,7 @@ export const agentMemoryDossier: AgentMemoryDossier = {
         {
           system: 'Le germe — les forks',
           fact:
-            'H2A_MEMORY_STUDY_SEED.md (23/06/2026, statut « germe DRAFT, le principal a validé le lancement de l’étude ») pose six forks avec, pour chacun, une inclinaison et un PROPRIÉTAIRE DE L’APPEL. F1 schéma de mémoire : étendre project-graph/v1 en place, en ajoutant des types de nœuds MemoryNote, UserModel, Persona et Skill, contre un schéma frère agent-memory/v1 — inclinaison : étendre en place, appel à graphify, signé par l’architecte. F2 placement de la persona : liée au BINDING instance × rôle × slot, contre l’instance pérenne, contre un artefact Persona autonome — inclinaison : le BINDING, appel au pair h2a. F3 rôles de code comme rôles h2a de premier ordre (ce qui étendrait le vocabulaire FIGÉ, risque load-bearing) contre des rôles locaux au harnais liés sur AGENTS — inclinaison : locaux au harnais, appel conjoint pair h2a et harnais. F4 port de mémoire externe : le port de backend GraphStore EST le port, sans nouvelle abstraction, plus le choix d’un fournisseur d’embeddings FR (fork E5 ouvert : Cohere, Ollama ou pgvector natif) — appel à graphify. F5 porte de mémoire autorisée : graphify remember en écriture automatique contre approbation humaine ou par rôle — inclinaison : GATÉE pour UserModel, automatique avec supersession pour MemoryNote, appel conjoint graphify et principal. F6 : le « stp » listé par le principal est-il un 5e composant sentropic ou « s’il te plaît » ? OUVERT, bloque le périmètre final.',
+            'H2A_MEMORY_STUDY_SEED.md (23/06/2026, statut « germe DRAFT, le principal a validé le lancement de l’étude ») pose six forks avec, pour chacun, une inclinaison et un PROPRIÉTAIRE DE L’APPEL. F1 schéma de mémoire : étendre project-graph/v1 en place, en ajoutant des types de nœuds MemoryNote, UserModel, Persona et Skill, contre un schéma frère agent-memory/v1 — inclinaison : étendre en place, appel à engram, signé par l’architecte. F2 placement de la persona : liée au BINDING instance × rôle × slot, contre l’instance pérenne, contre un artefact Persona autonome — inclinaison : le BINDING, appel au pair h2a. F3 rôles de code comme rôles h2a de premier ordre (ce qui étendrait le vocabulaire FIGÉ, risque load-bearing) contre des rôles locaux au harnais liés sur AGENTS — inclinaison : locaux au harnais, appel conjoint pair h2a et harnais. F4 port de mémoire externe : le port de backend GraphStore EST le port, sans nouvelle abstraction, plus le choix d’un fournisseur d’embeddings FR (fork E5 ouvert : Cohere, Ollama ou pgvector natif) — appel à engram. F5 porte de mémoire autorisée : engram remember en écriture automatique contre approbation humaine ou par rôle — inclinaison : GATÉE pour UserModel, automatique avec supersession pour MemoryNote, appel conjoint engram et principal. F6 : le « stp » listé par le principal est-il un 5e composant sentropic ou « s’il te plaît » ? OUVERT, bloque le périmètre final.',
           source: 'lu à la source — référence locale non publiée §2',
         },
         {
@@ -1065,19 +1065,19 @@ export const agentMemoryDossier: AgentMemoryDossier = {
         {
           system: 'Le germe — le périmètre et l’ownership',
           fact:
-            'Deux bornes que ce dossier doit regarder en face. D’abord la table d’ownership : graphify possède le SUBSTRAT (et les appels F1, F4, F5), agent-stats le RELAIS transcript→graphe, h2a les RÔLES ET LA PERSONA (F2, F3 — noté load-bearing, « le pair h2a doit consentir »), le harnais les RÔLES DE CODE stables. Ensuite le premier incrément déjà arrêté : Increment 0 = écriture de MemoryNote plus rappel scopé par rôle, en étendant project-graph/v1 en place, SANS persona, pour que F2 et F3 ne le bloquent pas. Le germe précise aussi, en toutes lettres, que l’on n’installe, ne dépend et n’intègre PAS Nous Hermes : « Hermes est une RÉFÉRENCE SEULEMENT » — et il OUTREPASSE explicitement la recommandation des trois investigations d’ingérer Hermes comme 4e hôte agent-stats.',
+            'Deux bornes que ce dossier doit regarder en face. D’abord la table d’ownership : engram possède le SUBSTRAT (et les appels F1, F4, F5), agent-stats le RELAIS transcript→graphe, h2a les RÔLES ET LA PERSONA (F2, F3 — noté load-bearing, « le pair h2a doit consentir »), le harnais les RÔLES DE CODE stables. Ensuite le premier incrément déjà arrêté : Increment 0 = écriture de MemoryNote plus rappel scopé par rôle, en étendant project-graph/v1 en place, SANS persona, pour que F2 et F3 ne le bloquent pas. Le germe précise aussi, en toutes lettres, que l’on n’installe, ne dépend et n’intègre PAS Nous Hermes : « Hermes est une RÉFÉRENCE SEULEMENT » — et il OUTREPASSE explicitement la recommandation des trois investigations d’ingérer Hermes comme 4e hôte agent-stats.',
           source: 'lu à la source — H2A_MEMORY_STUDY_SEED.md §1, §3, §4 et NATIVE_AGENT_MEMORY_DESIGN.md',
         },
         {
           system: 'La frontière de périmètre que D1 franchirait',
           fact:
-            'Vérifié mot pour mot dans la spécification de graphify, dont l’état est « IMPLÉMENTATION PARTIELLE » : « T7 projette dans le graphe agent-stats des preuves de coordination h2a strictement locales ; la mémoire autorisée et la sémantique de persona/connaissance h2a restent NON APPROUVÉES ET HORS PÉRIMÈTRE. » Or D1 et D8 portent précisément sur de la mémoire autorisée. Le statut de cette borne n’est pas une formalité : soit elle est levée explicitement, soit la composition demandée est hors périmètre du document qui la régit.',
+            'Vérifié mot pour mot dans la spécification de engram, dont l’état est « IMPLÉMENTATION PARTIELLE » : « T7 projette dans le graphe agent-stats des preuves de coordination h2a strictement locales ; la mémoire autorisée et la sémantique de persona/connaissance h2a restent NON APPROUVÉES ET HORS PÉRIMÈTRE. » Or D1 et D8 portent précisément sur de la mémoire autorisée. Le statut de cette borne n’est pas une formalité : soit elle est levée explicitement, soit la composition demandée est hors périmètre du document qui la régit.',
           source: 'lu à la source — référence locale non publiée',
         },
         {
           system: 'La conception compagnon',
           fact:
-            'NATIVE_AGENT_MEMORY_DESIGN.md détaille six capacités avec un effort chiffré : mémoire autorisée persistante (effort M — « graphify a la mémoire en LECTURE (transcripts) mais aucun chemin d’écriture autorisée par l’agent »), rappel inter-sessions (S, largement déjà bâti), lignée de session avec un discriminant reason valant compaction, subagent ou resume (S–M), persona/SOUL (L, la plus grosse surface neuve et le fork bloquant), mémoire procédurale et skills (M), port de mémoire externe (S, « le port existe déjà »). Elle fixe aussi le schéma du substrat : graphify.agent-stats.project-graph/v1.',
+            'NATIVE_AGENT_MEMORY_DESIGN.md détaille six capacités avec un effort chiffré : mémoire autorisée persistante (effort M — « engram a la mémoire en LECTURE (transcripts) mais aucun chemin d’écriture autorisée par l’agent »), rappel inter-sessions (S, largement déjà bâti), lignée de session avec un discriminant reason valant compaction, subagent ou resume (S–M), persona/SOUL (L, la plus grosse surface neuve et le fork bloquant), mémoire procédurale et skills (M), port de mémoire externe (S, « le port existe déjà »). Elle fixe aussi le schéma du substrat : engram.agent-stats.project-graph/v1.',
           source: 'lu à la source — référence locale non publiée §1',
         },
       ],
@@ -1100,7 +1100,7 @@ export const agentMemoryDossier: AgentMemoryDossier = {
 export const agentMemoryMatrix: AgentMemoryMatrix = {
   caption: 'État de l’art — matrice de comparaison des substrats mémoire (corrigée en révision 2)',
   legend:
-    'Légende — Stockage : FILE/VEC/KG/HYB. Récupération : sem(antique)/graph/temporal/kw(mot-clé)/nav(igation)/hybrid. Réconciliation : fusion d’entités + conflit/temporalité. Écriture : AUTO (extraction automatique) / SELF (auto-édition par l’agent) / EXPL (explicite/curée) / BUILD (batch, opérateur). RAM : L = léger/embarqué, M = moyen, H = lourd (serveur+BD). Adéquation = vis-à-vis de la cible (agent persistant, multi-CLI, local-first). Les cellules corrigées en révision 2 sont celles de Hermes (plafonds en caractères, licence MIT), Letta (verrouillage optimiste, pas dernier-écrivain-gagnant), ctx (MCP étendu, git ordinaire sans CRDT), graphify (ingestion de conversations et rappel ponctuel déjà livrés), cognee (intervalles d’événements, non bi-temporel) et Zep/Graphiti (coût LLM linéaire en arêtes).',
+    'Légende — Stockage : FILE/VEC/KG/HYB. Récupération : sem(antique)/graph/temporal/kw(mot-clé)/nav(igation)/hybrid. Réconciliation : fusion d’entités + conflit/temporalité. Écriture : AUTO (extraction automatique) / SELF (auto-édition par l’agent) / EXPL (explicite/curée) / BUILD (batch, opérateur). RAM : L = léger/embarqué, M = moyen, H = lourd (serveur+BD). Adéquation = vis-à-vis de la cible (agent persistant, multi-CLI, local-first). Les cellules corrigées en révision 2 sont celles de Hermes (plafonds en caractères, licence MIT), Letta (verrouillage optimiste, pas dernier-écrivain-gagnant), ctx (MCP étendu, git ordinaire sans CRDT), engram (ingestion de conversations et rappel ponctuel déjà livrés), cognee (intervalles d’événements, non bi-temporel) et Zep/Graphiti (coût LLM linéaire en arêtes).',
   columns: [
     { key: 'approche', label: 'Approche' },
     { key: 'stockage', label: 'Stockage' },
@@ -1202,7 +1202,7 @@ export const agentMemoryMatrix: AgentMemoryMatrix = {
       adequation: 'Moyenne',
     },
     {
-      approche: 'graphify (existant)',
+      approche: 'engram (existant)',
       stockage: 'KG JSON (+ port GraphStore : file/neo4j/spanner/postgres)',
       recuperation: 'requête/chemin/explain + recall --as-of (uni-temporel) ; queryWindow POSTGRES SEULEMENT',
       reconciliation: 'réconciliation d’IDENTITÉ + revue 9 états + citations ; pas de réconciliation d’assertion',

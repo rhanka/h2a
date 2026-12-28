@@ -120,7 +120,7 @@ describe("ground truth is gated on git-verb inputs (spoof resistance)", () => {
 // ---------------------------------------------------------------------------
 
 describe("track-join: multi-WP ids and decision.targets ULIDs", () => {
-  const H2A = "claude:graphify:17bddf135979";
+  const H2A = "claude:engram:17bddf135979";
 
   it("an id mandated to several WPs joins to ALL of them", () => {
     const ledger = [
@@ -177,7 +177,7 @@ describe("track-join: multi-WP ids and decision.targets ULIDs", () => {
           decisionKind: "delegation",
           title: "WP9 agent-stats design (consensus)",
           targets: ["01KTSBMC1HJ1N8XMQYK17CGDAP"],
-          dossier: { context: "WP9 agent-stats delegated to codex:graphify:b7615bbd3189. Conductor remains owner of WP6 publication." },
+          dossier: { context: "WP9 agent-stats delegated to codex:engram:b7615bbd3189. Conductor remains owner of WP6 publication." },
         },
       }),
     ].join("\n");
@@ -185,7 +185,7 @@ describe("track-join: multi-WP ids and decision.targets ULIDs", () => {
     const wp9 = items.get("01KTSBMC1HJ1N8XMQYK17CGDAP")!;
     const wp6 = items.get("01ITEMWP6AAAAAAAAAAAAAAAAA")!;
     // The targeted item gets the id even though its title has no WP token...
-    expect(wp9.h2aInstanceIds).toContain("codex:graphify:b7615bbd3189");
+    expect(wp9.h2aInstanceIds).toContain("codex:engram:b7615bbd3189");
     // ...and inherits the WP label from the single-target decision title.
     expect(wp9.wp).toBe("WP9");
     // The prose mention of "WP6" must NOT leak the id into the WP6 item.
@@ -217,7 +217,7 @@ describe("rank-4 h2a-registry link is identity only", () => {
     ].join("\n");
     const fact = normalizeCodex(parseCodexRollout(lines, "ro-1"));
     const instances: H2aInstance[] = [
-      { id: "codex:graphify:b7615bbd3189", host: "codex", name: "graphify", workspacePath: "/tmp/repo", label: "graphify" },
+      { id: "codex:engram:b7615bbd3189", host: "codex", name: "engram", workspacePath: "/tmp/repo", label: "engram" },
     ];
     const links = correlate({ facts: [fact], instances, commits: [] });
     const rank4 = links.find((l) => l.rule === "h2a-registry");
@@ -238,7 +238,7 @@ describe("rank-4 h2a-registry link is identity only", () => {
     ].join("\n");
     const fact = normalizeCodex(parseCodexRollout(lines, "m-1"));
     const instances: H2aInstance[] = [
-      { id: "codex:graphify:b7615bbd3189", host: "codex", name: "graphify", workspacePath: "/tmp/repo", label: "graphify" },
+      { id: "codex:engram:b7615bbd3189", host: "codex", name: "engram", workspacePath: "/tmp/repo", label: "engram" },
     ];
     const links = correlate({ facts: [fact], instances, commits: [] });
     const rank4 = links.find((l) => l.rule === "h2a-registry");
@@ -346,16 +346,16 @@ describe("rank-2 pr-merge hardening", () => {
 
 describe("discover: worktree slug dirs", () => {
   it("repoSlug maps every non-alphanumeric character to '-' like the Claude host", () => {
-    expect(repoSlug("/home/u/src/graphify")).toBe("-home-u-src-graphify");
+    expect(repoSlug("/home/u/src/engram")).toBe("-home-u-src-engram");
     expect(repoSlug("/home/u/src/repo.js")).toBe("-home-u-src-repo-js");
-    expect(repoSlug("/home/u/src/graphify/.claude/worktrees/agent-x")).toBe(
-      "-home-u-src-graphify--claude-worktrees-agent-x",
+    expect(repoSlug("/home/u/src/engram/.claude/worktrees/agent-x")).toBe(
+      "-home-u-src-engram--claude-worktrees-agent-x",
     );
   });
 
   it("discoverClaude scans the repo dir AND its worktree slug dirs", () => {
     const home = tmp("agentstats-home-");
-    const repoRoot = "/home/u/src/graphify";
+    const repoRoot = "/home/u/src/engram";
     const slug = repoSlug(repoRoot);
     const mainDir = join(home, ".claude", "projects", slug);
     const wtDir = join(home, ".claude", "projects", `${slug}--claude-worktrees-agent-1`);
@@ -448,12 +448,12 @@ describe("cross-repo segmentation", () => {
 
 describe("redaction hardening", () => {
   it("redacts the dash-slug home form", () => {
-    const out = redact("ls ~/.claude/projects/-home-antoinefa-src-graphify--claude-worktrees-x/", "/home/antoinefa");
+    const out = redact("ls ~/.claude/projects/-home-antoinefa-src-engram--claude-worktrees-x/", "/home/antoinefa");
     expect(out).not.toContain("antoinefa");
   });
 
   it("redacts a dash-slug inside a /tmp path", () => {
-    const out = redact("cp /tmp/seed/-home-antoinefa-src-graphify/file .", "/home/antoinefa");
+    const out = redact("cp /tmp/seed/-home-antoinefa-src-engram/file .", "/home/antoinefa");
     expect(out).not.toContain("antoinefa");
   });
 
@@ -525,8 +525,8 @@ describe("stats table: residual row, weighted tokens, confidence", () => {
 
   it("renders an unattributed/human residual row for honest coverage", () => {
     const repoRoot = tmp("agentstats-resid-");
-    mkdirSync(join(repoRoot, ".graphify", "agents"), { recursive: true });
-    writeFileSync(join(repoRoot, ".graphify", "agents", "facts.jsonl"), JSON.stringify(rank1Fact()) + "\n");
+    mkdirSync(join(repoRoot, ".engram", "agents"), { recursive: true });
+    writeFileSync(join(repoRoot, ".engram", "agents", "facts.jsonl"), JSON.stringify(rank1Fact()) + "\n");
     const { rows, residual } = computeAgentStats(repoRoot, {
       injectedCommits: [
         { sha: "abc1234" + "0".repeat(33), subject: "agent work" },
@@ -543,21 +543,21 @@ describe("stats table: residual row, weighted tokens, confidence", () => {
 
   it("persists attribution links append-only so numbers survive branch GC", () => {
     const repoRoot = tmp("agentstats-links-");
-    mkdirSync(join(repoRoot, ".graphify", "agents"), { recursive: true });
-    writeFileSync(join(repoRoot, ".graphify", "agents", "facts.jsonl"), JSON.stringify(rank1Fact()) + "\n");
+    mkdirSync(join(repoRoot, ".engram", "agents"), { recursive: true });
+    writeFileSync(join(repoRoot, ".engram", "agents", "facts.jsonl"), JSON.stringify(rank1Fact()) + "\n");
     const first = computeAgentStats(repoRoot, {
       injectedCommits: [{ sha: "abc1234" + "0".repeat(33), subject: "x" }],
       skipPrMerges: true,
     });
     expect(first.rows[0]!.commits).toBe(1);
-    expect(existsSync(join(repoRoot, ".graphify", "agents", "links.jsonl"))).toBe(true);
+    expect(existsSync(join(repoRoot, ".engram", "agents", "links.jsonl"))).toBe(true);
     // Branch GC: the sha vanished from git log. The persisted link keeps credit.
     const second = computeAgentStats(repoRoot, { injectedCommits: [], skipPrMerges: true });
     expect(second.rows[0]!.commits).toBe(1);
     // Append-only and deduped: a third run does not grow the file.
-    const sizeAfterSecond = readFileSync(join(repoRoot, ".graphify", "agents", "links.jsonl"), "utf-8").length;
+    const sizeAfterSecond = readFileSync(join(repoRoot, ".engram", "agents", "links.jsonl"), "utf-8").length;
     computeAgentStats(repoRoot, { injectedCommits: [], skipPrMerges: true });
-    const sizeAfterThird = readFileSync(join(repoRoot, ".graphify", "agents", "links.jsonl"), "utf-8").length;
+    const sizeAfterThird = readFileSync(join(repoRoot, ".engram", "agents", "links.jsonl"), "utf-8").length;
     expect(sizeAfterThird).toBe(sizeAfterSecond);
   });
 });
@@ -570,7 +570,7 @@ describe("agent-stats wp: mandated vs evidenced sessions", () => {
       join(root, ".track", "events.jsonl"),
       readFileSync(new URL("./fixtures/agent-stats/track-ledger.jsonl", import.meta.url), "utf-8"),
     );
-    mkdirSync(join(root, ".graphify", "agents"), { recursive: true });
+    mkdirSync(join(root, ".engram", "agents"), { recursive: true });
     // Mandated session (WP9 thread-id) that never committed anything.
     const mandated = normalizeCodex(
       parseCodexRollout(
@@ -590,7 +590,7 @@ describe("agent-stats wp: mandated vs evidenced sessions", () => {
       ),
     );
     writeFileSync(
-      join(root, ".graphify", "agents", "facts.jsonl"),
+      join(root, ".engram", "agents", "facts.jsonl"),
       JSON.stringify(mandated) + "\n" + JSON.stringify(evidenced) + "\n",
     );
     return root;

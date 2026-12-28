@@ -48,7 +48,7 @@ export async function runSurfaceCli(argv, deps = {}) {
       const result = await buildSurface(manifest, {
         runner: deps.runner,
         cwd: deps.cwd,
-        graphifyFile: deps.graphifyFile,
+        engramFile: deps.engramFile,
         env: deps.env,
         mkdir: deps.mkdir,
         exists: deps.exists,
@@ -70,7 +70,7 @@ export async function runSurfaceCli(argv, deps = {}) {
 
 function formatSurfaceHelp() {
   return [
-    "stp surface — build AnalysisSurface graphs from graphify graph.json files",
+    "stp surface — build AnalysisSurface graphs from engram graph.json files",
     "",
     "Usage:",
     "  stp surface build <manifest> [--refresh]",

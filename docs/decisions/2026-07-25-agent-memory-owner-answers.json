@@ -7,7 +7,7 @@
   "answers": {
     "D1": {
       "option": "hybride",
-      "note": "Zep/Graphiti ressemble a ce qu'on fait avec graphify. on pourrait donc utiliser a la fois graphify pour la mémoire d'archive et la capture vivante. cependant tu ne m'as pas présenté comment hermes fait ou d'autres, il faut plus de détail"
+      "note": "Zep/Graphiti ressemble a ce qu'on fait avec engram. on pourrait donc utiliser a la fois engram pour la mémoire d'archive et la capture vivante. cependant tu ne m'as pas présenté comment hermes fait ou d'autres, il faut plus de détail"
     },
     "D2": {
       "option": "graphe-ontologique-corpus",
@@ -19,11 +19,11 @@
     },
     "D4": {
       "option": "bi-temporelle",
-      "note": "on repose a maxima sur graphify pour cela (évolution bi temporelle a co-design)"
+      "note": "on repose a maxima sur engram pour cela (évolution bi temporelle a co-design)"
     },
     "D5": {
       "option": "embarque-local",
-      "note": "il faut pouvoir reposer sur local first et permettre la capitalisation. graphify embarque un backend db et pourrait être configuré pour l'usage d'une tierce db, surtout lorsque h2a devient intégré a sentropic, version web"
+      "note": "il faut pouvoir reposer sur local first et permettre la capitalisation. engram embarque un backend db et pourrait être configuré pour l'usage d'une tierce db, surtout lorsque h2a devient intégré a sentropic, version web"
     },
     "D6": {
       "option": "crdt-append-log",

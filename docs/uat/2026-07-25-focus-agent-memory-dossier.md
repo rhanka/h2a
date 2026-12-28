@@ -50,7 +50,7 @@ checkpoints hold; a failing CRITICAL checkpoint blocks the release.
 - A6. **Corrections are visible, never silent.** The leading state-of-the-art card lists what the previous
   revision asserted and what the mechanism research found instead (Hermes caps in characters not tokens and
   no LLM consolidation; Letta not last-writer-wins; ctx's "convergent" is not a CRDT and it does ship MCP;
-  graphify already ingests transcripts). A rewritten matrix cell with no corresponding entry is a failure.
+  engram already ingests transcripts). A rewritten matrix cell with no corresponding entry is a failure.
 - A7. Round-2 cards quote the owner's own answer **verbatim** ("Découle de votre réponse à …"). A paraphrase
   in that block is a failure: the note is the reasoning, and a card built on our paraphrase of him is not
   his decision. D13 legitimately has no quote — it is the card nobody raised.
@@ -148,11 +148,11 @@ checkpoints hold; a failing CRITICAL checkpoint blocks the release.
 - 2026-07-25 — **revision 2** (`agent-memory-2026-07-25`, focus 0.3.0). The owner answered all seven
   decisions with substantive reasoning and flagged one gap explicitly — the first benchmark never showed
   *how* Hermes or the others actually work. Revision 2 answers it (mechanism facts on the cards, with
-  sources and with unverified items marked) and turns his answers into six new cards: D8 graphify as both
+  sources and with unverified items marked) and turns his answers into six new cards: D8 engram as both
   archive and live sink, D9 one graph both ontology-typed and bi-temporal, D10 the write trigger given that
   `PreCompact` cannot inject, D11 the pending-memory tier behind a Focus review session, D12 the
   single-writer-then-CRDT migration, D13 whether this dossier supersedes or extends the prior local design
-  seed in graphify's gitignored scratch directory. New checkpoints: A4, A5, A6, A7, F3, F4. The revision
+  seed in engram's gitignored scratch directory. New checkpoints: A4, A5, A6, A7, F3, F4. The revision
   bump deliberately keeps D1..D7 keyed identically so the committed answer set is not orphaned.
 - 2026-07-25 — **G2 fixed** (focus 0.3.1). The dossier rendered blank and unscrollable at every width
   ≤ 768 px because the design-system `AppShell` gives `.st-appShell__main` a zero `flex-basis` that starts

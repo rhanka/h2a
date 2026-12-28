@@ -2,7 +2,7 @@
 //
 // recallMemory dispatches through an INJECTED MemoryRecallPort and returns the
 // notes for the wake path. The port is stubbed here — this slice never wires to
-// real storage/graphify and is not wired into the actual wake/CLI path. I5
+// real storage/engram and is not wired into the actual wake/CLI path. I5
 // (fail-closed) is the point of half these tests: an absent port, a port that
 // throws/rejects, and a port that violates the notes-only projection all
 // REFUSE — nothing here can produce a silent `notes: []` a caller could

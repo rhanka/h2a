@@ -2,9 +2,9 @@
 //
 // The vendored copy (runtime/memory/port-v1, now in @sentropic/cluster-mesh) must (a) pin
 // MEMORY_PRODUCER_PORT_VERSION = 1, (b) stay data-pure (zero runtime imports —
-// the anti-cycle STRUCTURAL invariant graphify itself enforces at build), and
+// the anti-cycle STRUCTURAL invariant engram itself enforces at build), and
 // (c) expose the same validateMemoryNoteShape predicate the gate re-checks on
-// admission. This test operationalizes graphify's own build verification
+// admission. This test operationalizes engram's own build verification
 // (`grep '^import' src/memory-producer-port.ts` is empty) as a code check in
 // THIS repo too, so a future hand-edit that adds an import cannot pass silently.
 
@@ -30,7 +30,7 @@ test("the vendored port stays data-pure: zero runtime imports", () => {
   );
 });
 
-test("the vendored port carries a vendoring header naming its graphify source commit", () => {
+test("the vendored port carries a vendoring header naming its engram source commit", () => {
   const src = readMoved(PORT_SRC);
   assert.match(src, /VENDORED COPY/);
   assert.match(src, /2006839e/);

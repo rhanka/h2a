@@ -1,7 +1,7 @@
 /**
  * WP9 agent-stats — Phase 2 tests.
  *
- *   1. Structured output: stable `graphify.agent-stats/v1` JSON report
+ *   1. Structured output: stable `engram.agent-stats/v1` JSON report
  *      (agents, branches, commits, features, anonymized citations, confidence,
  *      token cost), sessions report, markdown rendering, conflict surface.
  *   2. agy/Gemini parser robustness: multi-session files, `$set.messages`
@@ -53,7 +53,7 @@ function makeFact(overrides: Partial<SessionFact> = {}): SessionFact {
     factId: "claude:s-1",
     host: "claude",
     sessionId: "s-1",
-    cwds: ["~/src/graphify"],
+    cwds: ["~/src/engram"],
     startedAt: "2026-06-01T10:00:00.000Z",
     endedAt: "2026-06-01T11:00:00.000Z",
     models: ["claude-fable-5"],
@@ -61,7 +61,7 @@ function makeFact(overrides: Partial<SessionFact> = {}): SessionFact {
     gitActions: [],
     groundTruth: emptyGroundTruth(),
     branchesObserved: ["feat/wp9-agent-stats"],
-    filesTouched: ["~/src/graphify/src/x.ts"],
+    filesTouched: ["~/src/engram/src/x.ts"],
     evidence: [
       { kind: "git-commit", text: "git commit -m x => [feat/wp9-agent-stats abc1234] x", timestamp: "2026-06-01T10:30:00.000Z" },
       { kind: "git-push", text: "git push origin HEAD", timestamp: "2026-06-01T10:40:00.000Z" },
@@ -70,7 +70,7 @@ function makeFact(overrides: Partial<SessionFact> = {}): SessionFact {
   };
 }
 
-const AGENT = "claude:graphify:17bddf135979";
+const AGENT = "claude:engram:17bddf135979";
 
 function makeRow(overrides: Partial<AgentStatsRow> = {}): AgentStatsRow {
   return {
@@ -103,10 +103,10 @@ function commitLink(overrides: Partial<CorrelationLink> = {}): CorrelationLink {
 }
 
 const instances: H2aInstance[] = [
-  { id: AGENT, host: "claude", name: "graphify", workspacePath: "~/src/graphify", label: "graphify" },
+  { id: AGENT, host: "claude", name: "engram", workspacePath: "~/src/engram", label: "engram" },
 ];
 
-describe("phase2: structured report (graphify.agent-stats/v1)", () => {
+describe("phase2: structured report (engram.agent-stats/v1)", () => {
   it("builds the documented schema: agents, branches, commits, features, citations, residual", () => {
     const report = buildReport({
       rows: [makeRow()],
@@ -208,14 +208,14 @@ describe("phase2: structured report (graphify.agent-stats/v1)", () => {
     );
     expect(md).toContain("# Agent stats");
     expect(md).toContain(`## ${AGENT}`);
-    expect(md).toContain("| `claude:graphify:17bddf135979` |");
+    expect(md).toContain("| `claude:engram:17bddf135979` |");
     expect(md).toContain("(unattributed/human)");
     expect(md).toContain("`abc1234` on `feat/wp9-agent-stats` (commit-sha-output, high)");
     expect(md).toContain("[git-commit]");
   });
 });
 
-describe("phase2: sessions report (graphify.agent-stats.sessions/v1)", () => {
+describe("phase2: sessions report (engram.agent-stats.sessions/v1)", () => {
   it("builds session entries with resolved agent identity (never a git author)", () => {
     const gt = emptyGroundTruth();
     gt.commitShas.push("abc1234");
@@ -238,7 +238,7 @@ describe("phase2: commit conflicts (same sha claimed by several agents)", () => 
   it("flags a commit claimed by two distinct agents, strongest rank first", () => {
     const other = commitLink({
       factId: "codex:s-2",
-      agentId: "codex:graphify:aaaabbbbcccc",
+      agentId: "codex:engram:aaaabbbbcccc",
       rank: 2,
       rule: "pr-merge",
       confidence: "high",
@@ -246,7 +246,7 @@ describe("phase2: commit conflicts (same sha claimed by several agents)", () => 
     const conflicts = detectCommitConflicts([commitLink(), other]);
     expect(conflicts).toHaveLength(1);
     expect(conflicts[0]!.sha).toBe("abc1234");
-    expect(conflicts[0]!.agents.map((a) => a.agentId)).toEqual([AGENT, "codex:graphify:aaaabbbbcccc"]);
+    expect(conflicts[0]!.agents.map((a) => a.agentId)).toEqual([AGENT, "codex:engram:aaaabbbbcccc"]);
   });
 
   it("does NOT flag the same agent claiming a commit from two sessions (resumed session)", () => {
@@ -305,7 +305,7 @@ describe("phase2: per-agent insight report (text)", () => {
   });
 
   it("filters agents by id substring", () => {
-    const filtered = filterReportAgents(fullReport(), "graphify");
+    const filtered = filterReportAgents(fullReport(), "engram");
     expect(filtered.agents).toHaveLength(1);
     expect(filterReportAgents(fullReport(), "nomatch").agents).toHaveLength(0);
     const text = formatReportText(filterReportAgents(fullReport(), "nomatch"));
@@ -416,7 +416,7 @@ describe("phase2: agy parser robustness", () => {
     expect(agyRow!.agentId).not.toBe("antoinefa");
 
     // persisted facts stay anonymized.
-    const factsRaw = readFileSync(join(repoRoot, ".graphify", "agents", "facts.jsonl"), "utf-8");
+    const factsRaw = readFileSync(join(repoRoot, ".engram", "agents", "facts.jsonl"), "utf-8");
     expect(factsRaw).not.toContain("fabien.antoine@example.com");
     expect(factsRaw).not.toMatch(/\/home\/[A-Za-z0-9._-]+\//);
   });
@@ -503,11 +503,11 @@ describe("phase2: attribution quality (adversarial)", () => {
 
   it("two agents claiming the same commit surface as a conflict (not silently merged)", () => {
     const a = committerFact();
-    const b = { ...committerFact(), factId: "claude:second", sessionId: "second", host: "claude" as const, cwds: ["~/src/graphify"] };
+    const b = { ...committerFact(), factId: "claude:second", sessionId: "second", host: "claude" as const, cwds: ["~/src/engram"] };
     const links = correlate({
       facts: [a, b],
       instances: [
-        { id: AGENT, host: "claude", name: "graphify", workspacePath: "~/src/graphify", label: "graphify" },
+        { id: AGENT, host: "claude", name: "engram", workspacePath: "~/src/engram", label: "engram" },
       ],
       commits: [{ sha: "abc1234" + "0".repeat(33), subject: "x" }],
     });

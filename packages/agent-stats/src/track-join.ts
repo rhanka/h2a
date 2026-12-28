@@ -9,7 +9,7 @@
  *       "WP2 Header DS -> 019ea9d2-7979-7991-8216-1b465ec8005b (Ohm); WP6 ..."
  *   - h2a instance ids (`host:name:hash12`), e.g.
  *       "WP1 to codex:codex-graph-lib:84a7f37d306b (env:...); WP2/WP3/WP5 to
- *        claude:graphify:17bddf135979 (env:...)"
+ *        claude:engram:17bddf135979 (env:...)"
  *
  * This module parses the ledger into a `{ trackItemId -> TrackItem }` map. Each
  * item carries its WP label (from the `item.created` title) plus the set of

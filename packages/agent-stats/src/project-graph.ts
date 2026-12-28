@@ -1,7 +1,7 @@
 /**
  * WP9 agent-stats → PROJECT/CONVERSATION graph.
  *
- * Turns agent-stats session facts into a graphify `graph.json` (node-link
+ * Turns agent-stats session facts into a engram `graph.json` (node-link
  * format) the studio can render: nodes = project / repos / sessions / agents /
  * branches / commits; edges = rename-lineage, belongs-to, touched-branch,
  * produced, commit-parent, branch-head, derived-from. Repo/project lanes are
@@ -11,7 +11,7 @@
  * RENAME RECONCILIATION (the core of this module):
  *   agent-stats keys repo identity off the cwd *path* and does not persist the
  *   git remote, so a repo that was renamed/moved on disk fragments into several
- *   path identities (e.g. `~/src/sentropic` → `~/src/graphify` → `/tmp/regraphify`).
+ *   path identities (e.g. `~/src/sentropic` → `~/src/engram` → `/tmp/reengram`).
  *   This builder reconciles those fragments into ONE canonical project node via
  *   a `ProjectIdentity` (a canonical id + an ordered list of path/remote
  *   aliases). Each distinct cwd root becomes a `repo` node; repo nodes that
@@ -31,7 +31,7 @@ import type { GitCommitMeta } from "./correlate.js";
 /** The h2a module's own projection labels; these are not a memory contract. */
 type ProjectionTrust = "earned" | "unverified";
 
-export const PROJECT_GRAPH_SCHEMA = "graphify.agent-stats.project-graph/v1";
+export const PROJECT_GRAPH_SCHEMA = "engram.agent-stats.project-graph/v1";
 
 /** One project's identity, reconciling every disk path it has lived at. */
 export interface ProjectIdentity {
@@ -49,7 +49,7 @@ export interface ProjectIdentity {
 }
 
 export interface ProjectAlias {
-  /** Display name for this incarnation (e.g. "sentropic", "graphify"). */
+  /** Display name for this incarnation (e.g. "sentropic", "engram"). */
   name: string;
   /**
    * cwd path prefixes that identify this incarnation. A session whose cwd
@@ -103,7 +103,7 @@ export interface H2aCoordinationEvidence {
   instanceId: string;
 }
 
-/** Node in the node-link graph (matches graphify GraphNode minimal subset). */
+/** Node in the node-link graph (matches engram GraphNode minimal subset). */
 interface GraphNodeOut {
   id: string;
   label: string;
@@ -372,7 +372,7 @@ function envelope(bounds: Iterable<number | undefined>): TemporalStamp {
  *
  * Only sessions that match an alias of the given identity are included — this is
  * what "start with just the sentropic repo, rename-aware" means: feed the
- * sentropic identity (with its sentropic/graphify/regraphify aliases) and every
+ * sentropic identity (with its sentropic/engram/reengram aliases) and every
  * session across those paths collapses into one project.
  */
 export function buildProjectGraph(opts: BuildProjectGraphOptions): ProjectGraph {

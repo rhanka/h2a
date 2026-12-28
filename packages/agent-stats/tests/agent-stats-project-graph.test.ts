@@ -1,7 +1,7 @@
 /**
  * WP9 agent-stats → project/conversation graph builder tests.
  *
- * Focus = RENAME RECONCILIATION: sentropic → graphify → regraphify all collapse
+ * Focus = RENAME RECONCILIATION: sentropic → engram → reengram all collapse
  * into ONE project node, with rename-lineage edges chaining the incarnations and
  * every session/agent/branch/commit hung off the right repo.
  */
@@ -21,11 +21,11 @@ import { buildStudioScene } from "../src/vendor/studio-scene.js";
 
 const sentropicIdentity: ProjectIdentity = {
   canonicalId: "sentropic",
-  label: "Sentropic / Graphify (project)",
+  label: "Sentropic / Engram (project)",
   aliases: [
     { name: "sentropic", pathPrefixes: ["~/src/sentropic", "/home/u/src/sentropic"], remote: "rhanka/sentropic" },
-    { name: "graphify", pathPrefixes: ["~/src/graphify", "/home/u/src/graphify"], remote: "rhanka/engram" },
-    { name: "regraphify", pathPrefixes: ["/tmp/regraphify"] },
+    { name: "engram", pathPrefixes: ["~/src/engram", "/home/u/src/engram"], remote: "rhanka/engram" },
+    { name: "reengram", pathPrefixes: ["/tmp/reengram"] },
   ],
 };
 
@@ -52,13 +52,13 @@ function mkSession(over: Partial<SessionInput>): SessionInput {
 describe("aliasForCwd", () => {
   it("maps each rename incarnation's cwd to its alias index", () => {
     expect(aliasForCwd(sentropicIdentity, "~/src/sentropic")).toBe(0);
-    expect(aliasForCwd(sentropicIdentity, "~/src/graphify")).toBe(1);
-    expect(aliasForCwd(sentropicIdentity, "/tmp/regraphify")).toBe(2);
+    expect(aliasForCwd(sentropicIdentity, "~/src/engram")).toBe(1);
+    expect(aliasForCwd(sentropicIdentity, "/tmp/reengram")).toBe(2);
   });
 
   it("resolves worktree subpaths to the longest-matching alias", () => {
-    expect(aliasForCwd(sentropicIdentity, "~/src/graphify/.worktrees/foo")).toBe(1);
-    expect(aliasForCwd(sentropicIdentity, "~/src/graphify/.claude/worktrees/agent-x")).toBe(1);
+    expect(aliasForCwd(sentropicIdentity, "~/src/engram/.worktrees/foo")).toBe(1);
+    expect(aliasForCwd(sentropicIdentity, "~/src/engram/.claude/worktrees/agent-x")).toBe(1);
   });
 
   it("returns -1 for an unrelated cwd", () => {
@@ -67,21 +67,21 @@ describe("aliasForCwd", () => {
 });
 
 describe("buildProjectGraph — rename reconciliation", () => {
-  it("collapses sentropic + graphify + regraphify sessions into ONE project node", () => {
+  it("collapses sentropic + engram + reengram sessions into ONE project node", () => {
     const sessions = [
       mkSession({ factId: "claude:a", sessionId: "a", cwds: ["~/src/sentropic"] }),
-      mkSession({ factId: "claude:b", sessionId: "b", cwds: ["~/src/graphify"] }),
-      mkSession({ factId: "codex:c", sessionId: "c", host: "codex", cwds: ["/tmp/regraphify"] }),
+      mkSession({ factId: "claude:b", sessionId: "b", cwds: ["~/src/engram"] }),
+      mkSession({ factId: "codex:c", sessionId: "c", host: "codex", cwds: ["/tmp/reengram"] }),
     ];
     const g = buildProjectGraph({ identity: sentropicIdentity, sessions });
 
     const projects = g.nodes.filter((n) => n.node_type === "Project");
     expect(projects).toHaveLength(1);
-    expect(projects[0]!.label).toBe("Sentropic / Graphify (project)");
+    expect(projects[0]!.label).toBe("Sentropic / Engram (project)");
 
     // Three repo (incarnation) nodes, all belonging to the one project.
     const repos = g.nodes.filter((n) => n.node_type === "Repo");
-    expect(repos.map((r) => r.label).sort()).toEqual(["graphify", "regraphify", "sentropic"]);
+    expect(repos.map((r) => r.label).sort()).toEqual(["engram", "reengram", "sentropic"]);
     const belongs = g.links.filter((e) => e.relation === "belongs-to");
     expect(belongs).toHaveLength(3);
     for (const e of belongs) expect(e.target).toBe(projects[0]!.id);
@@ -94,17 +94,17 @@ describe("buildProjectGraph — rename reconciliation", () => {
     expect(lineage).toHaveLength(2);
     const ids = g.nodes.filter((n) => n.node_type === "Repo");
     const byLabel = new Map(ids.map((n) => [n.label, n.id]));
-    expect(lineage[0]).toMatchObject({ source: byLabel.get("sentropic"), target: byLabel.get("graphify") });
-    expect(lineage[1]).toMatchObject({ source: byLabel.get("graphify"), target: byLabel.get("regraphify") });
+    expect(lineage[0]).toMatchObject({ source: byLabel.get("sentropic"), target: byLabel.get("engram") });
+    expect(lineage[1]).toMatchObject({ source: byLabel.get("engram"), target: byLabel.get("reengram") });
   });
 
   it("attaches a session to the repo incarnation of its cwd", () => {
-    const sessions = [mkSession({ factId: "claude:b", sessionId: "b", cwds: ["~/src/graphify"] })];
+    const sessions = [mkSession({ factId: "claude:b", sessionId: "b", cwds: ["~/src/engram"] })];
     const g = buildProjectGraph({ identity: sentropicIdentity, sessions });
     const workedIn = g.links.filter((e) => e.relation === "worked-in");
     expect(workedIn).toHaveLength(1);
-    const graphifyRepo = g.nodes.find((n) => n.node_type === "Repo" && n.label === "graphify")!;
-    expect(workedIn[0]!.target).toBe(graphifyRepo.id);
+    const engramRepo = g.nodes.find((n) => n.node_type === "Repo" && n.label === "engram")!;
+    expect(workedIn[0]!.target).toBe(engramRepo.id);
   });
 
   it("excludes sessions whose cwd is not in the project's lineage", () => {
@@ -125,10 +125,10 @@ describe("buildProjectGraph — session detail", () => {
       mkSession({
         factId: "claude:a",
         sessionId: "a",
-        cwds: ["~/src/graphify"],
+        cwds: ["~/src/engram"],
         branches: ["feat/x", "main"],
         commitShas: ["abc1234", "def5678"],
-        agentId: "claude:graphify:111",
+        agentId: "claude:engram:111",
       }),
     ];
     const g = buildProjectGraph({ identity: sentropicIdentity, sessions });
@@ -142,8 +142,8 @@ describe("buildProjectGraph — session detail", () => {
 
   it("dedupes shared agent / branch / commit nodes across sessions", () => {
     const sessions = [
-      mkSession({ factId: "claude:a", sessionId: "a", cwds: ["~/src/graphify"], branches: ["main"], agentId: "claude:graphify:111" }),
-      mkSession({ factId: "claude:b", sessionId: "b", cwds: ["~/src/graphify"], branches: ["main"], agentId: "claude:graphify:111" }),
+      mkSession({ factId: "claude:a", sessionId: "a", cwds: ["~/src/engram"], branches: ["main"], agentId: "claude:engram:111" }),
+      mkSession({ factId: "claude:b", sessionId: "b", cwds: ["~/src/engram"], branches: ["main"], agentId: "claude:engram:111" }),
     ];
     const g = buildProjectGraph({ identity: sentropicIdentity, sessions });
     expect(g.nodes.filter((n) => n.node_type === "Agent")).toHaveLength(1);
@@ -154,8 +154,8 @@ describe("buildProjectGraph — session detail", () => {
 
   it("links a codex sub-agent session to its parent (derived-from)", () => {
     const sessions = [
-      mkSession({ factId: "codex:parent", sessionId: "parent", host: "codex", cwds: ["~/src/graphify"] }),
-      mkSession({ factId: "codex:child", sessionId: "child", host: "codex", cwds: ["~/src/graphify"], parentThreadId: "parent" }),
+      mkSession({ factId: "codex:parent", sessionId: "parent", host: "codex", cwds: ["~/src/engram"] }),
+      mkSession({ factId: "codex:child", sessionId: "child", host: "codex", cwds: ["~/src/engram"], parentThreadId: "parent" }),
     ];
     const g = buildProjectGraph({ identity: sentropicIdentity, sessions });
     const derived = g.links.filter((e) => e.relation === "derived-from");
@@ -163,7 +163,7 @@ describe("buildProjectGraph — session detail", () => {
   });
 
   it("can omit commits / branches when asked", () => {
-    const sessions = [mkSession({ cwds: ["~/src/graphify"], branches: ["main"], commitShas: ["abc1234"] })];
+    const sessions = [mkSession({ cwds: ["~/src/engram"], branches: ["main"], commitShas: ["abc1234"] })];
     const g = buildProjectGraph({ identity: sentropicIdentity, sessions, includeCommits: false, includeBranches: false });
     expect(g.nodes.filter((n) => n.node_type === "Commit")).toHaveLength(0);
     expect(g.nodes.filter((n) => n.node_type === "Branch")).toHaveLength(0);
@@ -185,7 +185,7 @@ describe("buildProjectGraph — T0 temporal stamps", () => {
   it("stamps t/t_end/t_src on the Session node from started/ended", () => {
     const g = buildProjectGraph({
       identity: sentropicIdentity,
-      sessions: [mkSession({ cwds: ["~/src/graphify"], startedAt: START_ISO, endedAt: END_ISO })],
+      sessions: [mkSession({ cwds: ["~/src/engram"], startedAt: START_ISO, endedAt: END_ISO })],
     });
     const sess = g.nodes.find((n) => n.node_type === "Session")!;
     expect(sess.t).toBe(START_MS);
@@ -198,12 +198,12 @@ describe("buildProjectGraph — T0 temporal stamps", () => {
       identity: sentropicIdentity,
       sessions: [
         mkSession({
-          cwds: ["~/src/graphify"],
+          cwds: ["~/src/engram"],
           startedAt: START_ISO,
           endedAt: END_ISO,
           branches: ["feat/x"],
           commitShas: ["abc1234"],
-          agentId: "claude:graphify:111",
+          agentId: "claude:engram:111",
         }),
       ],
     });
@@ -231,7 +231,7 @@ describe("buildProjectGraph — T0 temporal stamps", () => {
           factId: "codex:parent",
           sessionId: "parent",
           host: "codex",
-          cwds: ["~/src/graphify"],
+          cwds: ["~/src/engram"],
           startedAt: "2026-01-01T00:00:00.000Z",
           endedAt: "2026-01-01T00:30:00.000Z",
         }),
@@ -239,7 +239,7 @@ describe("buildProjectGraph — T0 temporal stamps", () => {
           factId: "codex:child",
           sessionId: "child",
           host: "codex",
-          cwds: ["~/src/graphify"],
+          cwds: ["~/src/engram"],
           parentThreadId: "parent",
           startedAt: START_ISO,
           endedAt: END_ISO,
@@ -255,7 +255,7 @@ describe("buildProjectGraph — T0 temporal stamps", () => {
   it("omits t_end for an OPEN session (started, not ended) — open interval, not a point", () => {
     const g = buildProjectGraph({
       identity: sentropicIdentity,
-      sessions: [mkSession({ cwds: ["~/src/graphify"], startedAt: START_ISO })],
+      sessions: [mkSession({ cwds: ["~/src/engram"], startedAt: START_ISO })],
     });
     const sess = g.nodes.find((n) => n.node_type === "Session")!;
     expect(sess.t).toBe(START_MS);
@@ -270,7 +270,7 @@ describe("buildProjectGraph — T0 temporal stamps", () => {
     const g = buildProjectGraph({
       identity: sentropicIdentity,
       sessions: [
-        mkSession({ cwds: ["~/src/graphify"], startedAt: "ignored-iso", startedAtMs: 123456789, endedAtMs: 987654321 }),
+        mkSession({ cwds: ["~/src/engram"], startedAt: "ignored-iso", startedAtMs: 123456789, endedAtMs: 987654321 }),
       ],
     });
     const sess = g.nodes.find((n) => n.node_type === "Session")!;
@@ -281,7 +281,7 @@ describe("buildProjectGraph — T0 temporal stamps", () => {
   it("emits NO temporal keys for a timeless session (byte-identical back-compat)", () => {
     const g = buildProjectGraph({
       identity: sentropicIdentity,
-      sessions: [mkSession({ cwds: ["~/src/graphify"], branches: ["main"], commitShas: ["abc1234"] })],
+      sessions: [mkSession({ cwds: ["~/src/engram"], branches: ["main"], commitShas: ["abc1234"] })],
     });
     const sess = g.nodes.find((n) => n.node_type === "Session")!;
     expect("t" in sess).toBe(false);
@@ -303,7 +303,7 @@ describe("agent-stats → studio scene carries t/t_end", () => {
         mkSession({
           factId: "claude:a",
           sessionId: "a",
-          cwds: ["~/src/graphify"],
+          cwds: ["~/src/engram"],
           startedAt: START_ISO,
           endedAt: END_ISO,
           branches: ["feat/x"],
@@ -340,7 +340,7 @@ describe("buildProjectGraph — T2 git committer-date on Commit nodes", () => {
     const g = buildProjectGraph({
       identity: sentropicIdentity,
       sessions: [
-        mkSession({ cwds: ["~/src/graphify"], commitShas: ["abc1234"], startedAt: START_ISO, endedAt: END_ISO }),
+        mkSession({ cwds: ["~/src/engram"], commitShas: ["abc1234"], startedAt: START_ISO, endedAt: END_ISO }),
       ],
       commits: [{ sha: "abc1234def", committedAtMs: COMMIT_MS }],
     });
@@ -353,7 +353,7 @@ describe("buildProjectGraph — T2 git committer-date on Commit nodes", () => {
   it("leaves a Commit node timeless when no git committer-date matches its sha", () => {
     const g = buildProjectGraph({
       identity: sentropicIdentity,
-      sessions: [mkSession({ cwds: ["~/src/graphify"], commitShas: ["abc1234"] })],
+      sessions: [mkSession({ cwds: ["~/src/engram"], commitShas: ["abc1234"] })],
       commits: [{ sha: "fffffff", committedAtMs: COMMIT_MS }],
     });
     const commit = g.nodes.find((n) => n.node_type === "Commit")!;
@@ -392,8 +392,8 @@ describe("buildProjectGraph — T2 derived container spans", () => {
     const g = buildProjectGraph({
       identity: sentropicIdentity,
       sessions: [
-        mkSession({ factId: "s1", sessionId: "s1", cwds: ["~/src/graphify"], branches: ["feat/x"], startedAtMs: S1_START, endedAtMs: S1_END }),
-        mkSession({ factId: "s2", sessionId: "s2", cwds: ["~/src/graphify"], branches: ["feat/x"], commitShas: ["abc1234"], startedAtMs: S2_START, endedAtMs: S2_END }),
+        mkSession({ factId: "s1", sessionId: "s1", cwds: ["~/src/engram"], branches: ["feat/x"], startedAtMs: S1_START, endedAtMs: S1_END }),
+        mkSession({ factId: "s2", sessionId: "s2", cwds: ["~/src/engram"], branches: ["feat/x"], commitShas: ["abc1234"], startedAtMs: S2_START, endedAtMs: S2_END }),
       ],
       commits: [{ sha: "abc1234", committedAtMs: C_LATE }],
     });
@@ -407,8 +407,8 @@ describe("buildProjectGraph — T2 derived container spans", () => {
     const g = buildProjectGraph({
       identity: sentropicIdentity,
       sessions: [
-        mkSession({ factId: "s1", sessionId: "s1", agentId: "claude:graphify:111", cwds: ["~/src/graphify"], startedAtMs: 1000, endedAtMs: 2000 }),
-        mkSession({ factId: "s2", sessionId: "s2", agentId: "claude:graphify:111", cwds: ["~/src/graphify"], startedAtMs: 5000, endedAtMs: 9000 }),
+        mkSession({ factId: "s1", sessionId: "s1", agentId: "claude:engram:111", cwds: ["~/src/engram"], startedAtMs: 1000, endedAtMs: 2000 }),
+        mkSession({ factId: "s2", sessionId: "s2", agentId: "claude:engram:111", cwds: ["~/src/engram"], startedAtMs: 5000, endedAtMs: 9000 }),
       ],
     });
     const agent = g.nodes.find((n) => n.node_type === "Agent")!;
@@ -422,7 +422,7 @@ describe("buildProjectGraph — T2 derived container spans", () => {
       identity: sentropicIdentity,
       sessions: [
         mkSession({ factId: "s1", sessionId: "s1", cwds: ["~/src/sentropic"], startedAtMs: 3000, endedAtMs: 4000 }),
-        mkSession({ factId: "s2", sessionId: "s2", cwds: ["~/src/graphify"], startedAtMs: 1000, endedAtMs: 8000 }),
+        mkSession({ factId: "s2", sessionId: "s2", cwds: ["~/src/engram"], startedAtMs: 1000, endedAtMs: 8000 }),
       ],
     });
     const project = g.nodes.find((n) => n.node_type === "Project")!;
@@ -435,7 +435,7 @@ describe("buildProjectGraph — T2 derived container spans", () => {
     const g = buildProjectGraph({
       identity: sentropicIdentity,
       sessions: [
-        mkSession({ cwds: ["~/src/graphify"], branches: ["feat/x"], commitShas: ["abc1234"], agentId: "claude:graphify:111" }),
+        mkSession({ cwds: ["~/src/engram"], branches: ["feat/x"], commitShas: ["abc1234"], agentId: "claude:engram:111" }),
       ],
     });
     for (const type of ["Branch", "Agent", "Project"]) {
@@ -456,7 +456,7 @@ describe("agent-stats → studio scene carries the T2 commit/branch t", () => {
         mkSession({
           factId: "claude:a",
           sessionId: "a",
-          cwds: ["~/src/graphify"],
+          cwds: ["~/src/engram"],
           startedAt: START_ISO,
           endedAt: END_ISO,
           branches: ["feat/x"],
@@ -482,7 +482,7 @@ describe("agent-stats → studio scene carries the T2 commit/branch t", () => {
 
 describe("graph.json shape", () => {
   it("produces a valid node-link graph the studio can read", () => {
-    const g = buildProjectGraph({ identity: sentropicIdentity, sessions: [mkSession({ cwds: ["~/src/graphify"] })], provenance: { tool: "test" } });
+    const g = buildProjectGraph({ identity: sentropicIdentity, sessions: [mkSession({ cwds: ["~/src/engram"] })], provenance: { tool: "test" } });
     expect(g).toHaveProperty("directed");
     expect(g).toHaveProperty("nodes");
     expect(g).toHaveProperty("links"); // NB: "links", not "edges"
@@ -506,7 +506,7 @@ describe("graph.json shape", () => {
   });
 
   it("exports the schema constant", () => {
-    expect(PROJECT_GRAPH_SCHEMA).toBe("graphify.agent-stats.project-graph/v1");
+    expect(PROJECT_GRAPH_SCHEMA).toBe("engram.agent-stats.project-graph/v1");
   });
 });
 
@@ -516,7 +516,7 @@ describe("sessionFactToInput", () => {
       factId: "claude:x",
       host: "claude",
       sessionId: "x",
-      cwds: ["~/src/graphify"],
+      cwds: ["~/src/engram"],
       startedAt: "2026-01-01T00:00:00Z",
       endedAt: "2026-01-01T01:00:00Z",
       models: ["claude-opus"],
@@ -528,8 +528,8 @@ describe("sessionFactToInput", () => {
       evidence: [],
       parent: { parentThreadId: "p" },
     };
-    const inp = sessionFactToInput(fact, "claude:graphify:zz");
-    expect(inp.agentId).toBe("claude:graphify:zz");
+    const inp = sessionFactToInput(fact, "claude:engram:zz");
+    expect(inp.agentId).toBe("claude:engram:zz");
     expect(inp.branches).toEqual(["feat/y", "main"]); // HEAD filtered, sorted
     expect(inp.commitShas).toEqual(["abc1234"]); // 7-char, deduped
     expect(inp.filesTouched).toBe(2);
@@ -544,7 +544,7 @@ describe("sessionFactToInput", () => {
       factId: "claude:n",
       host: "claude",
       sessionId: "n",
-      cwds: ["~/src/graphify"],
+      cwds: ["~/src/engram"],
       models: [],
       tokens: { input: 0, output: 0, cached: 0, total: 0 },
       gitActions: [],
@@ -553,7 +553,7 @@ describe("sessionFactToInput", () => {
       filesTouched: [],
       evidence: [],
     };
-    const inp = sessionFactToInput(fact, "claude:graphify:zz");
+    const inp = sessionFactToInput(fact, "claude:engram:zz");
     expect(inp.startedAtMs).toBeUndefined();
     expect(inp.endedAtMs).toBeUndefined();
   });
@@ -563,7 +563,7 @@ describe("buildProjectGraph — hybrid git skeleton", () => {
   it("emits commit-parent and branch-head edges, and carries repo lane as node attributes without hub edges", () => {
     const g = buildProjectGraph({
       identity: sentropicIdentity,
-      sessions: [mkSession({ cwds: ["~/src/graphify"], branches: ["main"], commitShas: ["bbbbbbb"] })],
+      sessions: [mkSession({ cwds: ["~/src/engram"], branches: ["main"], commitShas: ["bbbbbbb"] })],
       includeHubEdges: false,
       commits: [
         { sha: "bbbbbbb2222222222222222222222222222222222", parentShas: ["aaaaaaa1111111111111111111111111111111111"], subject: "child", committedAtMs: 2 },
@@ -579,8 +579,8 @@ describe("buildProjectGraph — hybrid git skeleton", () => {
     expect(g.links.filter((e) => e.relation === "branch-head")).toHaveLength(1);
     const sess = g.nodes.find((n) => n.node_type === "Session")!;
     expect(sess.project).toBe("sentropic");
-    expect(sess.repo).toBe("graphify");
-    expect(sess.lane).toBe("graphify");
+    expect(sess.repo).toBe("engram");
+    expect(sess.lane).toBe("engram");
     expect(sess.agent_kind).toBe("claude");
   });
 });
@@ -596,7 +596,7 @@ describe("buildProjectGraph — F9 earned-tier stamping (owner policy, additive)
       mkSession({
         factId: "claude:e1",
         sessionId: "e1",
-        cwds: ["~/src/graphify"],
+        cwds: ["~/src/engram"],
         branches: ["main", "feat/x"],
         commitShas: ["abc1234", "def5678"],
       }),

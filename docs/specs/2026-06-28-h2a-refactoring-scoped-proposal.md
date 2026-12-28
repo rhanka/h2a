@@ -27,7 +27,7 @@ Convergence forte des deux pairs ; divergences adjugées notées.
 7. **`@sentropic/hosts`** (ADAPTERS) — contrat `HostAdapter` + impls + capability-matrix.
 8. **`@sentropic/loop`** (LOOP) — drive objective-loop (stop conditions, resume policy).
 
-Hors périmètre (inchangé) : **track = lib record-only** (surface = `h2a decision` + record) ; design/graphify/agent-stats **additifs** (gardent leur CLI) ; **stp supprimé** (0 caller).
+Hors périmètre (inchangé) : **track = lib record-only** (surface = `h2a decision` + record) ; design/engram/agent-stats **additifs** (gardent leur CLI) ; **stp supprimé** (0 caller).
 
 ## R2≡R3 — Le pari structurant (sandbox = k8s = local)
 

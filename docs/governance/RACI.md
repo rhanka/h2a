@@ -289,8 +289,8 @@ no `org-ratified` envelope and no key**. The propose/ratify lifecycle exists in 
 provisioning never checks it. There is no ratification boundary — only the fact that nobody
 has typed the command.
 
-I then narrowed it to "provisioning this manifest grants nothing, and `graphify` shows the
-shape that works". Also unsafe: the same leg could **not** reproduce the `graphify` evidence in
+I then narrowed it to "provisioning this manifest grants nothing, and `engram` shows the
+shape that works". Also unsafe: the same leg could **not** reproduce the `engram` evidence in
 any registry it read, and — decisively — on the **real** shared registry `org diff` and
 `org provision` do not run at all, throwing `TypeError: r.roles is not iterable` on a legacy
 row whose `role`/`scope` are scalars rather than arrays. A claim about what provisioning would

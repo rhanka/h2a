@@ -761,7 +761,7 @@ export class TrackReader {
     return { changed: live.head !== cursor.head || live.count !== cursor.count, head: live.head, count: live.count }
   }
 
-  /** WP6 — graphify Extraction fragment over the current TrackReader state. */
+  /** WP6 — engram Extraction fragment over the current TrackReader state. */
   graphExport(options: GraphExportOptions): TrackGraphFragment {
     const events = this.events()
     const last = events.at(-1)

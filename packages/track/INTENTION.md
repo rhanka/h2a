@@ -159,7 +159,7 @@ Buckets, evaluated **in order** (first match wins):
 
 - **Decision** modeling: see above (first-class linked `Decision` items; orientation & commitment kinds; dossier). Binding (authority + signature) → **h2a negotiation** (v2+). No separate `@sentropic/decide` module.
 - **Presentation** (web page, pptx, md, …) = a **separate rendering layer**: pluggable renderers/skills that *consume* track. Out of core.
-- **UI integration (v2+, ecosystem principle)**: track screens (starting with `report`, and decision **dossiers**) = **Svelte components aligned to the design system** (`@sentropic/design-system-svelte`), **embeddable as views in sentropic** — same contract as h2a screens and graphify outputs. Argues for a **shared embeddable-view contract** (defined once on the design system), consumed by track / h2a / graphify / sentropic. Cross-cutting `coordinate`-level decision, out of track MVP.
+- **UI integration (v2+, ecosystem principle)**: track screens (starting with `report`, and decision **dossiers**) = **Svelte components aligned to the design system** (`@sentropic/design-system-svelte`), **embeddable as views in sentropic** — same contract as h2a screens and engram outputs. Argues for a **shared embeddable-view contract** (defined once on the design system), consumed by track / h2a / engram / sentropic. Cross-cutting `coordinate`-level decision, out of track MVP.
 
 ## Distribution
 

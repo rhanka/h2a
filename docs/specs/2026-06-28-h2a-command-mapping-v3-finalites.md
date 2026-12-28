@@ -10,7 +10,7 @@
 | 2 | **Exécuter** | lancer / piloter un agent, où qu'il tourne | `@sentropic/agent` · `h2a-cli` · `@sentropic/runtime` |
 | 3 | **Suivre** | l'état / le record du travail | `@sentropic/track` |
 | 4 | **Administrer** | identité, auth, clés, NHI, hosts, deploy, MCP, comptes LLM, liveness | `@sentropic/identity` · `h2a-cli` · `@sentropic/h2a-core` · `@sentropic/llm-gateway` · `@sentropic/llm-mesh` |
-| 5 | **Étendre** | extensions additives (gardent leur CLI) | `@sentropic/harness` · `design-system` · `graphify` · `agent-stats` |
+| 5 | **Étendre** | extensions additives (gardent leur CLI) | `@sentropic/harness` · `design-system` · `engram` · `agent-stats` |
 
 ## Extractions (la règle : sans-TTY ⇒ lib réutilisable headless)
 
@@ -295,7 +295,7 @@
 ## 5. Finalité — Étendre (37 commandes)
 
 *Concern : extensions additives (gardent leur CLI).*  
-*Lib(s) : `@sentropic/harness` · `design-system` · `graphify` · `agent-stats`.*
+*Lib(s) : `@sentropic/harness` · `design-system` · `engram` · `agent-stats`.*
 
 | Commande existante | Source | Cible h2a (alias court) | Lib | per-host | hermes | Statut |
 |---|---|---|---|---|---|---|
@@ -323,12 +323,12 @@
 | `design init --extract` | design | `h2a design tokens` | `design-system` | — | — | renommé |
 | `ds-theme-clone (skill)` | design | `h2a design theme clone <id>` | `design-system` | claude: ds-theme-clone | — | namespacé |
 | `embeddable-view (pkg)` | design | `h2a design views` | `design-system` | — | — | namespacé |
-| `graphify . build (--update/--mode deep)` | knowledge | `h2a knowledge ingest <path>` | `graphify` | — | — | namespacé |
-| `graphify query (path/explain/summary)` | knowledge | `h2a knowledge query <q>` | `graphify` | — | — | namespacé |
-| `graphify serve/watch/clone/merge-graphs` | knowledge | `h2a knowledge graph` | `graphify` | — | — | namespacé |
-| `graphify profile / ontology` | knowledge | `h2a knowledge ontology` | `graphify` | — | — | namespacé |
-| `graphify studio export` | knowledge | `h2a knowledge export` | `graphify` | — | — | namespacé |
-| `graphify agent-stats {sync,sessions,wp}` | knowledge | `h2a knowledge agents` | `graphify` | — | — | namespacé |
+| `engram . build (--update/--mode deep)` | knowledge | `h2a knowledge ingest <path>` | `engram` | — | — | namespacé |
+| `engram query (path/explain/summary)` | knowledge | `h2a knowledge query <q>` | `engram` | — | — | namespacé |
+| `engram serve/watch/clone/merge-graphs` | knowledge | `h2a knowledge graph` | `engram` | — | — | namespacé |
+| `engram profile / ontology` | knowledge | `h2a knowledge ontology` | `engram` | — | — | namespacé |
+| `engram studio export` | knowledge | `h2a knowledge export` | `engram` | — | — | namespacé |
+| `engram agent-stats {sync,sessions,wp}` | knowledge | `h2a knowledge agents` | `engram` | — | — | namespacé |
 | `@sentropic/agent-stats-core (lib)` | agent-stats | `consommé par h2a (dep optionnelle)` | `agent-stats` | — | — | direct |
 | `agent-stats stats <id>` | agent-stats | `h2a agent stats <id>` | `agent-stats` | — | — | namespacé |
 | `agent-stats report` | agent-stats | `h2a agent stats <id> --report` | `agent-stats` | — | — | namespacé |
@@ -346,7 +346,7 @@
   1. `remote agents ls` → `h2a ls` (mes instances) vs `h2a find` (pairs du bus) — taxonomie. *(Coordonner / `@sentropic/h2a-core`)*
   2. `remote check`/`smoke` → `h2a host check` vs `h2a <profile> check` (collision avec `dev check`). *(Exécuter / `@sentropic/runtime`)*
   3. `agent-stats web` → toit estate-wide cross-vendor orphelin (stp déprécié). *(Étendre / `agent-stats`)*
-- **Par lib :** `@sentropic/h2a-core` 53 · `@sentropic/loop` 14 · `transport-wake (h2a)` 9 · `@sentropic/agent` 2 · `h2a-cli` 35 · `@sentropic/runtime` 37 · `@sentropic/track` 33 · `@sentropic/identity` 17 · `@sentropic/llm-gateway` 5 · `@sentropic/llm-mesh` 13 · `@sentropic/harness` 13 · `design-system` 11 · `graphify` 6 · `agent-stats` 7.
+- **Par lib :** `@sentropic/h2a-core` 53 · `@sentropic/loop` 14 · `transport-wake (h2a)` 9 · `@sentropic/agent` 2 · `h2a-cli` 35 · `@sentropic/runtime` 37 · `@sentropic/track` 33 · `@sentropic/identity` 17 · `@sentropic/llm-gateway` 5 · `@sentropic/llm-mesh` 13 · `@sentropic/harness` 13 · `design-system` 11 · `engram` 6 · `agent-stats` 7.
 
 Chemins de sortie :
 - `docs/specs/2026-06-28-h2a-command-mapping-v3-finalites.md`

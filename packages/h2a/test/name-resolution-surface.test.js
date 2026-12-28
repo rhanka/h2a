@@ -170,7 +170,7 @@ test("a padded h2a: prefix is stripped despite surrounding blanks", () => {
 for (const [target, instance] of [
   ["claude:architect", "claude:architect:aaaaaaaaaaaa"],
   ["claude:geo", "claude:geo:bbbbbbbbbbbb"],
-  ["claude:graphify-cyber", "claude:graphify-cyber:cccccccccccc"],
+  ["claude:engram-cyber", "claude:engram-cyber:cccccccccccc"],
   ["codex:sent-tech-design-system", "codex:sent-tech-design-system:dddddddddddd"],
 ]) {
   test(`host:label stays addressable: ${target}`, () => {

@@ -17,7 +17,7 @@ const TODAY = {
   trk: "@sentropic/track",
   harn: "@sentropic/harness",
   dsg: "@sentropic/design-system-skills",
-  gfy: "graphify",
+  gfy: "engram",
   ast: "@sentropic/agent-stats",
 };
 // tomorrow lib labels — SIMPLIFIÉ (décision Fabien): 3 packages h2a possède
@@ -385,12 +385,12 @@ const extend = [
     R("design init --extract", false, DASH, "h2a design tokens", "dsg","add", { desc: "extrait les tokens de design"}),
     R("ds-theme-clone (skill)", false, "claude: ds-theme-clone", "h2a design theme clone <id>", "dsg","add", { desc: "clone un thème de marque mesuré"}),
     R("embeddable-view (pkg)", false, DASH, "h2a design views", "dsg","add", { desc: "vues design embarquables"}),
-    R("graphify . build (--update/deep)", false, "/graphify", "h2a knowledge ingest <path>", "gfy","add", { desc: "ingère une source dans le graphe"}),
-    R("graphify query (path/explain)", false, "/graphify", "h2a knowledge query <q>", "gfy","add", { desc: "interroge le graphe de connaissance"}),
-    R("graphify serve/watch/clone/merge", false, "/graphify", "h2a knowledge graph", "gfy","add", { desc: "sert et synchronise le graphe"}),
-    R("graphify profile / ontology", false, "/graphify", "h2a knowledge ontology", "gfy","add", { desc: "gère l'ontologie du graphe"}),
-    R("graphify studio export", false, "/graphify", "h2a knowledge export", "gfy","add", { desc: "exporte le graphe (studio)"}),
-    R("graphify agent-stats {sync,..}", false, "/graphify", "h2a knowledge agents", "gfy","add", { desc: "intègre les stats agents au graphe"}),
+    R("engram . build (--update/deep)", false, "/engram", "h2a knowledge ingest <path>", "gfy","add", { desc: "ingère une source dans le graphe"}),
+    R("engram query (path/explain)", false, "/engram", "h2a knowledge query <q>", "gfy","add", { desc: "interroge le graphe de connaissance"}),
+    R("engram serve/watch/clone/merge", false, "/engram", "h2a knowledge graph", "gfy","add", { desc: "sert et synchronise le graphe"}),
+    R("engram profile / ontology", false, "/engram", "h2a knowledge ontology", "gfy","add", { desc: "gère l'ontologie du graphe"}),
+    R("engram studio export", false, "/engram", "h2a knowledge export", "gfy","add", { desc: "exporte le graphe (studio)"}),
+    R("engram agent-stats {sync,..}", false, "/engram", "h2a knowledge agents", "gfy","add", { desc: "intègre les stats agents au graphe"}),
     R("@sentropic/agent-stats-core (lib)", false, DASH, "consommé par h2a (dep optionnelle)", "ast","add", { desc: "lib de mesure consommée par h2a"}),
     R("agent-stats stats <id>", false, DASH, "h2a stats <id>", "ast","add", { desc: "stats d'un agent"}),
     R("agent-stats report", false, DASH, "h2a stats <id> --report", "ast","add", { desc: "rapport de stats d'un agent"}),
@@ -408,14 +408,14 @@ const SECTIONS = [
     "l'état / le record du travail", track],
   ["Admin", "#f0883e", "@sentropic/h2a (identité/auth/keys/NHI = module core) · @sentropic/h2a-cli · libs consommées @sentropic/llm-gateway · @sentropic/llm-mesh",
     "identité, auth, clés, NHI, hosts, deploy, MCP, comptes LLM, liveness", admin],
-  ["Extend", "#7ee787", "@sentropic/harness · additif (design-system · graphify · agent-stats)",
+  ["Extend", "#7ee787", "@sentropic/harness · additif (design-system · engram · agent-stats)",
     "extensions additives (gardent leur package)", extend],
 ];
 
 // ---- per-CLI tallies ----
 const CLI_OF_TODAY = {
   hcli: "h2a-cli", rcli: "remote-cli", trk: "track",
-  harn: "harness", dsg: "design-system-skills", gfy: "graphify", ast: "agent-stats",
+  harn: "harness", dsg: "design-system-skills", gfy: "engram", ast: "agent-stats",
 };
 const cli_user = {};
 const cli_plumb = {};
@@ -433,7 +433,7 @@ for (const [, , , , rows] of SECTIONS) {
   }
 }
 
-const CLI_ORDER = ["h2a-cli", "remote-cli", "track", "harness", "design-system-skills", "graphify", "agent-stats"];
+const CLI_ORDER = ["h2a-cli", "remote-cli", "track", "harness", "design-system-skills", "engram", "agent-stats"];
 const total_cmds = SECTIONS.reduce((a, s) => a + s[4].length, 0);
 const total_plumb = Object.values(cli_plumb).reduce((a, n) => a + n, 0);
 const total_user = Object.values(cli_user).reduce((a, n) => a + n, 0);
@@ -468,7 +468,7 @@ function md() {
   o.push("- **nouveau (plugin)** — l'outil MCP cible aligné sur le nouveau verbe (`h2a_<verbe>`), ou `—` (CLI-only).");
   o.push("- **module aujourd'hui** — le package qui porte la commande AUJOURD'HUI "
     + "(`@sentropic/h2a-cli` + core `@sentropic/h2a` · `@sentropic/remote-cli` + 7 libs remote · "
-    + "`@sentropic/track` · `@sentropic/harness` · `@sentropic/design-system-skills` · `graphify` · `@sentropic/agent-stats`).");
+    + "`@sentropic/track` · `@sentropic/harness` · `@sentropic/design-system-skills` · `engram` · `@sentropic/agent-stats`).");
   o.push("- **module demain (SIMPLIFIÉ — décision Fabien)** — seulement 3 packages que h2a possède : "
     + "**`@sentropic/h2a`** (core : coordination + loop + identité = modules internes) · "
     + "**`@sentropic/h2a-cli`** (CLI + agent natif + remote mergé) · **`@sentropic/track`** ; "

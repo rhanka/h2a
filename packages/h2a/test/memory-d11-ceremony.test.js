@@ -54,7 +54,7 @@
 //
 // ROUND 3 §B (this file, section near the end): `authorId` was a bare, per-call,
 // caller-supplied string nothing verified — a caller could lie about it even when the
-// TRUE author was genuinely one of the two legs. Graphify verified (@67bf73c7) MemoryNote
+// TRUE author was genuinely one of the two legs. Engram verified (@67bf73c7) MemoryNote
 // carries no trusted author field, so THE FIX closes this INSIDE the ceremony instead:
 // the note now carries an `AuthorSignature` in its open extension slot
 // (`note["h2a.author_signature"]`), re-verified against the SAME construction-time
@@ -1336,7 +1336,7 @@ test("NB-03: deriveVerdictRef is injective — two DISTINCT legs that collided u
 
 // ---------------------------------------------------------------------------
 // D11 FIX ROUND 3 §B — authorId is now BOUND to a verified author signature.
-// Graphify verified (@67bf73c7) MemoryNote carries no trusted author field —
+// Engram verified (@67bf73c7) MemoryNote carries no trusted author field —
 // so this closes INSIDE the ceremony, reusing the SAME trustedKeystore +
 // verifySignature verdict signatures already use (no second trust root).
 // `input.authorId` is a bare, per-call, caller-supplied hint — structurally

@@ -439,7 +439,7 @@ export function computeAgentStats(
   const derived = correlate({ facts, instances, commits, trackIndex, prMerges });
 
   // PERSISTED ATTRIBUTION (append-only, re-derivable): keep every resolved
-  // link in `.graphify/agents/links.jsonl` so attribution does not decay when
+  // link in `.engram/agents/links.jsonl` so attribution does not decay when
   // a branch is GC'd or a squash hides the original shas from `git log`.
   const persisted = loadLinks(store);
   const seen = new Set(derived.map(linkKey));
@@ -656,8 +656,8 @@ export function listSessions(repoRoot: string, filter: SessionFilter, storeOverr
 /**
  * PROJECT/CONVERSATION GRAPH — rename-aware.
  *
- * Load every session across a project's rename lineage (sentropic → graphify →
- * regraphify …) and build a graphify graph.json from it. Unlike the per-repo
+ * Load every session across a project's rename lineage (sentropic → engram →
+ * reengram …) and build a engram graph.json from it. Unlike the per-repo
  * stats store (which is scoped to ONE cwd path), this scans the transcripts of
  * EVERY alias path-prefix the project has lived at, so renames reconcile into a
  * single project node. Pure builder lives in `project-graph.ts`; this is the
@@ -808,7 +808,7 @@ export function buildProjectGraphForIdentity(
     branchHeads,
     includeHubEdges: opts.includeHubEdges,
     provenance: {
-      tool: "graphify agent-stats project-graph",
+      tool: "engram agent-stats project-graph",
       schema: PROJECT_GRAPH_SCHEMA,
       generatedAt: new Date().toISOString(),
       project: identity.canonicalId,

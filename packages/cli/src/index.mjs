@@ -298,7 +298,7 @@ export async function runBin(argv, options = {}) {
     })
     .register({
       name: "surface",
-      summary: "Build multi-repo analysis surfaces from graphify graph.json files.",
+      summary: "Build multi-repo analysis surfaces from engram graph.json files.",
       version,
       run: async (a) => runSurfaceCli(a, { log, error }),
     });

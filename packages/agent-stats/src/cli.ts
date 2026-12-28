@@ -87,7 +87,7 @@ export function registerAgentStatsCommands(program: Command): void {
 
   agentStats
     .command("sync")
-    .description("Parse/refresh transcripts into .graphify/agents/facts.jsonl (incremental)")
+    .description("Parse/refresh transcripts into .engram/agents/facts.jsonl (incremental)")
     .option("--full", "Force a full re-parse, ignoring cursors")
     .action((opts) => {
       const result = syncAgentStats({ repoRoot: resolveAgentStatsRepoRoot(), full: Boolean(opts.full) });
@@ -144,7 +144,7 @@ export function registerAgentStatsCommands(program: Command): void {
     .command("project-graph")
     .description("Build a rename-aware project conversation graph from extracted h2a activity evidence")
     .option("--config <file>", "JSON ProjectIdentity { canonicalId, label, aliases:[{name,pathPrefixes,remote?}] }")
-    .option("--out <path>", "Output graph.json path", ".graphify/project-graph/graph.json")
+    .option("--out <path>", "Output graph.json path", ".engram/project-graph/graph.json")
     .option("--no-commits", "Omit commit nodes")
     .option("--no-branches", "Omit branch nodes")
     .option("--git-since <date>", "Hybrid git skeleton window (git --since); use 'all' for full history", "6 months ago")
@@ -155,11 +155,11 @@ export function registerAgentStatsCommands(program: Command): void {
       const repoRoot = resolveAgentStatsRepoRoot();
       const defaultIdentity = {
         canonicalId: "sentropic",
-        label: "Sentropic / Graphify",
+        label: "Sentropic / Engram",
         aliases: [
           { name: "sentropic", pathPrefixes: ["~/src/sentropic"], remote: "rhanka/sentropic" },
-          { name: "graphify", pathPrefixes: ["~/src/graphify"], remote: "rhanka/engram" },
-          { name: "regraphify", pathPrefixes: ["/tmp/regraphify", "/tmp/regraphify-brigham"] },
+          { name: "engram", pathPrefixes: ["~/src/engram"], remote: "rhanka/engram" },
+          { name: "reengram", pathPrefixes: ["/tmp/reengram", "/tmp/reengram-brigham"] },
         ],
         repoRootForRegistry: repoRoot,
       };

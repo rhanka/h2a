@@ -20,7 +20,7 @@ confiance / declare-interest / conflict-posture / attest-comprehension); `decisi
 ## 0. What a "canevas" is
 
 In the integration doc, a **canvas/canevas** = a DS-rendered embeddable view (track report,
-h2a screen, graphify output). The **decision canevas** is one such canvas, specialised: the
+h2a screen, engram output). The **decision canevas** is one such canvas, specialised: the
 *screen that presents one decision to one human for signature*. It is a **composition**, not a
 new engine — it binds three layers that already exist (§2) behind one stable hash.
 

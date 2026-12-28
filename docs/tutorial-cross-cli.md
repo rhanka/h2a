@@ -79,7 +79,7 @@ Each host gets the same three skills under its native convention (DEC-055):
 | Codex | `~/.codex/skills/h2a/SKILL.md` | Markdown + YAML frontmatter (same as Claude) |
 | Gemini | `~/.gemini/commands/h2a.toml` | TOML `description` + multiline `prompt` |
 
-From now on, all three CLIs respond to a single `/h2a` slash command that routes its arguments to subcommands (DEC-057, modelled on graphify):
+From now on, all three CLIs respond to a single `/h2a` slash command that routes its arguments to subcommands (DEC-057, modelled on engram):
 
 - `/h2a connect [root]`                — bootstrap a live session in the current conversation
 - `/h2a status`                        — current session + health summary

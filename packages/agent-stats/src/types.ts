@@ -151,7 +151,7 @@ export interface AgentIdentity {
   registered: boolean;
 }
 
-/** Per-agent aggregated stats row (the `graphify agent-stats` table). */
+/** Per-agent aggregated stats row (the `engram agent-stats` table). */
 export interface AgentStatsRow {
   agentId: string;
   host: AgentHost;

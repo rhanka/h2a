@@ -9,7 +9,7 @@
 `ancien (cli) | ancien (plugin claude/codex) | nouveau (cli) | nouveau (plugin) | hermes | finalité`
 
 - **ancien (cli)** — la commande CLI actuelle.
-- **ancien (plugin claude/codex)** — la forme actuelle DANS le plugin/host : l'outil MCP `h2a_*` (depuis `packages/h2a-cli/src/mcp.ts` + `runtime/mcp/tools.ts`, **29 outils**), l'outil MCP **read-only** `track_*` (depuis le plugin track), OU la skill `/x` (h2a, present-decision, harness-*, ds-theme-clone, sent-tech-design, graphify). `—` si CLI-only. `claude: … / codex: …` quand ils diffèrent.
+- **ancien (plugin claude/codex)** — la forme actuelle DANS le plugin/host : l'outil MCP `h2a_*` (depuis `packages/h2a-cli/src/mcp.ts` + `runtime/mcp/tools.ts`, **29 outils**), l'outil MCP **read-only** `track_*` (depuis le plugin track), OU la skill `/x` (h2a, present-decision, harness-*, ds-theme-clone, sent-tech-design, engram). `—` si CLI-only. `claude: … / codex: …` quand ils diffèrent.
 - **nouveau (cli)** — la cible alias-court (reprise de v3).
 - **nouveau (plugin)** — la forme plugin cible sous le modèle unifié : l'outil MCP renommé pour suivre le nouveau verbe (`h2a_<verbe>`), la skill conservée, ou `—`.
 - **hermes** — équivalent NousResearch Hermes (`hermes run --agent <x>`, `hermes job …`) ou `—`.
@@ -23,7 +23,7 @@
 - **`packages/h2a-cli/src/runtime/mcp/tools.ts` + `runtime/mcp/server.ts`** → schémas + dispatch ; `h2a_inbox` porte `action: read|put|pop` (1 outil = 3 verbes inbox/send/pop). `h2a_append_journal` = append d'un event de négociation. `h2a_escalate` = escalade de négociation (MANDATAIRE).
 - **plugin track (MCP, read-only)** → `track_query · track_report · track_status · track_validate · track_scope_validate · track_workspace_activity · track_canevas · track_cursor · track_freshness · track_amendment_trace · track_branch_provenance · track_external_deps · track_verification_runs`. Le **contrat track = MCP lecture seule ; toute écriture passe par la CLI track** → les verbes d'écriture track sont plugin-`—`.
 - **`~/.claude/skills/h2a/SKILL.md`** → skill `/h2a` (connect, status, discover, conductor[+claim/release/launch-check/launch], send, receive, negotiate, model, disconnect). Les sous-commandes appellent les outils MCP ci-dessus.
-- **`packages/h2a-cli/src/hosts/plugin.ts`** → glue per-host (stop-hook / receive-gate). Skills d'extension : `present-decision` (claude) / `/decision` (codex), `harness-*` (claude) / `/cmd` (codex), `ds-theme-clone` + `sent-tech-design` (claude), `graphify` (claude).
+- **`packages/h2a-cli/src/hosts/plugin.ts`** → glue per-host (stop-hook / receive-gate). Skills d'extension : `present-decision` (claude) / `/decision` (codex), `harness-*` (claude) / `/cmd` (codex), `ds-theme-clone` + `sent-tech-design` (claude), `engram` (claude).
 
 ---
 
@@ -293,9 +293,9 @@
 
 ## 5. Finalité — Extend (37 commandes)
 
-*Concern : extensions additives (gardent leur CLI). Lib : `@sentropic/harness` · `design-system` · `graphify` · `agent-stats`.*
+*Concern : extensions additives (gardent leur CLI). Lib : `@sentropic/harness` · `design-system` · `engram` · `agent-stats`.*
 
-**KPI section :** 37 cmds · plugin (ancien) **23** (13 skills harness + 4 skills design + 6 `/graphify`) · hermes-equiv **0** · OPEN **1**.
+**KPI section :** 37 cmds · plugin (ancien) **23** (13 skills harness + 4 skills design + 6 `/engram`) · hermes-equiv **0** · OPEN **1**.
 
 | ancien (cli) | ancien (plugin claude/codex) | nouveau (cli) | nouveau (plugin) | hermes | finalité |
 |---|---|---|---|---|---|
@@ -323,12 +323,12 @@
 | `design init --extract` | — | `h2a design tokens` | — | — | Extend |
 | `ds-theme-clone (skill)` | claude: `ds-theme-clone` | `h2a design theme clone <id>` | claude: `ds-theme-clone` | — | Extend |
 | `embeddable-view (pkg)` | — | `h2a design views` | — | — | Extend |
-| `graphify . build (--update/--mode deep)` | `/graphify` | `h2a knowledge ingest <path>` | `/graphify` (`/knowledge`) | — | Extend |
-| `graphify query (path/explain/summary)` | `/graphify` | `h2a knowledge query <q>` | `/graphify` (`/knowledge`) | — | Extend |
-| `graphify serve/watch/clone/merge-graphs` | `/graphify` | `h2a knowledge graph` | `/graphify` (`/knowledge`) | — | Extend |
-| `graphify profile / ontology` | `/graphify` | `h2a knowledge ontology` | `/graphify` (`/knowledge`) | — | Extend |
-| `graphify studio export` | `/graphify` | `h2a knowledge export` | `/graphify` (`/knowledge`) | — | Extend |
-| `graphify agent-stats {sync,sessions,wp}` | `/graphify` | `h2a knowledge agents` | `/graphify` (`/knowledge`) | — | Extend |
+| `engram . build (--update/--mode deep)` | `/engram` | `h2a knowledge ingest <path>` | `/engram` (`/knowledge`) | — | Extend |
+| `engram query (path/explain/summary)` | `/engram` | `h2a knowledge query <q>` | `/engram` (`/knowledge`) | — | Extend |
+| `engram serve/watch/clone/merge-graphs` | `/engram` | `h2a knowledge graph` | `/engram` (`/knowledge`) | — | Extend |
+| `engram profile / ontology` | `/engram` | `h2a knowledge ontology` | `/engram` (`/knowledge`) | — | Extend |
+| `engram studio export` | `/engram` | `h2a knowledge export` | `/engram` (`/knowledge`) | — | Extend |
+| `engram agent-stats {sync,sessions,wp}` | `/engram` | `h2a knowledge agents` | `/engram` (`/knowledge`) | — | Extend |
 | `@sentropic/agent-stats-core (lib)` | — | `consommé par h2a (dep optionnelle)` | — | — | Extend |
 | `agent-stats stats <id>` | — | `h2a agent stats <id>` | — | — | Extend |
 | `agent-stats report` | — | `h2a agent stats <id> --report` | — | — | Extend |
@@ -345,7 +345,7 @@
 - **Avec forme plugin ANCIEN (≠ —) : 63** — Coordinate 28 · Run 0 · Track 5 · Admin 7 · Extend 23.
   - dont **outils MCP `h2a_*`** : 22 (Coordinate) + 6 (Admin : register + 5 nhi) + 1 (Admin : connect→session_open) = **29 réfs** (tout le set MCP h2a est couvert ; `h2a_escalate`/`h2a_session_close` rattachés à nego-escalate / `/h2a disconnect`).
   - dont **outils MCP `track_*` read-only** : 5 (report, query, workspace-activity, scope validate, validate).
-  - dont **skills** : `present-decision`/`/decision` ×5, `/h2a status`, harness ×13, `sent-tech-design` ×3, `ds-theme-clone` ×1, `/graphify` ×6.
+  - dont **skills** : `present-decision`/`/decision` ×5, `/h2a status`, harness ×13, `sent-tech-design` ×3, `ds-theme-clone` ×1, `/engram` ×6.
 - **Avec forme plugin NOUVEAU (≠ —) : 63** — même périmètre (CLI-only ⇒ reste CLI-only ; les outils MCP existants sont renommés pour suivre le nouveau verbe `h2a_<verbe>`, les skills sont conservées).
 - **Avec équivalent hermes (≠ —) : 12** — toutes en finalité **Run** : run/resume/codex/claude/agy/gemini/mistral/opencode (8) + delegate (1) + jobs ls/status/logs (3).
 - **OPEN (Fabien à trancher) : 3**

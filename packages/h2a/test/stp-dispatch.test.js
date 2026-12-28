@@ -28,7 +28,7 @@ const reserved = new Map([
   ["agent-stats", "@sentropic/agent-stats/cli"],
   ["design", "@sentropic/design-system-skills/cli"],
   ["h2a", null],
-  ["knowledge", "@sentropic/graphify/cli"],
+  ["knowledge", "@sentropic/engram/cli"],
   ["remote", "sentropic-remote/cli"],
   ["track", "@sentropic/track/cli"],
   ["report", "@sentropic/track/cli"],

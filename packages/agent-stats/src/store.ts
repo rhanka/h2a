@@ -1,13 +1,13 @@
 /**
  * WP9 agent-stats — on-disk store.
  *
- *   .graphify/agents/facts.jsonl   append-only normalized SessionFacts (incl.
+ *   .engram/agents/facts.jsonl   append-only normalized SessionFacts (incl.
  *                                  anonymized evidence). Re-running `sync`
  *                                  replaces a fact in place by factId.
- *   .graphify/agents/cursors.json  per-transcript byte offset + size + mtime so
+ *   .engram/agents/cursors.json  per-transcript byte offset + size + mtime so
  *                                  incremental re-parse can skip unchanged files.
  *
- * `.graphify/agents/` is covered by the `.graphify/*` gitignore rule, so nothing
+ * `.engram/agents/` is covered by the `.engram/*` gitignore rule, so nothing
  * here is ever committed. Privacy is enforced upstream by redact.ts — this
  * module persists whatever it is handed.
  */
@@ -26,7 +26,7 @@ export interface AgentStore {
 }
 
 export function resolveStore(repoRoot: string): AgentStore {
-  const dir = join(repoRoot, ".graphify", "agents");
+  const dir = join(repoRoot, ".engram", "agents");
   return {
     dir,
     factsPath: join(dir, "facts.jsonl"),

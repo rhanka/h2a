@@ -34,7 +34,7 @@
                        │ importe (one-way)                              │ dispatch (additif)
         ┌──────────────▼──────────────┐                ┌────────────────▼─────────────────┐
         │  sentropic LIBS @sentropic/* │                │  PRODUITS ADDITIFS (gardent leur CLI) │
-        │  remote(7 libs) · track · …  │                │  design · knowledge(graphify) · agent-stats │
+        │  remote(7 libs) · track · …  │                │  design · knowledge(engram) · agent-stats │
         │  + 3 *-protocol (architecte) │                └───────────────────────────────────┘
         └──────────────────────────────┘     ⚠ les libs/produits N'IMPORTENT JAMAIS h2a (anti-cycle)
 ```
@@ -126,7 +126,7 @@ Deux modèles d'intégration radicalement différents — **ne pas les confondre
 | **remote** | **ABSORBÉ** (lib-sans-CLI ; 7 libs déjà scindées) | non → alias legacy | `h2a agent …` (lifecycle) + `h2a host …` (déport) + `h2a bus …` | h2a → libs remote |
 | **harness** | **MÉTHODE** (kernels, supplante superpowers) | folded | `h2a dev …` ; `scope` stratifié (track=règles, harness=verdict, track=statut) | via `scope-gate` |
 | **design** (DS) | **ADDITIF** (fédéré) | **OUI** (`design`/`sentech-design`) | `h2a design …` (dispatcher mince) | DS n'importe jamais h2a |
-| **knowledge** (graphify) | **ADDITIF** (fédéré) | **OUI** (`graphify`) | `h2a knowledge …` (dispatcher mince) | graphify n'importe jamais h2a |
+| **knowledge** (engram) | **ADDITIF** (fédéré) | **OUI** (`engram`) | `h2a knowledge …` (dispatcher mince) | engram n'importe jamais h2a |
 | **agent-stats** | **ADDITIF** (lib consommée) | **OUI** (`agent-stats`) | `h2a agent stats <id>` (instance-scoped) | h2a → `agent-stats-core` |
 | **stp** | **DÉPRÉCIÉ immédiat** (0 caller réel) | alias compat → retrait gated LTS | `h2a` front-door = ex-umbrella | — |
 
@@ -138,7 +138,7 @@ Deux modèles d'intégration radicalement différents — **ne pas les confondre
   binaire). Contrat de vues = `@sentropic/design-system-views` (**owner DS, versionné semver**) =
   seam de rendu de TOUS les canevas.
 - **`h2a knowledge …`** : `ingest`/`query`/`graph`/`ontology`/`export`/`agents`. Nom = l'objet
-  (knowledge), pas la marque graphify. Re-expose le MCP read-only `graphify serve`.
+  (knowledge), pas la marque engram. Re-expose le MCP read-only `engram serve`.
 - **`h2a agent stats <slug|id>`** (instance-scoped, recommandé) : projection read-only des
   tokens/cost/quota **de l'instance que j'ai lancée**, en déléguant à `agent-stats-core`. Rejeté :
   `h2a agent-stats` (verbe-marque) et `h2a stats` bare (revendiquerait l'analytics cross-vendor).
@@ -233,7 +233,7 @@ candidate : `h2a canevas open|show|present|sign|status`.
 - **`init` scope** : `h2a init` = h2a-core par défaut, `--all` opt-in pour `.track`+profil dev (pas de
   seed multi-store silencieux) — à confirmer.
 - **Périmètre MVP de l'agent offert** : réutilise la délégation remote (façon Hermes) ou nouveau ?
-- **Le nom `knowledge`** vs `graph` vs garder `graphify` (question owner, Q-K5).
+- **Le nom `knowledge`** vs `graph` vs garder `engram` (question owner, Q-K5).
 
 ---
 

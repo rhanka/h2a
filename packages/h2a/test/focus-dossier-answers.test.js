@@ -61,7 +61,7 @@ test("the committed file still holds seven answers and six verbatim notes", () =
   const withNotes = keys.filter((k) => committedJson.answers[k].note.length > 0);
   assert.equal(withNotes.length, 6, "D7 legitimately has no note; the other six do");
   assert.equal(committedJson.answers.D7.note, "");
-  assert.match(committedJson.answers.D1.note, /graphify/);
+  assert.match(committedJson.answers.D1.note, /engram/);
 });
 
 test("a fresh browser — no storage at all — shows D1..D7 WITH their notes", () => {

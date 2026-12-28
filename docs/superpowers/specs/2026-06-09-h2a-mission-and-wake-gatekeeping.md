@@ -47,7 +47,7 @@ sends the envelope to the live remote, like the keepalive request) + a documente
 is remote's side (not built here). Behind a flag/opt-in; never auto-spawns without the lease.
 
 ## Out of scope for slice 1 (later slices)
-Cross-workspace clearance/CoI gate (reuse MANDATE + postureConflit); async conductor-mailbox; graphify/track/
+Cross-workspace clearance/CoI gate (reuse MANDATE + postureConflit); async conductor-mailbox; engram/track/
 harness suggestion ladder; track↔h2a RACI; stp-as-centralizer. Captured in h2a_governance_vision.
 
 ## Decisions to confirm (in this spec)

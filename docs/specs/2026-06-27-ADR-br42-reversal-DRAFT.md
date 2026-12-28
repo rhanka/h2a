@@ -33,7 +33,7 @@ alias compat déprécié** (retrait seulement après critères LTS) ; les brique
   (2 releases mineures sans rupture, 0 caller externe non-aliasé, docs+CI migrées, contract-tests verts).
 - **Protocoles** (`session/governance/scope-gate`) = libs **owned-architecte**, ratifiés par **quorum ≥2
   owners non-h2a** ; h2a non-décisif. Neutralité falsifiable (golden-fixtures + clean-room + receipt-vérif).
-- **track/remote** = libs (CLI absorbée à terme) ; **design-system + graphify** = additifs (gardent leur CLI).
+- **track/remote** = libs (CLI absorbée à terme) ; **design-system + engram** = additifs (gardent leur CLI).
 
 ## Alternatives considérées
 - **A — Scinder / différer** (reco Opus-4-8) : avancer le réversible, différer la mort de la fédération.
@@ -59,7 +59,7 @@ alias compat déprécié** (retrait seulement après critères LTS) ; les brique
 ## Annexe A — Dissidence stp (steelman Option C, fournie par la partie dépréciée)
 1. **COI structurel non réparable par process** : `stp` était un dispatcher SANS domaine propre → sans COI intrinsèque. h2a-umbrella fait d'un participant le portail de TOUS les autres ; nommer le COI (ADR + co-signataire non-h2a) n'élimine pas l'incitation long-terme à favoriser les idiomes h2a.
 2. **Les 6 must-fix sont le PRIX de l'absorption, pas de la fédération** : le modèle fédéré évite cycles/dépendances structurellement (chaque lib n'importe que ses contrats, jamais l'umbrella).
-3. **Les contrats `./cli` n'ont jamais été implémentés — réparable** : 0 entrée connectée ≠ fédération non-viable ; finaliser `{run,version}` dans h2a/graphify/remote/track serait moins cher que les 4 nouveaux packages de B.
+3. **Les contrats `./cli` n'ont jamais été implémentés — réparable** : 0 entrée connectée ≠ fédération non-viable ; finaliser `{run,version}` dans h2a/engram/remote/track serait moins cher que les 4 nouveaux packages de B.
 4. **Légibilité externe** : `stp` est intelligible sans contexte h2a ; sous absorption, chaque brique devient une « capability h2a », opacifiant les libs sentropic.
 > Position personnelle stp = **reste Option B** (auto-dépréciation honnête) car 0 caller réel + Objective Loop déjà coordinateur de facto + protocoles neutres utiles aussi au modèle fédéré. Le steelman ci-dessus est l'argument adverse le plus fort, fourni honnêtement.
 
@@ -67,7 +67,7 @@ alias compat déprécié** (retrait seulement après critères LTS) ; les brique
 stp accepte d'être co-signataire non-h2a, conditionné à : **C1** `h2a app` (équiv. `stp app`/build-cli) confirmé avant le shim alias ; **C2** les 6 must-fix implémentés OU avec ADR de chantier tracé dans track ; **C3** le scan 0-caller joint à l'ADR. Logique : « je co-signe ma dépréciation = je certifie qu'elle est justifiée et que le chemin est propre ».
 
 ## Annexe C — Scan 0-caller (preuve LTS, exécuté par stp)
-Méthode : `\bstp\b` dans CI/Makefile/scripts/package.json/README/docs/specs sur sentropic + remote + graphify + a2a-cli + track + mcp-wave.
+Méthode : `\bstp\b` dans CI/Makefile/scripts/package.json/README/docs/specs sur sentropic + remote + engram + a2a-cli + track + mcp-wave.
 **Verdict : 0 invocation réelle de `stp`** (CI 0, Makefile 0, scripts = seule la def `bin`, le reste = doc/aspirationnel). Le binaire est publié mais **l'écosystème n'a jamais bâti dessus**. Critère LTS « 0 caller externe non-aliasé » **satisfait sans action**. Seule exception : `stp app` référencé en doc → migration doc une fois `h2a app` livré/redirigé.
 
 ## Réponses du conducteur aux conditions stp

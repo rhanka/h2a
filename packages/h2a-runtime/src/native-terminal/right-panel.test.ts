@@ -1112,7 +1112,7 @@ describe("station restorable list: useful rows first, scans folded and counted",
       { key: "registry:blocked", label: "blocked", reason: "unresolved-conversation", state: "ended" },
     ];
     for (let i = 0; i < 300; i += 1) {
-      rows.push({ key: `scan:graphify:${i}`, label: "graphify", reason: "unclassified-scan", state: "ended" });
+      rows.push({ key: `scan:engram:${i}`, label: "engram", reason: "unclassified-scan", state: "ended" });
     }
     rows.push({ key: "registry:muse", label: "muse", reason: "launch", state: "queued", relaunch });
     for (let i = 0; i < 40; i += 1) {
@@ -1161,7 +1161,7 @@ describe("station restorable list: useful rows first, scans folded and counted",
     const grouped = groupRestorableRows(noisyRows());
     expect(grouped.useful.map((row) => row.key)).toEqual(["registry:muse", "registry:capped", "registry:blocked"]);
     expect(grouped.archivedCount).toBe(341);
-    expect(grouped.archivedGroups.map((row) => row.label)).toEqual(["graphify ×300", "h2a/tmp/wt ×40", "solo"]);
+    expect(grouped.archivedGroups.map((row) => row.label)).toEqual(["engram ×300", "h2a/tmp/wt ×40", "solo"]);
     expect(grouped.archivedGroups.every((row) => row.relaunch === undefined)).toBe(true);
     // The place of a row never depends on the state of its relaunch.
     const moved = noisyRows().map((row) =>
@@ -1175,7 +1175,7 @@ describe("station restorable list: useful rows first, scans folded and counted",
     const panel = noisyPanel(out);
     const collapsed = [...paintedRows(out).values()].join("\n");
     expect(collapsed).toContain("▸ 3 restorable + 341 scans");
-    expect(collapsed).not.toContain("graphify");
+    expect(collapsed).not.toContain("engram");
     expect(collapsed).not.toContain("muse");
 
     const mark = out.chunks.length;
@@ -1201,16 +1201,16 @@ describe("station restorable list: useful rows first, scans folded and counted",
     expect(unfolded.actions).toEqual([{ type: "toggle-restorable-archive", tab: "core", groupKey: "title:core", expanded: true }]);
     const lines = [...paintedRows(out, mark).values()].map((line) => line.trimEnd());
     expect(lines).toContain("    ▾ 341 scans (3 labels) [a]");
-    expect(lines).toContain("      · graphify ×300 (ended · unclassified-scan)");
+    expect(lines).toContain("      · engram ×300 (ended · unclassified-scan)");
     expect(lines).toContain("      · h2a/tmp/wt ×40 (ended · unclassified-scan)");
     expect(lines).toContain("      · solo (ended · per-project-scan-cap)");
-    expect(lines.filter((line) => line.includes("graphify"))).toHaveLength(1);
+    expect(lines.filter((line) => line.includes("engram"))).toHaveLength(1);
 
     mark = out.chunks.length;
     expect(panel.handleInput("a", INPUT).actions).toEqual([
       { type: "toggle-restorable-archive", tab: "core", groupKey: "title:core", expanded: false },
     ]);
-    expect([...paintedRows(out, mark).values()].join("\n")).not.toContain("graphify");
+    expect([...paintedRows(out, mark).values()].join("\n")).not.toContain("engram");
   });
 
   it("should offer the gesture of a relaunchable row on one click, and none on a folded scan", () => {
@@ -1225,7 +1225,7 @@ describe("station restorable list: useful rows first, scans folded and counted",
     panel.handleInput(click(150, rowOf(out, "341 scans (", mark)), INPUT);
     mark = out.chunks.length;
     panel.paint();
-    expect(panel.handleInput(click(150, rowOf(out, "graphify ×300", mark)), INPUT).actions).toEqual([]);
+    expect(panel.handleInput(click(150, rowOf(out, "engram ×300", mark)), INPUT).actions).toEqual([]);
   });
 
   it("should walk the useful rows with the keyboard and activate the one under the cursor", () => {
@@ -1253,7 +1253,7 @@ describe("station restorable list: useful rows first, scans folded and counted",
     const mark = out.chunks.length;
     panel.handleInput(click(150, rowOf(out, "3 restorable")), INPUT);
     const lines = [...paintedRows(out, mark).values()];
-    expect(lines.filter((line) => line.includes("graphify"))).toHaveLength(300);
+    expect(lines.filter((line) => line.includes("engram"))).toHaveLength(300);
   });
 });
 

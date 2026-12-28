@@ -36,7 +36,7 @@ export const nodeProcessRunner = {
 
 export async function buildSurface(manifest, deps = {}) {
   const runner = deps.runner ?? nodeProcessRunner;
-  const graphifyFile = deps.graphifyFile ?? "graphify";
+  const engramFile = deps.engramFile ?? "engram";
   const cwd = deps.cwd ?? process.cwd();
   const mkdir = deps.mkdir ?? ((path) => fsMkdir(path, { recursive: true }).then(() => {}));
   const exists = deps.exists ?? existsSync;
@@ -46,7 +46,7 @@ export async function buildSurface(manifest, deps = {}) {
   if (refresh) {
     for (const repo of manifest.repos) {
       const result = await runner.run({
-        file: graphifyFile,
+        file: engramFile,
         args: ["update", repo.path],
         cwd,
         env: deps.env,
@@ -54,7 +54,7 @@ export async function buildSurface(manifest, deps = {}) {
       if (result.code !== 0) {
         const reason = result.stderr.trim() || result.stdout.trim() || "no stderr";
         throw new SurfaceBuildError(
-          `graphify update failed for ${repo.path} (exit ${String(result.code)}): ${reason}`,
+          `engram update failed for ${repo.path} (exit ${String(result.code)}): ${reason}`,
         );
       }
     }
@@ -67,7 +67,7 @@ export async function buildSurface(manifest, deps = {}) {
   for (const { repoPath, graphPath } of graphPaths) {
     if (!exists(graphPath)) {
       throw new SurfaceBuildError(
-        `Missing graphify graph for ${repoPath}: expected ${graphPath}. Run graphify on this repository first, or rebuild with refresh enabled.`,
+        `Missing engram graph for ${repoPath}: expected ${graphPath}. Run engram on this repository first, or rebuild with refresh enabled.`,
       );
     }
   }
@@ -77,7 +77,7 @@ export async function buildSurface(manifest, deps = {}) {
   await mkdir(outputDir);
 
   const result = await runner.run({
-    file: graphifyFile,
+    file: engramFile,
     args: ["merge-graphs", ...graphPaths.map((graph) => graph.graphPath), "--out", outputPath],
     cwd,
     env: deps.env,
@@ -85,7 +85,7 @@ export async function buildSurface(manifest, deps = {}) {
   if (result.code !== 0) {
     const reason = result.stderr.trim() || result.stdout.trim() || "no stderr";
     throw new SurfaceBuildError(
-      `graphify merge-graphs failed (exit ${String(result.code)}): ${reason}`,
+      `engram merge-graphs failed (exit ${String(result.code)}): ${reason}`,
     );
   }
 
@@ -96,24 +96,24 @@ export async function buildSurface(manifest, deps = {}) {
 function resolveGraphJsonPath(path) {
   const name = basename(path);
   if (name === "graph.json") return path;
-  if (name === ".graphify") return join(path, "graph.json");
-  return join(path, ".graphify", "graph.json");
+  if (name === ".engram") return join(path, "graph.json");
+  return join(path, ".engram", "graph.json");
 }
 
 function parseMergedGraph(source, outputPath) {
   const text = source.trim();
   if (text === "") {
-    throw new SurfaceBuildError(`graphify merge-graphs wrote an empty graph file: ${outputPath}`);
+    throw new SurfaceBuildError(`engram merge-graphs wrote an empty graph file: ${outputPath}`);
   }
   let parsed;
   try {
     parsed = JSON.parse(text);
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    throw new SurfaceBuildError(`Invalid graphify merged graph JSON at ${outputPath}: ${message}`);
+    throw new SurfaceBuildError(`Invalid engram merged graph JSON at ${outputPath}: ${message}`);
   }
   if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
-    throw new SurfaceBuildError(`graphify merged graph JSON at ${outputPath} must be an object.`);
+    throw new SurfaceBuildError(`engram merged graph JSON at ${outputPath} must be an object.`);
   }
   return parsed;
 }

@@ -1,7 +1,7 @@
 # DESIGN v3 — Anti-perte d'events au merge : `.gitattributes union` + verbe de containment + skill (Lot B)
 
 **Status:** v3 — LOCKED. Double consensus Codex 5.5xhigh + Opus 4.8max (les deux AMEND ; un DÉSACCORD
-tranché, voir ci-dessous). Motivé par l'incident graphify (squash-merge a jeté 18 reparentages commités ;
+tranché, voir ci-dessous). Motivé par l'incident engram (squash-merge a jeté 18 reparentages commités ;
 réparé via `restructure apply` PARCE QUE le ref de branche survivait).
 
 ## Désaccord tranché (gate predicate)
@@ -15,7 +15,7 @@ réparé via `restructure apply` PARCE QUE le ref de branche survivait).
 
 ## Recadrage porteur
 La récupération post-perte n'est PAS « impossible » dans l'absolu : elle est **opportuniste** depuis une
-copie survivante (ref/reflog) — c'est exactement ce qui a sauvé graphify (events RELUS depuis le `.track`
+copie survivante (ref/reflog) — c'est exactement ce qui a sauvé engram (events RELUS depuis le `.track`
 de la branche, pas inventés). « Irrécupérable » seulement si aucune copie ne survit. ⇒ la garantie est
 d'abord **préventive**, avec une récupération opportuniste en second.
 
@@ -35,7 +35,7 @@ store (union-mergé = tous events + chaîne cassée + append gelé) et documente
 ### (déféré) `.gitattributes merge=union` (le 80%, le moins cher) — revient apparié à `reseal`
 - Ajouter `.track/events.jsonl merge=union` (et le `.gitattributes` adéquat). Le store est un **NDJSON
   unique append-only** (grounded : eventsPath + head.json reconstructible) ⇒ l'union-merge réconcilie
-  automatiquement des events d'aggregates DISJOINTS sur deux branches — **aurait prévenu graphify sans aucun
+  automatiquement des events d'aggregates DISJOINTS sur deux branches — **aurait prévenu engram sans aucun
   gate**.
 - Garantir que `validate` / la reconstruction du `head.json` TOLÈRENT un log union-mergé (ordre de tail
   potentiellement entrelacé ; head non-autoritatif/reconstructible — déjà le cas). Ajouter un test :
@@ -56,7 +56,7 @@ store (union-mergé = tous events + chaîne cassée + append gelé) et documente
 ## B1 — Skill `branch-lifecycle` (detect + GUIDE, record-only) — orchestration
 Au merge/branch-close, la skill (ne répare jamais en autonomie) :
 1. **Détecte la perte structurelle via le verbe B0b** (PAS via `audit.orphan` : une perte de reparent vers
-   un parent VALIDE — le cas graphify — produit ZÉRO orphelin ; l'audit est aveugle à ce mode). 
+   un parent VALIDE — le cas engram — produit ZÉRO orphelin ; l'audit est aveugle à ce mode). 
 2. **Récupération opportuniste** : si dérive, tente d'abord de RELIRE/ré-ingérer les events perdus depuis le
    ref/reflog SURVIVANT de la branche ; ne déclare « irrécupérable » qu'en fallback (aucune copie).
 3. **Fraîcheur d'acceptance** : `query`/`report --commit <merge> --require-accepted`, puis `consolidate
@@ -77,7 +77,7 @@ Au merge/branch-close, la skill (ne répare jamais en autonomie) :
   (aucun contrat). `consolidate`/`restructure apply`/`audit` inchangés. INGEST inchangé.
 
 ## Périmètre minimal (anti-perte au merge) + ordre
-1. **B0a `.gitattributes merge=union`** + test validate union — **le 80%, aurait suffi pour graphify.**
+1. **B0a `.gitattributes merge=union`** + test validate union — **le 80%, aurait suffi pour engram.**
 2. **B0b verbe containment d'events** (pur) + wrapper CI trial-merge (fail si non-containment) — backstop
    same-aggregate.
 3. **B1 skill** (detect via B0b + récupération opportuniste ref/reflog + consolidate re-read) — ergonomie.
@@ -88,6 +88,6 @@ B1 sans B0 ne PROTÈGE pas (trop tard + aveugle) : B0 est la pièce porteuse, B1
 - `.gitattributes union` = prévention par construction (Opus). ✓
 - B0/B2 = une primitive (Opus). ✓
 - Récupération opportuniste depuis ref survivant (Opus), pas « impossible ». ✓
-- Détection via diff d'events, pas `audit.orphan` (Opus — audit aveugle au cas graphify). ✓
+- Détection via diff d'events, pas `audit.orphan` (Opus — audit aveugle au cas engram). ✓
 - Skill record-only orchestrant le CLI, packaging assets (les deux). ✓
 - WP7 inexistant : dépendance retirée (Opus). ✓

@@ -6,9 +6,9 @@ Artefact lié : **mapping HTML** committé `docs/focus/h2a-mapping.html` (jumeau
 ## ✅ Validé à date
 - **Décision B** : h2a = LA CLI/cadre-org unique de sentropic ; sentropic = libs ; un seul plugin. ADR BR-42 signé (Fabien + architecte) ; **stp déprécié immédiat**.
 - **Modèle par finalité (5)** : **Coordinate · Run · Track · Admin · Extend** (anglais ; labels #4 Admin/Govern et #5 Extend/Develop encore à confirmer).
-- **3 packages que h2a possède** : `@sentropic/h2a` (core : coordination + objective-loop + identité/auth = **modules internes**), `@sentropic/h2a-cli` (CLI + **agent natif** + **remote mergé**), `@sentropic/track`. **Pas** de packages `loop`/`agent`/`runtime`/`identity` séparés. Libs LLM (gateway/mesh) = existantes consommées. Additifs (harness/design/graphify/agent-stats) gardent leur CLI.
+- **3 packages que h2a possède** : `@sentropic/h2a` (core : coordination + objective-loop + identité/auth = **modules internes**), `@sentropic/h2a-cli` (CLI + **agent natif** + **remote mergé**), `@sentropic/track`. **Pas** de packages `loop`/`agent`/`runtime`/`identity` séparés. Libs LLM (gateway/mesh) = existantes consommées. Additifs (harness/design/engram/agent-stats) gardent leur CLI.
 - **agent h2a natif** : `h2a` (bare) ouvre une session chat/code ; `h2a --resume` reprend (au rang de claude/codex).
-- **agent-stats** : 1 concern = mesure ; sorties → Track (+ Admin coûts) ; le knowledge-code = graphify.
+- **agent-stats** : 1 concern = mesure ; sorties → Track (+ Admin coûts) ; le knowledge-code = engram.
 
 ## 🆕 Rulings de ce round (2026-06-29) — à intégrer au mapping
 1. **DESCRIPTION obligatoire** par commande (sans ça, abscons).

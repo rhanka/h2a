@@ -172,10 +172,10 @@ test("runSurfaceCli is exported and restores 0.5.0 validate, build, --refresh, a
     const { deps, out, err } = capture();
     const calls = [];
     const files = new Map([
-      ["/workspace/surface.json", JSON.stringify({ id: "team-surface", repos: [{ path: "/repos/app" }, { path: "/repos/lib/.graphify" }, { path: "/repos/tool/.graphify/graph.json" }] })],
-      ["/repos/app/.graphify/graph.json", "{}"],
-      ["/repos/lib/.graphify/graph.json", "{}"],
-      ["/repos/tool/.graphify/graph.json", "{}"],
+      ["/workspace/surface.json", JSON.stringify({ id: "team-surface", repos: [{ path: "/repos/app" }, { path: "/repos/lib/.engram" }, { path: "/repos/tool/.engram/graph.json" }] })],
+      ["/repos/app/.engram/graph.json", "{}"],
+      ["/repos/lib/.engram/graph.json", "{}"],
+      ["/repos/tool/.engram/graph.json", "{}"],
     ]);
     const runner = {
       async run(cmd) {
@@ -189,7 +189,7 @@ test("runSurfaceCli is exported and restores 0.5.0 validate, build, --refresh, a
       ...deps,
       cwd: "/workspace",
       readFile: async (p) => files.get(p) ?? "",
-      exists: (p) => ["/repos/app", "/repos/lib/.graphify", "/repos/tool/.graphify/graph.json"].includes(p) || files.has(p),
+      exists: (p) => ["/repos/app", "/repos/lib/.engram", "/repos/tool/.engram/graph.json"].includes(p) || files.has(p),
       runner,
       mkdir: async () => {},
     });
@@ -197,9 +197,9 @@ test("runSurfaceCli is exported and restores 0.5.0 validate, build, --refresh, a
     assert.deepEqual(calls.map((c) => c.args[0]), ["update", "update", "update", "merge-graphs"]);
     assert.deepEqual(calls[3].args, [
       "merge-graphs",
-      "/repos/app/.graphify/graph.json",
-      "/repos/lib/.graphify/graph.json",
-      "/repos/tool/.graphify/graph.json",
+      "/repos/app/.engram/graph.json",
+      "/repos/lib/.engram/graph.json",
+      "/repos/tool/.engram/graph.json",
       "--out",
       "/workspace/.stp/surfaces/team-surface/graph.json",
     ]);
@@ -207,7 +207,7 @@ test("runSurfaceCli is exported and restores 0.5.0 validate, build, --refresh, a
     assert.deepEqual(err, []);
   }
 
-  // Non-zero graphify exit throws SurfaceBuildError
+  // Non-zero engram exit throws SurfaceBuildError
   await assert.rejects(
     () => cli.buildSurface(
       { id: "team-surface", repos: [{ path: "/repos/app" }] },
@@ -215,10 +215,10 @@ test("runSurfaceCli is exported and restores 0.5.0 validate, build, --refresh, a
         cwd: "/workspace",
         runner: { async run() { return { code: 2, stdout: "", stderr: "merge failed" }; } },
         mkdir: async () => {},
-        exists: (p) => p === "/repos/app/.graphify/graph.json",
+        exists: (p) => p === "/repos/app/.engram/graph.json",
         readFile: async () => "{}",
       },
     ),
-    /graphify merge-graphs failed \(exit 2\): merge failed/,
+    /engram merge-graphs failed \(exit 2\): merge failed/,
   );
 });

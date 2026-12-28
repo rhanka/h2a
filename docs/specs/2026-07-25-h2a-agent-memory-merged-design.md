@@ -12,7 +12,7 @@
 This document is the committed, portable merge requested by the owner in D13. It combines:
 
 1. the thirteen-card Focus decision dossier and the owner's two passes of answers; and
-2. the earlier local design corpus under `/home/antoinefa/src/graphify/.graphify/scratch/`, which was
+2. the earlier local design corpus under `/home/antoinefa/src/engram/.engram/scratch/`, which was
    invisible to revision 1 because that directory is ignored by git.
 
 It is the one document sufficient to learn the **current decision state**: every D1–D13 answer,
@@ -84,22 +84,22 @@ this repository nor the dossier established whether it was later sent or whether
 opened or signed a negotiation. The ownership map is therefore a constraint on who must consent, not
 evidence that consent already exists.
 
-The current Graphify time-oriented specification also records a live boundary: h2a coordination evidence
+The current Engram time-oriented specification also records a live boundary: h2a coordination evidence
 may be projected, while **“authored memory and h2a persona/knowledge semantics remain unapproved and out
-of scope.”** **SUPERSEDED AS THE TARGET DESIGN:** the owner's D1/D8 direction chooses Graphify as both
+of scope.”** **SUPERSEDED AS THE TARGET DESIGN:** the owner's D1/D8 direction chooses Engram as both
 the archive and living-memory substrate. The existing scope boundary remains a **SOURCE FACT** about what
-is currently authorized to implement; it does not reverse that owner direction. Graphify must record an
+is currently authorized to implement; it does not reverse that owner direction. Engram must record an
 explicit scope decision before implementation.
 
 ## 3. Merged direction in one view
 
 The direction across D1–D13 is:
 
-- **DECIDED BY THE OWNER (D1/D8):** use **one Graphify substrate** that can keep its current archive/corpus role and also act as the
+- **DECIDED BY THE OWNER (D1/D8):** use **one Engram substrate** that can keep its current archive/corpus role and also act as the
   context-dependent living-memory sink; logical layers and trust tiers remain distinct even when the
   physical substrate is one;
 - **DECIDED BY THE OWNER (D2/D4/D9):** extend the existing ontological graph toward **ontology plus bi-temporality with contradiction**, but
-  only after correcting Graphify's existing interval contradiction and designing an assertion-level
+  only after correcting Engram's existing interval contradiction and designing an assertion-level
   reconciliation algorithm;
 - **DECIDED BY THE OWNER (D3/D11):** keep automatic extraction behind a **binary gate**, reducing human review through double consensus
   by high-grade agents rather than making unreviewed memories merely lower-weight;
@@ -130,9 +130,9 @@ immediately below.
 | D5 | **DECIDED BY THE OWNER** | Embedded local-first, conditional on a read-write living-memory backend. §4 D5 and §6 F4. |
 | D6 | **DECIDED BY THE OWNER** | D12 makes the journal branch the default; CRDT fallback remains **OPEN**. §4 D6, D12 and §9. |
 | D7 | **DECIDED BY THE OWNER** | ActiveMemory/ctx is the referenced `ctx`; it is not the substrate. §4 D7. |
-| D8 | **DECIDED BY THE OWNER** | Graphify is archive and living-memory substrate. §4 D8 and §5.3. |
+| D8 | **DECIDED BY THE OWNER** | Engram is archive and living-memory substrate. §4 D8 and §5.3. |
 | D9 | **DECIDED BY THE OWNER** | Ontology plus bi-temporality with assertion reconciliation. §4 D9 and §5.2. |
-| D10 | **PARTLY RESOLVED (2026-07-31)** | Decomposed into four choices, answered by the owner: ordering = turn number + date/clock time; location = live graphify + committed recovery copy; rewind = keep, marked no-longer-current; sharing = single unified graph per repo with per-job compartmentalization (owner direction, h2a/harness/graphify ratification pending). The write **trigger** itself, and each answer's mechanism, remain OPEN. See §4 D10 update. |
+| D10 | **PARTLY RESOLVED (2026-07-31)** | Decomposed into four choices, answered by the owner: ordering = turn number + date/clock time; location = live engram + committed recovery copy; rewind = keep, marked no-longer-current; sharing = single unified graph per repo with per-job compartmentalization (owner direction, h2a/harness/engram ratification pending). The write **trigger** itself, and each answer's mechanism, remain OPEN. See §4 D10 update. |
 | D11 | **DECIDED BY THE OWNER** | Binary gate with high-grade double consensus; detailed promotion semantics remain **OPEN**. §4 D11 and §9. |
 | D12 | **DECIDED BY THE OWNER** | Authoritative journal plus graph projection is the default; Automerge/GUN fallback and fold details remain **OPEN**. §4 D12 and §9. |
 | D13 | **DECIDED BY THE OWNER** | This portable synthesis merges the local design direction without replacing replay artefacts. §4 D13 and §1. |
@@ -145,10 +145,10 @@ immediately below.
 
 **Status:** **DECIDED BY THE OWNER.** v2 does not repeat D1; it carries the v1 answer unchanged.
 
-**PROPOSED BY THE DESIGN — synthesis:** D8 later places both roles in Graphify. “Distinct layers” therefore means distinct
+**PROPOSED BY THE DESIGN — synthesis:** D8 later places both roles in Engram. “Distinct layers” therefore means distinct
 semantics and trust treatment within one substrate, not necessarily two independently operated stores.
 
-> Zep/Graphiti ressemble a ce qu'on fait avec graphify. on pourrait donc utiliser a la fois graphify pour la mémoire d'archive et la capture vivante. cependant tu ne m'as pas présenté comment hermes fait ou d'autres, il faut plus de détail
+> Zep/Graphiti ressemble a ce qu'on fait avec engram. on pourrait donc utiliser a la fois engram pour la mémoire d'archive et la capture vivante. cependant tu ne m'as pas présenté comment hermes fait ou d'autres, il faut plus de détail
 
 ### D2 — Structure of the substrate
 
@@ -164,7 +164,7 @@ until the second temporal axis and contradiction mechanism exist.
 
 **Amendment v2:**
 
-> Il faudra mener la correction a la contradiction identifiee dans graphify
+> Il faudra mener la correction a la contradiction identifiee dans engram
 
 ### D3 — Who decides a fact enters memory
 
@@ -179,7 +179,7 @@ review surface. D11 refines how to keep that surface human-sized.
 
 **Amendment v2:**
 
-> inspire toi des meilleurs mecanismes qu on implementera dans graphify. il est important de confier l etude et le dossier de decision integral a graphify pour qu il dispose du meme point de depart
+> inspire toi des meilleurs mecanismes qu on implementera dans engram. il est important de confier l etude et le dossier de decision integral a engram pour qu il dispose du meme point de depart
 
 ### D4 — Reconciling contradictory facts
 
@@ -188,14 +188,14 @@ review surface. D11 refines how to keep that surface human-sized.
 **Status:** **DECIDED BY THE OWNER.** The v2 amendment makes assertion reconciliation an explicit
 required design capability.
 
-**PROPOSED BY THE DESIGN — synthesis:** Graphify remains the target, but identity reconciliation is not assertion
+**PROPOSED BY THE DESIGN — synthesis:** Engram remains the target, but identity reconciliation is not assertion
 reconciliation. The latter is new work and is an explicit open algorithm, not an inferred capability.
 
-> on repose a maxima sur graphify pour cela (évolution bi temporelle a co-design)
+> on repose a maxima sur engram pour cela (évolution bi temporelle a co-design)
 
 **Amendment v2:**
 
-> il faut ajouter un algo de reconciliation d assertion a graphify c est parfaitement ce que je souhaitait lire. S inspirer de graphifi / cognee et donner ces elments d analyse a graphify
+> il faut ajouter un algo de reconciliation d assertion a engram c est parfaitement ce que je souhaitait lire. S inspirer de graphifi / cognee et donner ces elments d analyse a engram
 
 ### D5 — Hosting under RAM/OOM constraints
 
@@ -206,7 +206,7 @@ reconciliation. The latter is new work and is an explicit open algorithm, not an
 **PROPOSED BY THE DESIGN — synthesis:** file/local use remains the baseline. A web/Sentropic integration may use the existing
 GraphStore port, but it must be read-write for the living-memory use case rather than a downstream mirror.
 
-> il faut pouvoir reposer sur local first et permettre la capitalisation. graphify embarque un backend db et pourrait être configuré pour l'usage d'une tierce db, surtout lorsque h2a devient intégré a sentropic, version web
+> il faut pouvoir reposer sur local first et permettre la capitalisation. engram embarque un backend db et pourrait être configuré pour l'usage d'une tierce db, surtout lorsque h2a devient intégré a sentropic, version web
 
 **Amendment v2:**
 
@@ -228,7 +228,7 @@ additional constraint, not a choice of CRDT.
 
 **Amendment v2:**
 
-> pour les limites en max graph bytes de graphify: il faut probablement lever une etude d options pour lever cette limite quand on ira a la specification avec graphify
+> pour les limites en max graph bytes de engram: il faut probablement lever une etude d options pour lever cette limite quand on ira a la specification avec engram
 
 ### D7 — Which project “ctx” means
 
@@ -243,12 +243,12 @@ context allocation and an MCP/steering surface; it is not a CRDT and is not the 
 
 ### D8 — Archive and living memory
 
-**Selected label:** `Un seul substrat : graphify devient aussi le puits vivant`
-(`graphify-substrat-unique`).
+**Selected label:** `Un seul substrat : engram devient aussi le puits vivant`
+(`engram-substrat-unique`).
 
 **Status:** **DECIDED BY THE OWNER.**
 
-> graphify doit pouvoir continuer a jouer le role qu'elle joue aujourd'hui + le role de memoire vivante selon le contexte d'utilisation.
+> engram doit pouvoir continuer a jouer le role qu'elle joue aujourd'hui + le role de memoire vivante selon le contexte d'utilisation.
 
 **PROPOSED BY THE DESIGN — constraint:** The single-substrate decision does not authorize collapsing provenance or trust. A corpus-derived fact,
 an agent-authored MemoryNote, and a signed h2a identity may share a graph while remaining different kinds
@@ -261,7 +261,7 @@ of claims with different admission and query rules.
 **Status:** **DECIDED BY THE OWNER.** The selected direction is a required capability, not evidence that
 the mechanism already exists.
 
-> in claro: on va adopter ontologie + bi temporalite avec contradiction, comme graphifi, mais dans graphify, et graphify sera couche vivante version a froid.
+> in claro: on va adopter ontologie + bi temporalite avec contradiction, comme graphifi, mais dans engram, et engram sera couche vivante version a froid.
 
 **PROPOSED BY THE DESIGN — mechanism reference:** Graphiti is the mechanism reference for contradiction-driven invalidation. Cognee contributes useful
 identity and ontology-resolution mechanisms, but this document does not pretend that identity
@@ -273,7 +273,7 @@ deduplication is assertion contradiction.
 
 **Status:** **OPEN — no conviction was expressed.** The label must not be promoted into a settled choice.
 
-> Je n'ai pas de conviction, j'ai choisi ce qui me semblait le plus evident. Mais ca pose des questions sur les "/rewind" par exemple. et sur l'articulation avec le commit. Dans ce mode, il faudra probablement preconiser de ne plus commiter le graph avec le repo, ou bien changer le mode de commit. J'aime bien quand meme avoir la memoire commitee, mais on risque d'avoir plusieurs roles d'agents avec des memoires distinctes (cf les roles dans sentropic: architect, conductor, llm-mesh, cowork, sentropic-chat, sentropic-app etc). dans ce cas si on commit il faut avoir les mecanismes de reconciliation live vs commit + potentielle mutualisation de memoire inter-agents (une couche h2a par dessus graphify)
+> Je n'ai pas de conviction, j'ai choisi ce qui me semblait le plus evident. Mais ca pose des questions sur les "/rewind" par exemple. et sur l'articulation avec le commit. Dans ce mode, il faudra probablement preconiser de ne plus commiter le graph avec le repo, ou bien changer le mode de commit. J'aime bien quand meme avoir la memoire commitee, mais on risque d'avoir plusieurs roles d'agents avec des memoires distinctes (cf les roles dans sentropic: architect, conductor, llm-mesh, cowork, sentropic-chat, sentropic-app etc). dans ce cas si on commit il faut avoir les mecanismes de reconciliation live vs commit + potentielle mutualisation de memoire inter-agents (une couche h2a par dessus engram)
 
 **PROPOSED BY THE DESIGN — sequencing only:** A turn counter or silence debounce is the leading candidate
 only. `/rewind`, commit boundaries, committed memory, per-role memories, live-versus-commit
@@ -293,14 +293,14 @@ NOT among them and **remains OPEN**.
   within its own conversation (turn number) and also records when it was written, so notes from
   different agents can be compared and a contradiction can judge which note is newer. Rationale,
   measured: a turn count orders one conversation only — two agents each have a turn 1 — so a real
-  timestamp is required across agents (graphify-knowledge and the memory lane's review agree, and D9
+  timestamp is required across agents (engram-knowledge and the memory lane's review agree, and D9
   contradiction-detection needs it too). Each note records which coordinate produced its order.
-- **(b) Location — DECIDED: live in graphify for daily work PLUS a smaller committed recovery copy.**
-  The working memory is graphify's always-on store; the project periodically commits a smaller,
+- **(b) Location — DECIDED: live in engram for daily work PLUS a smaller committed recovery copy.**
+  The working memory is engram's always-on store; the project periodically commits a smaller,
   well-defined copy sufficient to rebuild/recover it, so memory travels with a fresh clone without
-  committing the whole graph. Cost, measured: graphify must gain per-note (element-level) writes — it
+  committing the whole graph. Cost, measured: engram must gain per-note (element-level) writes — it
   can only replace the whole graph today — and the recovery-copy contract (what, when, how compared)
-  must be defined; a measured graphify data set already exceeds the size limit (~54 MB vs ~52 MB).
+  must be defined; a measured engram data set already exceeds the size limit (~54 MB vs ~52 MB).
 - **(c) `/rewind` — DECIDED: keep notes from rewound turns but mark them no-longer-current.** Ordinary
   searches ignore them unless discarded paths are explicitly requested, so history and the explanation
   of past decisions survive and a rewound note is never treated as current. Consistent with D12 (keep
@@ -310,15 +310,15 @@ NOT among them and **remains OPEN**.
   capability** and pruning/query used to avoid saturating each agent. Framed as "common + per-job
   sections", but the owner requires that *both* underlying properties hold simultaneously: unified
   management (a single memory somewhere) **and** per-job compartmentalization. Owner notes: the
-  atomicity depends on graphify's capabilities; **cross-repo / cross-workspace** memory sharing will
+  atomicity depends on engram's capabilities; **cross-repo / cross-workspace** memory sharing will
   become important; a single prune/queryable graph per repo is a candidate method while performance
   holds. This is **NOT the owner's decision alone** — h2a (identities/roles), harness (coding jobs)
-  and graphify (storage/access rules, and its own principal for anything that commits graphify) must
-  agree. It aligns with graphify-knowledge's measured recommendation (the store namespace carries the
+  and engram (storage/access rules, and its own principal for anything that commits engram) must
+  agree. It aligns with engram-knowledge's measured recommendation (the store namespace carries the
   workspace; host and role become node attributes queried within one graph).
 
 **Still OPEN after this update:** the D10 write **trigger** itself (when to save), and the detailed
-mechanisms each answer implies (recovery-copy contract, per-note writes on graphify, the
+mechanisms each answer implies (recovery-copy contract, per-note writes on engram, the
 no-longer-current marking in search, the sharing labels and access rules).
 
 ### D11 — Pending memory and human review
@@ -368,7 +368,7 @@ as the committed replay artefact.
 
 ### 5.1 Existing base, not a greenfield memory system
 
-**SOURCE FACT:** The earlier design starts from `graphify.agent-stats.project-graph/v1`, not a separate store. Its existing
+**SOURCE FACT:** The earlier design starts from `engram.agent-stats.project-graph/v1`, not a separate store. Its existing
 nodes are Project, Repo, Agent, Session, Branch, and Commit; its existing relations include `belongs-to`,
 `rename-lineage`, `worked-in`, `conducted-by`, `touched-branch`, `produced`, and `derived-from`. The
 rename-aware project graph was demonstrated across three repo incarnations while retaining one project
@@ -395,24 +395,24 @@ D2/D9 direction requires transaction/knowledge time so the graph can
 distinguish when a fact was valid from when the system learned or invalidated it. The exact field names and
 storage representation are not invented here.
 
-**SOURCE FACT:** Before adding that axis, Graphify must correct an existing semantic contradiction: the earlier
+**SOURCE FACT:** Before adding that axis, Engram must correct an existing semantic contradiction: the earlier
 specification describes `[t, t_end]` as closed while the scene renderer treats it as `[t, t_end)`
 half-open. A second axis would multiply the boundary error. Until one interval convention is made
 authoritative end-to-end, temporal recall and contradiction cannot be specified safely.
 
 ### 5.3 One substrate, context-dependent roles
 
-**DECIDED BY THE OWNER (D1/D8):** Graphify must continue to serve its current corpus/archive role while
+**DECIDED BY THE OWNER (D1/D8):** Engram must continue to serve its current corpus/archive role while
 gaining a living-memory role. The
 earlier capability map remains useful:
 
 | Capability | Native home | Carried direction |
 |---|---|---|
-| Agent-authored durable memory | Graphify substrate | MemoryNote/UserModel-like assertions with provenance, gating, supersession, and bounded growth; exact schema open |
-| Cross-session recall | Graphify query/recall over the substrate | role/time/trust-aware recall; exact ranking and `--as-of` contract open |
-| Session lineage | Agent-stats relay into Graphify | retain parentage; compaction/resume reason is additive design work |
+| Agent-authored durable memory | Engram substrate | MemoryNote/UserModel-like assertions with provenance, gating, supersession, and bounded growth; exact schema open |
+| Cross-session recall | Engram query/recall over the substrate | role/time/trust-aware recall; exact ranking and `--as-of` contract open |
+| Session lineage | Agent-stats relay into Engram | retain parentage; compaction/resume reason is additive design work |
 | Persona/Soul | h2a identity and role-binding | **owned elsewhere and untouched; needs h2a peer consent** |
-| Procedural memory/skills | harness plus Graphify evidence | harness-local versus first-class h2a role is **owned elsewhere and untouched** |
+| Procedural memory/skills | harness plus Engram evidence | harness-local versus first-class h2a role is **owned elsewhere and untouched** |
 | External persistence | GraphStore port | reuse rather than mint a parallel port, conditional on read-write completion |
 
 **PROPOSED BY THE DESIGN — sequencing hypothesis:** The earlier “Increment 0” proposal—MemoryNote write
@@ -426,7 +426,7 @@ The seed's ownership map is retained:
 
 | Component | Owns | Calls |
 |---|---|---|
-| Graphify | memory substrate, schema, persistence, reconciliation | F1, F4, and F5 with the principal for the gate |
+| Engram | memory substrate, schema, persistence, reconciliation | F1, F4, and F5 with the principal for the gate |
 | agent-stats | transcript-to-graph relay and earned evidence | evidence mapping, no governance call |
 | h2a | roles, persona, signed identity | F2 and F3; the h2a peer's consent is load-bearing |
 | harness | stable coding roles and skill bundles | F3 jointly with the h2a peer |
@@ -435,11 +435,11 @@ Reconciliation against the owner's answers:
 
 | Fork | Earlier position | Owner direction | Status |
 |---|---|---|---|
-| **F1 — memory schema** | Extend `project-graph/v1` in place rather than mint a sibling `agent-memory/v1`; Graphify owns the call. | D1/D8 choose Graphify as the single archive + living substrate; D2/D9 add ontology plus bi-temporality. | **agreeing** — both positions use the existing Graphify substrate. Exact additive schema remains for the Graphify lane. |
-| **F2 — persona placement** | Lean: bind Soul/persona to the instance × role × slot binding; h2a peer owns the call. | D10 observes that several agent roles may have distinct memories and may need an h2a layer above Graphify. It does not choose binding vs instance vs standalone Persona. | **owned elsewhere and untouched** — **needs the owning h2a peer's recorded consent**. |
+| **F1 — memory schema** | Extend `project-graph/v1` in place rather than mint a sibling `agent-memory/v1`; Engram owns the call. | D1/D8 choose Engram as the single archive + living substrate; D2/D9 add ontology plus bi-temporality. | **agreeing** — both positions use the existing Engram substrate. Exact additive schema remains for the Engram lane. |
+| **F2 — persona placement** | Lean: bind Soul/persona to the instance × role × slot binding; h2a peer owns the call. | D10 observes that several agent roles may have distinct memories and may need an h2a layer above Engram. It does not choose binding vs instance vs standalone Persona. | **owned elsewhere and untouched** — **needs the owning h2a peer's recorded consent**. |
 | **F3 — coding roles as h2a roles** | Lean: harness-local roles bound onto AGENTS, not additions to the frozen h2a vocabulary; h2a peer + harness own jointly. | D10 lists architect, conductor, llm-mesh, cowork, sentropic-chat, sentropic-app as potentially distinct memory-bearing roles. It does not decide vocabulary or binding. | **owned elsewhere and untouched** — **needs the owning h2a peer's and harness's recorded consent**. |
 | **F4 — external-memory port** | Reuse GraphStore; decide the French embedding provider separately. | D5 keeps local-first and asks for a third-party DB path; its v2 note requires read-write completion for memory/knowledge if missing. | **agreeing, narrowed by the owner** — the text **“Reuse GraphStore”** stays, but a read-only or push-only projection is superseded as a living-memory backend. Embedding choice remains open. |
-| **F5 — authored-memory gate** | Gate UserModel; allow automatic MemoryNote with supersession; Graphify + principal own jointly. | D3 chooses automatic extraction with a gate. D11 keeps the gate binary and uses high-grade double consensus to reduce what reaches the human. | **SUPERSEDED BY OWNER D3/D11** — the earlier text **“allow automatic MemoryNote with supersession”** cannot bypass the binary gate. The exact promotion semantics remain to be specified with Graphify. |
+| **F5 — authored-memory gate** | Gate UserModel; allow automatic MemoryNote with supersession; Engram + principal own jointly. | D3 chooses automatic extraction with a gate. D11 keeps the gate binary and uses high-grade double consensus to reduce what reaches the human. | **SUPERSEDED BY OWNER D3/D11** — the earlier text **“allow automatic MemoryNote with supersession”** cannot bypass the binary gate. The exact promotion semantics remain to be specified with Engram. |
 | **F6 — “stp” component** | Ask whether `stp` is a fifth component or “s'il te plaît”; principal owns it and the seed says it blocks final scope. | No D1–D13 answer addresses it. | **owned elsewhere and untouched** — still open; no fifth component is invented and no ambiguity is silently erased. |
 
 ## 7. Trust invariant — carried forward unchanged
@@ -470,8 +470,8 @@ surfaces that missing answer.
 
 - The Opus and Sonnet arms identify the target as NousResearch `hermes-agent` and describe its persistent
   files, SQLite history, profiles, persona, skills, and provider model using external documentation.
-- The Codex arm establishes the local Graphify integration surface—Hermes is a skill-based assistant
-  target under `.hermes/skills/graphify/SKILL.md` plus AGENTS instructions—but, with network unavailable
+- The Codex arm establishes the local Engram integration surface—Hermes is a skill-based assistant
+  target under `.hermes/skills/engram/SKILL.md` plus AGENTS instructions—but, with network unavailable
   and no local Hermes installation, correctly marks Hermes-native memory and roles unverified and asks for
   a real fixture before writing a parser.
 - The later thirteen-card dossier reads the mechanism code and corrects earlier shorthand: limits are in
@@ -537,19 +537,19 @@ above. TypeScript on the Pi runtime (Node ≥ 20.6), Apache-2.0, ~38 commits, ac
 
 What it is, per its README: a **local-first, provider-agnostic agent framework with
 approval-gated, user-controlled persistent memory**. It is the closest shipping system to several
-directions this study already decided, and its substrate is the **opposite pole** from graphify:
+directions this study already decided, and its substrate is the **opposite pole** from engram:
 
 - **File-based, not a graph.** Memory is plain text files under `~/.exxperts`, each tracing back
   to the conversation it came from. This is the "committed / file" pole of the location choice
   (D10 update, choice b) — no vectors, no knowledge graph, no Postgres.
 - **Time travel** ("read everything your AI knew on any given day") is a `recall --as-of`
-  capability by another name — the same read the graphify seam relies on, but over files, which
-  matches graphify-knowledge's measured **offline file-backend** (`recall --as-of --graph <file>`,
+  capability by another name — the same read the engram seam relies on, but over files, which
+  matches engram-knowledge's measured **offline file-backend** (`recall --as-of --graph <file>`,
   `freshness: unverified`), not the store window.
 - **Approval gate** ("nothing is saved until you approve it") is a shipping instance of **D11**
   (keep the human gate; reduce what reaches the human) — a working reference for that decision.
 - **Provenance** (every memory links to its exact source conversation) is D9-adjacent grounding,
-  and is the same discipline as graphify's `verifyVerbatim` citation gate: it guarantees the entry
+  and is the same discipline as engram's `verifyVerbatim` citation gate: it guarantees the entry
   cites its source, **not** that the lesson is true.
 - **Per-room governed memory** (independent rooms, each with its own memory) is the
   compartmentalization pole of the sharing choice (D10 update, choice d) — but the README does not
@@ -593,7 +593,7 @@ has been selected.
 - A git-commit trigger is dealt with separately below: it may improve repository traceability but couples
   live recall to a repository operation that may not exist for every role or session.
 
-**Decider:** the owner, after Graphify supplies feasibility and replay/rewind consequences. Until then,
+**Decider:** the owner, after Engram supplies feasibility and replay/rewind consequences. Until then,
 the selected label has no implementation authority.
 
 ### OPEN — `/rewind` semantics
@@ -609,7 +609,7 @@ assertion, or preserves the write with an explicit compensating event.
   the cost of tombstone/replay semantics and more complex retrieval.
 - Replaying only selected events needs a stable event identity and a defined duplicate rule.
 
-**Decider:** the owner decides the user-visible rewind contract; Graphify owns the mechanism needed to
+**Decider:** the owner decides the user-visible rewind contract; Engram owns the mechanism needed to
 honour it. No current design text is permission to choose one on the owner's behalf.
 
 ### OPEN — memory and the repository commit
@@ -626,7 +626,7 @@ or keep committed memory with live-versus-commit reconciliation. None is selecte
 - Committing snapshots or journal folds preserves a bounded artefact but requires deterministic fold,
   versioning, and reconciliation tooling.
 
-**Decider:** the owner decides repository policy after Graphify presents the storage consequences. The
+**Decider:** the owner decides repository policy after Engram presents the storage consequences. The
 maximum-graph-bytes and journal-fold questions below must be answered before this can be ratified.
 
 ### OPEN — per-role memories and live-versus-commit reconciliation
@@ -641,7 +641,7 @@ or an h2a mutualisation layer.
   work.
 - One shared graph with role-scoped slices centralizes evidence but needs access, ranking, and leakage
   rules.
-- An h2a layer above Graphify could mediate mutualisation, but it expands h2a role/persona scope and
+- An h2a layer above Engram could mediate mutualisation, but it expands h2a role/persona scope and
   requires cross-owner consent.
 
 **Decider:** F2 belongs to the h2a peer; F3 belongs jointly to the h2a peer and harness. Their recorded
@@ -660,29 +660,29 @@ fallback should ever be used, and the Automerge criticism is not evidence about 
 - Investigating GUN requires independent evidence for graph referential integrity, deletes, convergence,
   and operational cost; it cannot inherit Automerge's verdict.
 
-**Decider:** only the owner can replace the D12 default. Graphify may research and recommend a fallback;
+**Decider:** only the owner can replace the D12 default. Engram may research and recommend a fallback;
 it cannot silently promote either CRDT.
 
 ### Other explicit OPEN questions
 
 | OPEN question | What remains undecided | **PROPOSED BY THE DESIGN — branches and costs** | Decider |
 |---|---|---|---|
-| Assertion-reconciliation algorithm | The detector, supersession operation, provenance, idempotence, ordered ingestion, and failure behavior required by D4/D9. | Reusing identity/ontology deduplication is cheaper but does not model contradictory assertions; an assertion-specific detector preserves the owner direction but adds event ordering and audit complexity. | Graphify lane owns the F1 mechanism; it must return a specification for owner review. |
-| Existing Graphify interval contradiction | Whether one authoritative interval convention is adopted and migrated through spec, storage, recall, and renderer. | Keeping closed and half-open meanings avoids a migration now but leaves ambiguous boundaries; converging one convention costs migration and compatibility work but is required before a second axis is trustworthy. | Graphify lane. |
-| Database backend read-write capability | Whether the GraphStore backend supports element-level living-memory reads and writes. | Completing read-write support retains the chosen port but costs backend work; another backend or a mirror would introduce a second-store boundary that D5/D8 do not choose. | Graphify lane, subject to the owner’s D5 local-first constraint. |
-| Maximum graph-bytes ceiling | How committed graph growth is bounded after the measured 52,428,800-byte limit versus 54,039,561-byte graph. | History/projection separation may reduce merge size but complicates reconstruction; snapshots/compaction bound checked-in state but need retention and fold semantics. | Graphify lane proposes; owner decides any changed repository policy. |
-| Authoritative-journal fold | Whether accepted reconciliation decisions replay during reconstruction, and, if not, how deterministic fold is added. | A verified replay path preserves D12 authority but costs event/schema work; leaving graph reconstruction without it risks losing accepted decisions. | Graphify lane. |
-| Conversation-assertion provenance | Whether turns become citeable corpus documents or get a non-corpus assertion provenance class and trust treatment. | Corpus documents retain one citation path but blur source kinds; a distinct class preserves the trust invariant but adds schema and query rules. | Graphify lane under F1, with owner review of trust impact. |
-| Binary double-consensus promotion rule | Validator independence, eligible grades, threshold, disagreement-to-human path, stale candidates, and audit record. | Strict independent consensus reduces the human queue but consumes high-grade review capacity; a human-heavy disagreement path preserves safety but costs attention. | Graphify plus the principal/owner under F5. |
+| Assertion-reconciliation algorithm | The detector, supersession operation, provenance, idempotence, ordered ingestion, and failure behavior required by D4/D9. | Reusing identity/ontology deduplication is cheaper but does not model contradictory assertions; an assertion-specific detector preserves the owner direction but adds event ordering and audit complexity. | Engram lane owns the F1 mechanism; it must return a specification for owner review. |
+| Existing Engram interval contradiction | Whether one authoritative interval convention is adopted and migrated through spec, storage, recall, and renderer. | Keeping closed and half-open meanings avoids a migration now but leaves ambiguous boundaries; converging one convention costs migration and compatibility work but is required before a second axis is trustworthy. | Engram lane. |
+| Database backend read-write capability | Whether the GraphStore backend supports element-level living-memory reads and writes. | Completing read-write support retains the chosen port but costs backend work; another backend or a mirror would introduce a second-store boundary that D5/D8 do not choose. | Engram lane, subject to the owner’s D5 local-first constraint. |
+| Maximum graph-bytes ceiling | How committed graph growth is bounded after the measured 52,428,800-byte limit versus 54,039,561-byte graph. | History/projection separation may reduce merge size but complicates reconstruction; snapshots/compaction bound checked-in state but need retention and fold semantics. | Engram lane proposes; owner decides any changed repository policy. |
+| Authoritative-journal fold | Whether accepted reconciliation decisions replay during reconstruction, and, if not, how deterministic fold is added. | A verified replay path preserves D12 authority but costs event/schema work; leaving graph reconstruction without it risks losing accepted decisions. | Engram lane. |
+| Conversation-assertion provenance | Whether turns become citeable corpus documents or get a non-corpus assertion provenance class and trust treatment. | Corpus documents retain one citation path but blur source kinds; a distinct class preserves the trust invariant but adds schema and query rules. | Engram lane under F1, with owner review of trust impact. |
+| Binary double-consensus promotion rule | Validator independence, eligible grades, threshold, disagreement-to-human path, stale candidates, and audit record. | Strict independent consensus reduces the human queue but consumes high-grade review capacity; a human-heavy disagreement path preserves safety but costs attention. | Engram plus the principal/owner under F5. |
 | F2 persona placement and F3 coding-role vocabulary | Persona binding and whether coding roles enter the h2a vocabulary. | Keeping them outside the memory schema limits scope but postpones shared role semantics; integrating them enables richer slices but needs h2a/harness consent. | h2a peer for F2; h2a peer and harness jointly for F3. |
 | F6 `stp` ambiguity | Whether `stp` names a fifth component or means “s'il te plaît.” | Treating it as a component expands final cross-component scope; treating it as a phrase avoids that expansion. Neither may be inferred. | Principal/owner. |
 
-## 10. Graphify lane hand-off
+## 10. Engram lane hand-off
 
-**DECIDED BY THE OWNER (D3 v2 amendment):** The owner asked twice that Graphify receive both the study and the full decision dossier so it starts from
+**DECIDED BY THE OWNER (D3 v2 amendment):** The owner asked twice that Engram receive both the study and the full decision dossier so it starts from
 the same evidence. The hand-off is therefore a package, not a link to one invisible file.
 
-Graphify must receive:
+Engram must receive:
 
 1. **This merged design** as the portable synthesis and ownership map.
 2. **The full replayable decision dossier**:
@@ -690,7 +690,7 @@ Graphify must receive:
    all thirteen cards, mechanisms, corrections, unknowns, and matrix—not merely the selected answers.
 3. **Both answer generations**: the unchanged D1–D7 fixture and the v2 D8–D13 plus D2–D6 amendment
    record. Notes must travel with option keys.
-4. **The replay acceptance evidence**: the UAT scenario and both run reports, so the Graphify lane knows
+4. **The replay acceptance evidence**: the UAT scenario and both run reports, so the Engram lane knows
    which artefacts must remain replayable and what “not orphaned” means.
 5. **The prior native substrate evidence carried here**: `project-graph/v1`, agent-stats as an earned
    evidence relay, rename-aware project/session relations, the single-axis `t`/`t_end` contract, the
@@ -698,11 +698,11 @@ Graphify must receive:
 6. **The Hermes mechanism findings**, including the frozen prompt snapshot, synchronous hard-cap retry,
    pending gate, separate FTS5 history, lineage, profile/persona distinction, provider uncertainty, and
    silent-degradation failures. Hermes remains reference-only.
-7. **A written response from the Graphify lane** on the concrete unknowns it owns: assertion
+7. **A written response from the Engram lane** on the concrete unknowns it owns: assertion
    reconciliation; interval semantics; journal fold; element-level DB read/write; graph-size ceiling;
    conversation provenance; the binary-gate projection path; and whether to lift the current boundary
    that keeps authored memory and h2a persona/knowledge unapproved and out of scope.
-8. **Consent routing rather than accidental scope creep**: Graphify must return F2/F3 questions to the
+8. **Consent routing rather than accidental scope creep**: Engram must return F2/F3 questions to the
    h2a peer/harness owners rather than encoding a persona or role-vocabulary answer in its schema.
 
 For same-machine forensic work, the eight scratch originals listed in §11 can be supplied read-only. For
@@ -722,11 +722,11 @@ minimum self-contained package; a bare scratch path is not acceptable evidence.
 
 ### Read-only originals outside this repository
 
-All were read in full. They remain under `/home/antoinefa/src/graphify/.graphify/scratch/` and are
+All were read in full. They remain under `/home/antoinefa/src/engram/.engram/scratch/` and are
 git-ignored; none is added or modified here:
 
 - `H2A_MEMORY_STUDY_SEED.md` — consensual study seed, F1–F6, ownership, trust invariant;
-- `NATIVE_AGENT_MEMORY_DESIGN.md` — six-capability native recode, Graphify/agent-stats/h2a/harness split;
+- `NATIVE_AGENT_MEMORY_DESIGN.md` — six-capability native recode, Engram/agent-stats/h2a/harness split;
 - `HERMES_MEMORY_INVESTIGATION_OPUS.md`;
 - `HERMES_MEMORY_INVESTIGATION_SONNET.md`;
 - `HERMES_MEMORY_INVESTIGATION_CODEX.md`;
@@ -740,7 +740,7 @@ for the reconciled design and cite an original scratch path only as additional s
 
 ## 12. Exit criteria for a later specification
 
-**PROPOSED BY THE DESIGN — hand-off guard:** A Graphify specification may begin when it can name, without invention:
+**PROPOSED BY THE DESIGN — hand-off guard:** A Engram specification may begin when it can name, without invention:
 
 - the assertion-reconciliation algorithm and interval convention;
 - journal events, fold, snapshots, supersession/tombstone behavior, and failure visibility;
@@ -750,7 +750,7 @@ for the reconciled design and cite an original scratch path only as additional s
 - double-consensus admission semantics;
 - which questions are still waiting on F2/F3 consent.
 
-Until then, the owner direction is clear but intentionally incomplete: **one Graphify substrate; archive
+Until then, the owner direction is clear but intentionally incomplete: **one Engram substrate; archive
 plus living memory; ontology plus bi-temporality with contradiction; binary gate with reduced human
 surface; local-first; authoritative journal and projected graph; no invented answers where ownership or
 evidence is missing.**

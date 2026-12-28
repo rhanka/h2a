@@ -12,7 +12,7 @@
 - **ancien (plugin)** — forme MCP `h2a_*`/`track_*` ou skill actuelle, ou `—` (CLI-only).
 - **nouveau (cli)** — la cible alias-court.
 - **nouveau (plugin)** — l'outil MCP cible aligné sur le nouveau verbe (`h2a_<verbe>`), ou `—` (CLI-only).
-- **module aujourd'hui** — le package qui porte la commande AUJOURD'HUI (`@sentropic/h2a-cli` + core `@sentropic/h2a` · `@sentropic/remote-cli` + 7 libs remote · `@sentropic/track` · `@sentropic/harness` · `@sentropic/design-system-skills` · `graphify` · `@sentropic/agent-stats`).
+- **module aujourd'hui** — le package qui porte la commande AUJOURD'HUI (`@sentropic/h2a-cli` + core `@sentropic/h2a` · `@sentropic/remote-cli` + 7 libs remote · `@sentropic/track` · `@sentropic/harness` · `@sentropic/design-system-skills` · `engram` · `@sentropic/agent-stats`).
 - **module demain (SIMPLIFIÉ — décision Fabien)** — seulement 3 packages que h2a possède : **`@sentropic/h2a`** (core : coordination + loop + identité = modules internes) · **`@sentropic/h2a-cli`** (CLI + agent natif + remote mergé) · **`@sentropic/track`** ; + libs existantes consommées (`@sentropic/llm-gateway` · `@sentropic/llm-mesh`) + additifs. **Pas** de packages `loop`/`agent`/`runtime`/`identity` séparés. **gras** = migration (aujourd'hui ≠ demain).
 - **hermes** — équivalent NousResearch Hermes ou `—`.
 - **finalité** — une des 5 : Coordinate · Run · Track · Admin · Extend.
@@ -32,7 +32,7 @@
 | `track` | 34 | 33 | 1 |
 | `harness` | 14 | 13 | 1 |
 | `design-system-skills` | 11 | 11 | 0 |
-| `graphify` | 6 | 6 | 0 |
+| `engram` | 6 | 6 | 0 |
 | `agent-stats` | 7 | 7 | 0 |
 | **TOTAL** | **258** | **234** | **24** |
 
@@ -308,7 +308,7 @@
 
 ## Finalité — Extend (36 commandes)
 
-*Concern : extensions additives (gardent leur package). Libs demain : @sentropic/harness · additif (design-system · graphify · agent-stats).*
+*Concern : extensions additives (gardent leur package). Libs demain : @sentropic/harness · additif (design-system · engram · agent-stats).*
 
 **KPI section :** 36 cmds · user-facing **36** / plumbing ⚙ **0** · migrations module **0** · plugin ancien **23** · hermes **0** · OPEN **0**.
 
@@ -338,12 +338,12 @@
 | ✅ validé | `design init --extract` | extrait les tokens de design | — | `h2a design tokens` | `h2a_design_tokens` | `@sentropic/design-system-skills` | additif | — | Extend |
 | ✅ validé | `ds-theme-clone (skill)` | clone un thème de marque mesuré | claude: ds-theme-clone | `h2a design theme clone <id>` | `h2a_design_theme_clone` | `@sentropic/design-system-skills` | additif | — | Extend |
 | ✅ validé | `embeddable-view (pkg)` | vues design embarquables | — | `h2a design views` | `h2a_design_views` | `@sentropic/design-system-skills` | additif | — | Extend |
-| ✅ validé | `graphify . build (--update/deep)` | ingère une source dans le graphe | /graphify | `h2a knowledge ingest <path>` | `h2a_knowledge_ingest` | `graphify` | additif | — | Extend |
-| ✅ validé | `graphify query (path/explain)` | interroge le graphe de connaissance | /graphify | `h2a knowledge query <q>` | `h2a_knowledge_query` | `graphify` | additif | — | Extend |
-| ✅ validé | `graphify serve/watch/clone/merge` | sert et synchronise le graphe | /graphify | `h2a knowledge graph` | `h2a_knowledge_graph` | `graphify` | additif | — | Extend |
-| ✅ validé | `graphify profile / ontology` | gère l'ontologie du graphe | /graphify | `h2a knowledge ontology` | `h2a_knowledge_ontology` | `graphify` | additif | — | Extend |
-| ✅ validé | `graphify studio export` | exporte le graphe (studio) | /graphify | `h2a knowledge export` | `h2a_knowledge_export` | `graphify` | additif | — | Extend |
-| ✅ validé | `graphify agent-stats {sync,..}` | intègre les stats agents au graphe | /graphify | `h2a knowledge agents` | `h2a_knowledge_agents` | `graphify` | additif | — | Extend |
+| ✅ validé | `engram . build (--update/deep)` | ingère une source dans le graphe | /engram | `h2a knowledge ingest <path>` | `h2a_knowledge_ingest` | `engram` | additif | — | Extend |
+| ✅ validé | `engram query (path/explain)` | interroge le graphe de connaissance | /engram | `h2a knowledge query <q>` | `h2a_knowledge_query` | `engram` | additif | — | Extend |
+| ✅ validé | `engram serve/watch/clone/merge` | sert et synchronise le graphe | /engram | `h2a knowledge graph` | `h2a_knowledge_graph` | `engram` | additif | — | Extend |
+| ✅ validé | `engram profile / ontology` | gère l'ontologie du graphe | /engram | `h2a knowledge ontology` | `h2a_knowledge_ontology` | `engram` | additif | — | Extend |
+| ✅ validé | `engram studio export` | exporte le graphe (studio) | /engram | `h2a knowledge export` | `h2a_knowledge_export` | `engram` | additif | — | Extend |
+| ✅ validé | `engram agent-stats {sync,..}` | intègre les stats agents au graphe | /engram | `h2a knowledge agents` | `h2a_knowledge_agents` | `engram` | additif | — | Extend |
 | ⚪ sans retour | `@sentropic/agent-stats-core (lib)` | lib de mesure consommée par h2a | — | `consommé par h2a (dep optionnelle)` | `h2a_consommé_par_(dep_optionnelle)` | `@sentropic/agent-stats` | additif | — | Extend |
 | 🔧 corrigé | `agent-stats stats <id>` | stats d'un agent | — | `h2a stats <id>` | `h2a_stats` | `@sentropic/agent-stats` | additif | — | Extend |
 | 🔧 corrigé | `agent-stats report` | rapport de stats d'un agent | — | `h2a stats <id> --report` | `h2a_stats` | `@sentropic/agent-stats` | additif | — | Extend |
@@ -356,7 +356,7 @@
 ## Synthèse
 
 - **Total réel : 258** = **234 user-facing** + **24 plumbing ⚙**.
-- **User-facing vs plumbing par CLI :** `h2a-cli` 78u/13p · `remote-cli` 86u/9p · `track` 33u/1p · `harness` 13u/1p · `design-system-skills` 11u/0p · `graphify` 6u/0p · `agent-stats` 7u/0p.
+- **User-facing vs plumbing par CLI :** `h2a-cli` 78u/13p · `remote-cli` 86u/9p · `track` 33u/1p · `harness` 13u/1p · `design-system-skills` 11u/0p · `engram` 6u/0p · `agent-stats` 7u/0p.
 - **Migrations de module (aujourd'hui ≠ demain) : 159** (le gros : `h2a-cli` éclaté en h2a-core/identity/runtime/loop ; `remote-cli` éclaté en agent/runtime/identity/llm-*). Stables : 99 (thin CLI `h2a-cli`, `track`, `harness`, additifs).
 - **Par finalité :** Coordinate 81 · Run 49 · Track 28 · Admin 64 · Extend 36.
 - **hermes : 14** · **OPEN : 1** (`remote agents ls`, `remote check`).

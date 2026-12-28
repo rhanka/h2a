@@ -5,11 +5,11 @@
 | Surface | Finding / change |
 | --- | --- |
 | Package pins | `packages/h2a/package.json` pins `@sentropic/engram` 0.28.0; the root lockfile resolves that same release. No other manifest pins Engram. |
-| CLI / skill | The npm dependency supplies `engram` and the compatibility `graphify` CLI. `cli.ts` resolves `skills/engram-memory` and its resources directly from that dependency and records its package version on installation. No Engram binary or skill is vendored in `packages/h2a/skills` or `vendor`. |
+| CLI / skill | The npm dependency supplies `engram` and the compatibility `engram` CLI. `cli.ts` resolves `skills/engram-memory` and its resources directly from that dependency and records its package version on installation. No Engram binary or skill is vendored in `packages/h2a/skills` or `vendor`. |
 | Installation test | The published-package test now requires 0.28.0; its source-byte and installation-receipt checks remain. The published memory skill bytes are unchanged. Synthetic 0.22.x producers exercise older receipts, conflicts and upgrades; they are not executable Engram installations. |
 | Historical modules | `engram-live` contracts, registration, PR sync and retention entries are a separate frozen API mirrored by `copy-vendored-engram-live.mjs`. The memory port's historical contracts are also independent of graph persistence. Neither includes a graph writer or Engram CLI. |
-| Git / persisted graphs | No tracked `.engram/`, `.graphify/` or `graph.json`; no Engram merge driver in attributes, scripts or local Git configuration. No graph migration or first v2 file write occurs, so no graph backup is needed in this checkout. |
-| Other graph code | The h2a-owned agent-stats module has historical graph utilities and its own legacy project-graph projection; it does not import the Engram runtime. Track emits extraction fragments. The pre-incident MCP fixture names an unrelated historical graphify package and is preserved by its configuration test. |
+| Git / persisted graphs | No tracked `.engram/` or `graph.json`; no Engram merge driver in attributes, scripts or local Git configuration. No graph migration or first v2 file write occurs, so no graph backup is needed in this checkout. |
+| Other graph code | The h2a-owned agent-stats module has historical graph utilities and its own legacy project-graph projection; it does not import the Engram runtime. Track emits extraction fragments. The pre-incident MCP fixture names an unrelated historical engram package and is preserved by its configuration test. |
 
 ## Graph compatibility findings
 

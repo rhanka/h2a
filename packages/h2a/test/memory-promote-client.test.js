@@ -104,7 +104,7 @@ test("assemblePromotionEvidence packs the two verdict refs and the attestation R
   assert.equal(evidence.leg2_verdict_ref, "verdict-ref:leg2");
   assert.equal(typeof evidence.independence_attestation, "string");
 
-  // The attestation travels by REFERENCE (locator), like leg1/leg2 — graphify
+  // The attestation travels by REFERENCE (locator), like leg1/leg2 — engram
   // holds the locator, the artifact it points to holds the {leg1,leg2,...}
   // content. This is a pass-through, NOT a serialization: no JSON.stringify.
   assert.equal(evidence.independence_attestation, "attestation-ref:note-1");

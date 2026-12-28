@@ -50,7 +50,7 @@ rtk git diff --check
 
 GREEN final : build code **0**, **53 pass, 0 fail, 0 skipped**, diff-check code
 **0**. Cette exécution utilise seulement comme fixture externe le texte validé
-via `H2A_MEMORY_SKILL_FIXTURE=/home/antoinefa/src/graphify/.graphify/scratch/design/memory-skill/SKILL.md`,
+via `H2A_MEMORY_SKILL_FIXTURE=/home/antoinefa/src/engram/.engram/scratch/design/memory-skill/SKILL.md`,
 SHA-256 `dd4f17695844a65ae10fa7c9b023578f0c9f8688b446e5ba790fbb39f3abfbaf`.
 Le texte n’est pas livré dans h2a. Les quatre premières suites ont aussi été
 rejouées sans cette variable : **28 pass, 0 fail, 0 skipped** avec une petite
@@ -156,7 +156,7 @@ RED avant correction : **7 pass, 3 fail, 0 skipped** ; assertions
 GREEN après correction : build code **0**, **10 pass, 0 fail, 0 skipped**.
 
 ```sh
-H2A_MEMORY_SKILL_FIXTURE=/home/antoinefa/src/graphify/.graphify/scratch/design/memory-skill/SKILL.md rtk node --test --test-reporter=spec packages/h2a/test/install-skills-hosts.test.js packages/h2a/test/native-host-shared-skills.test.js packages/h2a/test/package-plugin-manifest.test.js packages/h2a/test/native-host-package.test.js packages/h2a/test/native-host-safety.test.js packages/h2a/test/native-host-review-regressions.test.js packages/h2a/test/native-host-convergence.test.js packages/h2a/test/native-host-recovery.test.js
+H2A_MEMORY_SKILL_FIXTURE=/home/antoinefa/src/engram/.engram/scratch/design/memory-skill/SKILL.md rtk node --test --test-reporter=spec packages/h2a/test/install-skills-hosts.test.js packages/h2a/test/native-host-shared-skills.test.js packages/h2a/test/package-plugin-manifest.test.js packages/h2a/test/native-host-package.test.js packages/h2a/test/native-host-safety.test.js packages/h2a/test/native-host-review-regressions.test.js packages/h2a/test/native-host-convergence.test.js packages/h2a/test/native-host-recovery.test.js
 ```
 
 Sortie : **61 pass, 0 fail, 0 skipped**. Les sept suites du tour 1 sont
@@ -234,7 +234,7 @@ La cible du tour 3 est le diff des trois fichiers code/tests par rapport à
 SHA-256 `3e3e2bc5f9bdc07b71974dfcb33c16abe6dac8e229a346a1553725eeccfb882b`.
 
 ```sh
-H2A_MEMORY_SKILL_FIXTURE=/home/antoinefa/src/graphify/.graphify/scratch/design/memory-skill/SKILL.md rtk node --test --test-concurrency=1 --test-reporter=spec packages/h2a/test/install-skills-hosts.test.js packages/h2a/test/native-host-shared-skills.test.js packages/h2a/test/package-plugin-manifest.test.js packages/h2a/test/native-host-package.test.js packages/h2a/test/native-host-safety.test.js packages/h2a/test/native-host-review-regressions.test.js packages/h2a/test/native-host-convergence.test.js packages/h2a/test/native-host-recovery.test.js
+H2A_MEMORY_SKILL_FIXTURE=/home/antoinefa/src/engram/.engram/scratch/design/memory-skill/SKILL.md rtk node --test --test-concurrency=1 --test-reporter=spec packages/h2a/test/install-skills-hosts.test.js packages/h2a/test/native-host-shared-skills.test.js packages/h2a/test/package-plugin-manifest.test.js packages/h2a/test/native-host-package.test.js packages/h2a/test/native-host-safety.test.js packages/h2a/test/native-host-review-regressions.test.js packages/h2a/test/native-host-convergence.test.js packages/h2a/test/native-host-recovery.test.js
 ```
 
 Sortie : **81 pass, 0 fail, 0 skipped**, code **0**, dont les 20 nouveaux
@@ -296,7 +296,7 @@ La sélection de revue reste indisponible pour les mêmes raisons explicites.
 
 ```sh
 rtk npm run build:h2a
-H2A_MEMORY_SKILL_FIXTURE=/home/antoinefa/src/graphify/.graphify/scratch/design/memory-skill/SKILL.md rtk node --test --test-concurrency=1 --test-reporter=spec packages/h2a/test/install-skills-hosts.test.js packages/h2a/test/native-host-shared-skills.test.js packages/h2a/test/package-plugin-manifest.test.js packages/h2a/test/native-host-package.test.js packages/h2a/test/native-host-safety.test.js packages/h2a/test/native-host-review-regressions.test.js packages/h2a/test/native-host-convergence.test.js packages/h2a/test/native-host-recovery.test.js packages/h2a/test/native-question-mode.test.js
+H2A_MEMORY_SKILL_FIXTURE=/home/antoinefa/src/engram/.engram/scratch/design/memory-skill/SKILL.md rtk node --test --test-concurrency=1 --test-reporter=spec packages/h2a/test/install-skills-hosts.test.js packages/h2a/test/native-host-shared-skills.test.js packages/h2a/test/package-plugin-manifest.test.js packages/h2a/test/native-host-package.test.js packages/h2a/test/native-host-safety.test.js packages/h2a/test/native-host-review-regressions.test.js packages/h2a/test/native-host-convergence.test.js packages/h2a/test/native-host-recovery.test.js packages/h2a/test/native-question-mode.test.js
 ```
 
 GREEN : build code **0**, `vendor-engram-live mirror OK` ; **125 pass,

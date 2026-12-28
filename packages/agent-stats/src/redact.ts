@@ -10,7 +10,7 @@
  *   - absolute home paths     → ~  (so /home/<user>/… never lands on disk)
  *
  * All parser/normalizer evidence MUST pass through {@link redact} before it is
- * written to `.graphify/agents/facts.jsonl`.
+ * written to `.engram/agents/facts.jsonl`.
  */
 
 const EMAIL_RE = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;

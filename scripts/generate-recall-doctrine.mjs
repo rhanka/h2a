@@ -49,7 +49,7 @@ export const EDITORIAL_RULES = new Map([
     "01KYNGMCB0Z7ESGYJKFVCTW8MH",
     {
       id: "DOC-04",
-      rule: "Known prefixes (`remote-`, `h2a-`) are **stripped before comparison**; nothing is renamed. ⚠ **DECIDED, NOT IMPLEMENTED:** no prefix logic exists in the resolver (same locator as DOC-03). `graphify` attributed a real cross-repo name collision to this stripping — a mechanism that does not yet exist. Citing a decided-but-unbuilt rule as a cause sends the fix to the wrong place."
+      rule: "Known prefixes (`remote-`, `h2a-`) are **stripped before comparison**; nothing is renamed. ⚠ **DECIDED, NOT IMPLEMENTED:** no prefix logic exists in the resolver (same locator as DOC-03). `engram` attributed a real cross-repo name collision to this stripping — a mechanism that does not yet exist. Citing a decided-but-unbuilt rule as a cause sends the fix to the wrong place."
     }
   ],
   [

@@ -2105,9 +2105,9 @@
       "title": "Demande initiale du propriétaire",
       "mediaType": "text/plain",
       "origin": {
-        "repo": "graphify",
+        "repo": "engram",
         "revision": "étude locale, sources datées du dossier au 30/11/2026",
-        "path": ".graphify/scratch/design/scrap-mission/rae-study/BRIEF-rae-study.md"
+        "path": ".engram/scratch/design/scrap-mission/rae-study/BRIEF-rae-study.md"
       },
       "encoding": "base64",
       "data": "wqsgw4dhIHJlZ2FyZGUgcmV2ZXJzZSBhcGkgZW5naW5lZXIgZW4gcHl0aG9uIHN0cCwgaidhaW1lcmFpcyBxdWUgbm90cmUgc2NyYXBwZXIgcydlbiBpbnNwaXJlLiBCcmFpbnN0b3JtLCBiZW5jaG1hcmsgwrsK",
@@ -2119,9 +2119,9 @@
       "title": "Demandes sur les services et le choix par fonction",
       "mediaType": "text/plain",
       "origin": {
-        "repo": "graphify",
+        "repo": "engram",
         "revision": "étude locale, sources datées du dossier au 30/11/2026",
-        "path": ".graphify/scratch/design/scrap-mission/rae-study/BRIEF-dossier-rae-r7.md"
+        "path": ".engram/scratch/design/scrap-mission/rae-study/BRIEF-dossier-rae-r7.md"
       },
       "encoding": "base64",
       "data": "MS4gwqsgcmV2ZXJzZSBhcGkgZW5naW5lZXIgZmFpdCBwbHVzIHF1ZSBsZSBzY3JhcCwgaidhaW1lcmFpcyDDqWxhcmdpciBsJ2FuYWx5c2UgZCdvcHBvcnR1bml0w6kgY2VydGFpbnMgw6lsw6ltZW50cyBzb250IHBldXQgw6p0cmUgcGx1dMO0dCBhIGJhc2N1bGVyIGPDtHTDqSBlbmdyYW0uIFR1IHV0aWxpc2UgdGttIGNvbW1lIGV4ZW1wbGUsIG1haXMgaWwgeSBhIGltbW8gLyBnZW8gYXVzc2ksIGZhdXQgw6lsYXJnaXIgbCdhbmFseXNlLCBnbG9iYWxlbWVudCBsZSBkb3NzaWVyIGVzdCBhc3NleiBwYXV2cmUuIGV0IGxlcyBzY2hlbWEgZXNvbnQgdnJhaW1lbnQgcGFzIGJvbnMgwrsKMi4gwqsgZW5maW4gYm9uIG9uIHMnYXR0ZW5kIGEgYXZvaXIgbGEgbGlzdGUgZGVzIHBhcnRpZXMgInV0aWxlcyIgZXQgZGUgY2hvaXJzaXIgcGFyIGZvbmN0aW9uIC4uLiDCuwo=",
@@ -2133,9 +2133,9 @@
       "title": "Précision du 29/11 sur sentropic et les destinations à valider",
       "mediaType": "text/plain",
       "origin": {
-        "repo": "graphify",
+        "repo": "engram",
         "revision": "étude locale, sources datées du dossier au 30/11/2026",
-        "path": ".graphify/scratch/design/scrap-mission/rae-study/BRIEF-fold-dossier-rae-r10.md"
+        "path": ".engram/scratch/design/scrap-mission/rae-study/BRIEF-fold-dossier-rae-r10.md"
       },
       "encoding": "base64",
       "data": "T3duZXIgYW5zd2VyIDI5LzExICjCqyBjw7R0w6kgZW5ncmFtIMK7KTogwqsgSmUgbWUgc291dmllbnMgcGx1cywgamUgcGVuc2UgcXVlIGplIHZvdWxhaXMgZGlyZSBzZW50cm9waWMgbWFpcyBwbHVzIHN1ciDCuy4gQWRkIGEgVEhJUkQgZGVzdGluYXRpb24gdG8gdGhlIHRyaWFnZSBldmVyeXdoZXJlIGl0IGFwcGVhcnMgKGludHJvIGJ1bGxldHMsIGZ1bmN0aW9uIHNoZWV0cywgaW52ZW50b3J5IHRhYmxlLCBhcmNoaXRlY3R1cmUgem9uZXMgb25seSBpZiBhIGZ1bmN0aW9uIGxhbmRzIHRoZXJlKTogwqsgc2VudHJvcGljIChwbGF0ZWZvcm1lKSDCuywgYmVzaWRlIMKrIHNjcmFwIMK7IGFuZCDCqyBjxZN1ciBkJ2VuZ3JhbSDCuy4gRXhhbWluZSBhdCBsZWFzdDogbW9kZWwgcm91dGluZyAobGxtLW1lc2gpLCBPcGVuQVBJIGV4cG9ydCBhbmQgdHlwZWQgY2xpZW50IChwbGF0Zm9ybSBBUEkgdG9vbGluZyksIGRlZGljYXRlZCBicm93c2VyIHdvcmtzdGF0aW9uIChjbHVzdGVyLW1lc2ggc2VydmljZSksIHByb2dyZXNzIHN0cmVhbSwgYWdlbnQgZ3VpZGUuIEdpdmUgdGhlIHJlYXNvbiBvZiBlYWNoIHBsYWNlbWVudCBpbiBvbmUgc2VudGVuY2UsIGFuZCBzYXkgaW4gdGhlIGludHJvIHRoYXQgdGhlIG93bmVyIHZhbGlkYXRlcyB0aGlzIHRyaWFnZS4K",
@@ -2147,9 +2147,9 @@
       "title": "Verdict et auteur de la revue indépendante du 29/11",
       "mediaType": "text/plain",
       "origin": {
-        "repo": "graphify",
+        "repo": "engram",
         "revision": "étude locale, sources datées du dossier au 30/11/2026",
-        "path": ".graphify/scratch/design/scrap-mission/rae-study/REVIEW-dossier-r7-carbon.md"
+        "path": ".engram/scratch/design/scrap-mission/rae-study/REVIEW-dossier-r7-carbon.md"
       },
       "encoding": "base64",
       "data": "VkVSRElDVDogQ0hBTkdFUy1SRVFVSVJFRAoKIyBJbmRlcGVuZGVudCBEb3NzaWVyIFJldmlldyAocjcpIOKAlCBgcmV2ZXJzZS1hcGktZW5naW5lZXJgIEludGVncmF0aW9uIGludG8gYGVuZ3JhbWAgU2VydmljZXMKCi0gKipSZXZpZXdlcjoqKiBDYXJib24gKEdlbWluaSA0IENhcmJvbiBIaWdoKSwgaW5kZXBlbmRlbnQgb2YgdGhlIHI3IGF1dGhvciAoQXN0cmEgNi4yKS4KLSAqKkRhdGU6KiogMjAyNi0xMS0yOQo=",
@@ -2161,9 +2161,9 @@
       "title": "Points soulevés sur les annexes, les figures et les choix",
       "mediaType": "text/plain",
       "origin": {
-        "repo": "graphify",
+        "repo": "engram",
         "revision": "étude locale, sources datées du dossier au 30/11/2026",
-        "path": ".graphify/scratch/design/scrap-mission/rae-study/REVIEW-dossier-r7-carbon.md"
+        "path": ".engram/scratch/design/scrap-mission/rae-study/REVIEW-dossier-r7-carbon.md"
       },
       "encoding": "base64",
       "data": "SG93ZXZlciwgKipmb3VyIGJsb2NraW5nL21ham9yIGRlZmVjdHMgYWNyb3NzIHRoZSBwdWJsaXNoZWQgc3RhdGljIHBhZ2UgKGBzdHVkeS5odG1sYCksIHRoZSBidWlsdCBgZG9zc2llci5qc29uYCwgdGhlIGRpYWdyYW0gcHJvamVjdGlvbnMsIGFuZCBjcm9zcy1xdWVzdGlvbiBzZW1hbnRpY3MgcmVxdWlyZSBjaGFuZ2VzIGJlZm9yZSBvd25lciBzaWduLW9mZioqOgoKMS4gKipDUklUSUNBTCAoYEYxYCkg4oCUIFB1Ymxpc2hlZCBgc3R1ZHkuaHRtbGAgZHJvcHMgYWxsIDEzIGFubmV4ZXMgKGAwIDx0YWJsZT5gIGVsZW1lbnRzIHJlbmRlcmVkKSBhbmQgbGVhdmVzIDgzIGRlYWQgZG93bmxvYWQgbGlua3M6KiogRXZlcnkgYW5hbHl0aWNhbCB0YWJsZSBhZGRlZCBmb3IgcjcgKHRoZSAxNi1mdW5jdGlvbiBtYXRyaXgsIHRoZSA0LXdheSBpbnRlZ3JhdGlvbiBjb21wYXJpc29uLCB0aGUgMTMtdG9vbCBtYXJrZXQgYmVuY2htYXJrLCB0aGUgNDAtaXRlbSBjYXBhYmlsaXR5IGludmVudG9yeSwgdGhlIDMtZG9tYWluIHZvbHVtZS9nYWluIHRhYmxlcywgdGhlIDUgZm9sZGFibGUgbGF5ZXIgdGFibGVzLCBhbmQgdGhlIGFjY2VwdGFuY2UgY3JpdGVyaWEpIGxpdmVzIGluIGBkb2MuYW5uZXhlc1tdYCwgd2hpY2ggYGRvc3NpZXItc3RhdGljL2J1aWxkLWFydGlmYWN0Lm1qc2AgLyBgQHNlbnRyb3BpYy9mb2N1c2AgYHJlbmRlckh0bWwoKWAgZG9lcyBub3QgcmVuZGVyIGludG8gSFRNTOKAlGVtaXR0aW5nIG9ubHkgYSByYXcgRW5nbGlzaCBgPHByZT5gIHN1bW1hcnkgc3R1YiB3aGlsZSB0aGUgbWFpbiBwcm9zZSB0ZWxscyB0aGUgb3duZXIgZm91ciB0aW1lcyB0byBjb25zdWx0IHRob3NlIG1pc3NpbmcgdGFibGVzLgoyLiAqKk1BSk9SIChgRjJgKSDigJQgRGlhZ3JhbXMgaW4gYHN0dWR5Lmh0bWxgIGxhY2sgdmlzaWJsZSBjYXB0aW9ucyBuYW1pbmcgdGhlaXIgZGlhZ3JhbSB0eXBlLCBjb2xsaWRlIGVkZ2UgcGlsbHMgd2l0aCB6b25lIGhlYWRlcnMsIHNocmluayB3aWRlLXZpZXcgY2FsbCBsYWJlbHMgdG8gYDcuMuKAkzguNyBDU1MgcHhgLCBhbmQgbGFjayBzdGF0aWMgY29udGFpbmVyIGZvbGRpbmc6KiogQm90aCBjYXB0aW9ucyBleGlzdCBvbmx5IGluIGBhcmlhLWxhYmVsYC9gPHRpdGxlPmAgKGAwIDxmaWdjYXB0aW9uPmAgZWxlbWVudHMpOyBgY29uc3VsdGUgbGEgcGFnZWAgKHdpZGUpIGFuZCBgZGVtYW5kZSB1biBleHRyYWl0YCAobmFycm93KSBzaXQgaW5zaWRlIHpvbmUgdGl0bGUgYmFuZHM7IGZvdXIgYDQ2MGAtdW5pdCB2MSBjYXJkcyBwZXIgcm93IGluIHdpZGUgdmlldyBmb3JjZSBgMC4zM8OX4oCTMC40MMOXYCBkb3duc2NhbGluZzsgYW5kIGRlZmVycmVkIG9wZXJhdG9yIGNhbGxzIChgcmVsZXZlYCwgYHBvc3RlYCkgbG9vayBpZGVudGljYWwgdG8gYWN0aXZlIGNhbGxzIGJlY2F1c2UgdGhlaXIgc3RhdHVzIHRhYmxlcyB3ZXJlIGluIHRoZSBkcm9wcGVkIGBjb3VjaGUtKmAgYW5uZXhlcy4KMy4gKipNQUpPUiAoYEYzYCkg4oCUIFBvc3QtYnVpbGQgZWRpdCBicm9rZSBgZG9zc2llci9kb3NzaWVyLmpzb25gIFNIQS0yNTYgaW50ZWdyaXR5LCBkZXN5bmNocm9uaXplZCBgY29udGVudC5tanNgIGZyb20gYGRvc3NpZXIuanNvbmAsIGFuZCBwbGFjZWQgYSBub24tdmVyYmF0aW0gcGFyYXBocmFzZSB1bmRlciAqIlZvdHJlIGRlbWFuZGUsIG1vdCBwb3VyIG1vdCIqOioqIEVkaXRpbmcgYG93bmVyUXVvdGVgIGFmdGVyIGBtYWtlLWRvc3NpZXIubWpzYCByYW4gaW52YWxpZGF0ZWQgYGRvc3NpZXIuanNvbmAncyBzdGFtcGVkIGBoYXNoYCwgZGl2ZXJnZWQgYGFubmV4ZXNbMTJdYCAoYGNyaXRlcmVzYCksIGFuZCBpbnRyb2R1Y2VkIGVkaXRvcmlhbCBuYXJyYXRpb24sIGVsbGlwc2VzLCBhbmQgY29ycmVjdGVkIHNwZWxsaW5nIChgY2hvaXNpcmAgZm9yIGBjaG9pcnNpcmApIGluc2lkZSBhIHZlcmJhdGltLXF1b3RlIGJsb2NrLgo0LiAqKk1BSk9SIChgRjRgKSDigJQgRm91ciBvZiB0aGUgMTYgImluZGVwZW5kZW50IiBxdWVzdGlvbnMgKGBRNGAsIGBRN2AsIGBRMTNgLCBgUTE0YCkgY2FycnkgdW5zdGF0ZWQgZGVwZW5kZW5jaWVzIG9uIG90aGVyIHF1ZXN0aW9ucyBkZXNwaXRlIGBpbnRlcmFjdGlvbnM6IFtdYCwgYW5kIGBkZWNpc2lvbihwKWAgb21pdHMgYHAubmVlZGAgZnJvbSBxdWVzdGlvbiBjb250ZXh0cy4qKgo=",
@@ -2175,9 +2175,9 @@
       "title": "Commentaires du 30/11 sur la lecture et les choix par fonction",
       "mediaType": "text/plain",
       "origin": {
-        "repo": "graphify",
+        "repo": "engram",
         "revision": "étude locale, sources datées du dossier au 30/11/2026",
-        "path": ".graphify/scratch/design/scrap-mission/rae-study/BRIEF-rewrite-dossier-rae-r9.md"
+        "path": ".engram/scratch/design/scrap-mission/rae-study/BRIEF-rewrite-dossier-rae-r9.md"
       },
       "encoding": "base64",
       "data": "VGhlIG93bmVyIHJlamVjdGVkIHRoZSB3cml0aW5nIHN0eWxlIG9uIDMwLzExICh2ZXJiYXRpbSwgYmluZGluZyk6IMKrIG9uIG5lIHBpZ2UgdnJhaW1lbnQgcmllbiDCuzsgwqsgYWJ1c2l2ZW1lbnQgY291cnQsIGJjcCBkZSBwYXJhZ3JhcGhlcyBtb25vcGhyYXNlIOKApiBpbGxpc2libGUgcGlyZSBxdWUgamFtYWlzIMK7OyDCqyBsZXMgdGV4dGVzIG1hbnF1ZW50IGRlIHBhcmFncmFwaGVzIHRpdHLDqXMgwrs7IMKrIE9uIG4nYSBwbHVzIGF1Y3VuZSBtaXNlIGVuIGZvcm1lIG1hcmtkb3duIDogZGVzIHBocmFzZXMsIGRlcyBidWxsZXQgcG9pbnQsIGRlcyBwYXJhZ3JhcGhlcyB0aXRyw6lzIMK7OyDCqyBwb3VycXVvaSDDqWNyaXJlIGVuIGxldHRyZSDigKYgb24gYXZhaXQgYWJvbGkgY2V0dGUgY29ubmVyaWUgwrs7IMKrIGxhIHZlcnNpb24gcHLDqWPDqWRlbnRlIMOpdGFpdCBtaWV1eCwgaWwgZmF1dCBsaW1pdGVyIGxlIGphcmdvbiwgbWFpcyBsYSBpbCBuJ3kgYSBwbHVzIGRlIHNlbnMgbnVsbGUgcGFydCBhIGNhdXNlIGRlIHJhY2NvdXJjaXMgZXhjZXNzaWZzIMK7OyDCqyBnbG9iYWxlbWVudCBqZSBuZSBjb21wcmVuZCBwYXMgbGUgc2VucyBkZXMgcXVlc3Rpb25zLCBxdWkgZGV2cmFpZW50IMOqdHJlIGRlIGNob2lzaXIgbGVzIGZvbmN0aW9ucyBhIHByw6lzZW50ZXIgwrs7IMKrIHR1IHBvdXJyYWlzIGxlcyBsaXN0ZXIgZW4gYnVsbGV0IHBvaW50IGV0IGxlcyBwcsOpc2VudGVyIHN5bnRow6l0aXF1ZW1lbnQgwrs7IMKrIGRlIHF1ZWwgbG9naWNpZWwgdHUgcGFybGVzIMK7Lgo=",
@@ -2189,9 +2189,9 @@
       "title": "Décisions antérieures sur la collecte",
       "mediaType": "text/plain",
       "origin": {
-        "repo": "graphify",
+        "repo": "engram",
         "revision": "étude locale, sources datées du dossier au 30/11/2026",
-        "path": ".graphify/scratch/design/scrap-mission/rae-study/BRIEF-dossier-rae.md"
+        "path": ".engram/scratch/design/scrap-mission/rae-study/BRIEF-dossier-rae.md"
       },
       "encoding": "base64",
       "data": "LSBQcmlvciBkZWNpc2lvbnMgbm90IHRvIHJlb3BlbjogSlMgc2l0ZXMgwqsgSGVhZGxlc3Mgb3B0LWluIHBsdXMgdGFyZCDCuzsgcm9ib3RzIMKrIHJlc3BlY3QgcGFyIGTDqWZhdXQg4oCmIG92ZXJyaWRlIOKApiBvbiBlc3QgbmV1dHJlIG9uIG9mZnJlIHVuIG91dGlsIMK7OyBzdG9yYWdlIMKrIGxvY2FsZSBvdSBzMyDigKYgcmVwcmVuZHJlIMK7OyByZXRlbnRpb24gwqsgcGFyYW3DqXRyYWJsZSDCuzsgwqsgb24gdXRpbGlzZSBsbG0gbWVzaCDCuzsgwqsgcG91ciBsJ2FnZW50IHR1IHV0aWxpc2VzIGxlIG1vZMOobGUgYWdlbnRpcXVlIGRlIHNlbnRyb3BpYyDCuzsgemVybyBQeXRob24uCg==",
@@ -2203,9 +2203,9 @@
       "title": "4 voies d’intégration et règle sur Python",
       "mediaType": "text/plain",
       "origin": {
-        "repo": "graphify",
+        "repo": "engram",
         "revision": "étude locale, sources datées du dossier au 30/11/2026",
-        "path": ".graphify/scratch/design/scrap-mission/rae-study/BRIEF-fix-dossier-rae-r4.md"
+        "path": ".engram/scratch/design/scrap-mission/rae-study/BRIEF-fix-dossier-rae-r4.md"
       },
       "encoding": "base64",
       "data": "ICAgLSBjYWxsIHRoZSB0b29sIHVuY2hhbmdlZCBhcyBhbiBleHRlcm5hbCBwcm9ncmFtIG9uIHRoZSBvcGVyYXRvciBtYWNoaW5lLCBlbmdyYW0gZHJpdmluZyBpdCB0aHJvdWdoIGl0cyBtYWNoaW5lIGludGVyZmFjZSBhbmQgdGFraW5nIGl0cyBvdXRwdXQ7CiAgIC0gcnVuIHRoZSB0b29sIGFzIGEgc2VydmljZSBpbiB0aGUgY2x1c3RlciAoaXRzIGltYWdlIHdpdGggYSBicm93c2VyKTsKICAgLSByZXVzZSB0aGUgaWRlYXMgb25seSAodGhlIGN1cnJlbnQgcGF0aCkuCiAgIE93bmVyIHJ1bGUgdG8gc3RhdGUgd2l0aCBpdHMgc291cmNlOiB0aGUgb3duZXIncyBzdGFuZGluZyBydWxlIGlzIMKrIDAgUHl0aG9uIGRhbnMgbGVzIHJlcG9zIGV0IGxlcyBqb2JzIChrOHMvQ0kpLiBNb3RpZiBvd25lciA6IHVuIGpvYiBQeXRob24gPSB1bmUgbm91dmVsbGUgaW1hZ2UgY29udGVuZXVyIE5PTiB2YWxpZMOpZSDDoCBlbWJhcnF1ZXIgKHJpc3F1ZSBjaGHDrm5lIGQnYXBwcm8pIMK7LiBUaGUgY2x1c3Rlci1zZXJ2aWNlIG9wdGlvbiBjb25mbGljdHMgd2l0aCB0aGF0IHJ1bGUgYXMgd3JpdHRlbjogc2F5IHNvIHBsYWlubHkgaW4gaXRzIGNhcmQgYW5kIGtlZXAgaXQgYXMgYW4gb3B0aW9uIG9ubHkgaWYgdGhlIHRvb2wgaXMgUHl0aG9uOyB0aGUgb3BlcmF0b3ItbWFjaGluZSBvcHRpb24gaXMgb3V0c2lkZSAicmVwb3MgYW5kIGpvYnMiIGFzIHdvcmRlZCwgZmxhZyBpdCBhcyBhIHJlYWRpbmcgdGhlIG93bmVyIG11c3QgY29uZmlybS4gUmVjb21tZW5kIG9uZSBvcHRpb24gd2l0aCByZWFzb25zIGZyb20gbWVhc3VyZWQgZmFjdHM7IHN0cm9uZ2VzdCBvYmplY3Rpb247IHdoYXQgd291bGQgb3ZlcnR1cm4gaXQuIExpc3QgdGhlIGZvdXIgdG9vbCBiZWhhdmlvdXJzIGFueSBpbnRlZ3JhdGlvbiBtdXN0IG5ldXRyYWxpc2UgKGhhcmQtY29kZWQgY29va2llcy90b2tlbnMgaW4gdGhlIGdlbmVyYXRlZCBjbGllbnQsIGRlZmF1bHQgYXR0YWNoIHRvIHRoZSB1c2VyJ3Mgb3duIENocm9tZSB3aXRoIGl0cyBzZXNzaW9ucywgYW50aS1ib3Qgc3RlYWx0aCwgc2VsZi1kZWNsYXJlZCB2ZXJpZmljYXRpb24pIHdpdGggY2l0YXRpb25zLgo=",
@@ -2217,9 +2217,9 @@
       "title": "Décompte anonyme du recensement",
       "mediaType": "text/plain",
       "origin": {
-        "repo": "graphify",
+        "repo": "engram",
         "revision": "étude locale, sources datées du dossier au 30/11/2026",
-        "path": ".graphify/scratch/design/scrap-mission/rae-study/dossier/build/checks/census-check.txt"
+        "path": ".engram/scratch/design/scrap-mission/rae-study/dossier/build/checks/census-check.txt"
       },
       "encoding": "base64",
       "data": "TGlnbmVzIGQnw6l0YXQgOiAxNzA1LiBGaWNoZXMgZGlzdGluY3RlcyA6IDE3MDUuIExpZ25lcyBpbGxpc2libGVzIDogMC4KUm9ib3RzIDogcmVzcGVjdGVkID0gMTcwNS4KQ2FwdHVyZXMgZGF0w6llcyBkdSAyMDI2LTExLTIyVDA4OjEwOjI1LjY4MFogYXUgMjAyNi0xMS0yMlQwODozNjoyOC4xOThaLgoKw4l0YXQgICAgICAgICAgICAgICBGaWNoZXMgIEJyaWVmCm9rICAgICAgICAgICAgICAgICAgIDExOTcgICAxMTk3CmRucyAgICAgICAgICAgICAgICAgICAyMDYgICAgMjA2CmVtcHR5X2pzX3NoZWxsICAgICAgICAxMjYgICAgMTI2CmJsb2NrZWRfYW50aWJvdCAgICAgICAgNTkgICAgIDU5Cmh0dHBfNHh4ICAgICAgICAgICAgICAgNTIgICAgIDUyCnRpbWVvdXQgICAgICAgICAgICAgICAgMzIgICAgIDMyCnJvYm90c19kZW5pZWQgICAgICAgICAgMjUgICAgIDI1Cmh0dHBfNXh4ICAgICAgICAgICAgICAgIDggICAgICA4CnRvdGFsICAgICAgICAgICAgICAgIDE3MDUgICAxNzA1CkFjY29yZCBhdmVjIGxlcyBub21icmVzIGR1IGJyaWVmIGQnw6ljcml0dXJlIDogb3VpLgoKRmljaGVzIGNsYXNzw6llcyBwYWdlIHZpZGUsIMOpdGF0IGVtcHR5X2pzX3NoZWxsIDogMTI2LgogIGF2ZWMgdW5lIHBhZ2UgZW5yZWdpc3Ryw6llIDogMTI2CiAgY29waWUgcHLDqXNlbnRlIHN1ciBkaXNxdWUgOiAxMjYsIGFic2VudGUgOiAwCiAgY29waWVzIGRpc3RpbmN0ZXMsIHBhciBlbXByZWludGUgZHUgY29udGVudSA6IDgyCiAgdGFpbGxlIGRlcyBjb3BpZXMgZGlzdGluY3RlcyA6IDIyMzc5ODggb2N0ZXRzIGF1IHRvdGFsCiAgbWluaW11bSAxMTQgb2N0ZXRzLCBtw6lkaWFuZSA0MTM3LCBtYXhpbXVtIDkyOTk3Nwo=",
@@ -2231,9 +2231,9 @@
       "title": "Pilote tkm et bornes de récupération",
       "mediaType": "text/plain",
       "origin": {
-        "repo": "graphify",
+        "repo": "engram",
         "revision": "étude locale, sources datées du dossier au 30/11/2026",
-        "path": ".graphify/scratch/design/scrap-mission/rae-study/RESEARCH-rae-fable.md"
+        "path": ".engram/scratch/design/scrap-mission/rae-study/RESEARCH-rae-fable.md"
       },
       "encoding": "base64",
       "data": "UGlsb3QgW1BdOiAyMCBzaXRlcywgcm9ib3RzIHJlc3BlY3RlZCwgMTUgcywgMjkgcGFnZXMsIDM1IHNuYXBzaG90cywgOC41IE1CLgoKfCBTdGF0ZSB8IFNpdGVzIHwgU2hhcmUgfCBEb2VzIGFueXRoaW5nIGluIHJhZSBoZWxwPyB8CnwtLS18LS0tOnwtLS06fC0tLXwKfCBgb2tgIHwgMTIgfCA2MCUgfCBObyBjaGFuZ2UgbmVlZGVkIHwKfCBgZG5zYCB8IDMgfCAxNSUgfCBOby4gQSByZWdpc3RyeS1oeWdpZW5lIG1hdHRlciAoZGVhZCBob3N0cykgfAp8IGBlbXB0eV9qc19zaGVsbGAgfCAzIHwgMTUlIHwgKipZZXMqKiDigJQgdGhlIG9ubHkgc3RhdGUgYSBuZXR3b3JrLWNhcHR1cmUgYXBwcm9hY2ggYWRkcmVzc2VzOiDCpzUgfAp8IGBodHRwXzR4eGAgfCAxIHwgNSUgfCBOby4gcmFl4oCZcyBhbnN3ZXIgdG8gYSByZWZ1c2FsIGlzIGEgYnJvd3NlciBpZGVudGl0eSAowqc2KTsgbm90IHRha2VuIHwKfCBgYmxvY2tlZF9hbnRpYm90YCB8IDEgfCA1JSB8IE5vLiByYWXigJlzIGFuc3dlciBpcyBzdGVhbHRoIGFuZCBUTFMgY2xvYWtpbmcgKMKnNik7IG5vdCB0YWtlbiwgW1NQRUM6MTAxXSBmb3JiaWRzIGl0IHwKCi0gVXBwZXIgYm91bmQgb2YgdGhlIHdob2xlIGV4ZXJjaXNlIG9uIHRoZSBwaWxvdDogMTIg4oaSIDE1IGBva2AgKDYwJSDihpIgNzUlKSwgcmVhY2hlZCBvbmx5IGlmIGFsbCB0aHJlZSBzaGVsbHMgbG9hZCB0aGVpciBkYXRhIGZyb20gdW5hdXRoZW50aWNhdGVkLCByb2JvdHMtYWxsb3dlZCBlbmRwb2ludHMgd2l0aGluIHBvbGljeS4gVGhhdCBpcyBgdW5rbm93bmAgdG9kYXkgYW5kIG1lYXN1cmFibGUgYXQgemVybyBjb3N0IChSMSkuCg==",
@@ -2245,9 +2245,9 @@
       "title": "Unité utilisée pour les estimations",
       "mediaType": "text/plain",
       "origin": {
-        "repo": "graphify",
+        "repo": "engram",
         "revision": "étude locale, sources datées du dossier au 30/11/2026",
-        "path": ".graphify/scratch/design/scrap-mission/rae-study/RESEARCH-rae-fable.md"
+        "path": ".engram/scratch/design/scrap-mission/rae-study/RESEARCH-rae-fable.md"
       },
       "encoding": "base64",
       "data": "QWxsIGlkZWFzIHRhcmdldCBgZW1wdHlfanNfc2hlbGxgICgzIG9mIDIwKS4gUmFua2VkIGJ5IHZhbHVlIHBlciB1bml0IG9mIGNvc3QsIGNoZWFwZXN0IGV2aWRlbmNlIGZpcnN0LiBDb3N0cyBhcmUgZXN0aW1hdGVzIFtFXSBpbiB0aGUgc3BlY+KAmXMgb3duIHVuaXQgKGxvdHMgb2YgYXQgbW9zdCAxNTAgY2hhbmdlZCBsaW5lcyBpbmNsdWRpbmcgdGVzdHMgW1NQRUM6MjQxXSk7IHRoZSBzcGVj4oCZcyBhdmVyYWdlIGlzIDcyLjUgaCAvIDM1IGxvdHMg4omIIDIuMSBhZ2VudC1ob3VycyBwZXIgbG90IFtTUEVDOjI5MV0uCg==",
@@ -2259,9 +2259,9 @@
       "title": "Lots estimés pour les idées de Fable",
       "mediaType": "text/plain",
       "origin": {
-        "repo": "graphify",
+        "repo": "engram",
         "revision": "étude locale, sources datées du dossier au 30/11/2026",
-        "path": ".graphify/scratch/design/scrap-mission/rae-study/RESEARCH-rae-fable.md"
+        "path": ".engram/scratch/design/scrap-mission/rae-study/RESEARCH-rae-fable.md"
       },
       "encoding": "base64",
       "data": "IyMgNy4gQ29zdCByb2xsLXVwIFtFXQoKfCBTdGVwIHwgSWRlYXMgfCBMb3RzIHwgTGluZXMgfCBCcm93c2VyIHwgVW5ibG9ja3MgfAp8LS0tfC0tLXwtLS06fC0tLTp8LS0tfC0tLXwKfCAwIHwgUjEgfCAxIHwg4omIIDgwIHwgbm8gfCB0aGUgZGVjaXNpb25zIGJlbG93OyB6ZXJvIG5ldHdvcmsgfAp8IDEgfCBSMiB8IDIgfCDiiYggMjgwIHwgbm8gfCBzaGVsbHMgd2l0aCBpbmxpbmUgZGF0YSB8CnwgMiB8IFIzICsgUjQgKyBSNSArIFI2IHwgNiB8IOKJiCA3ODAgfCBhIGh1bWFu4oCZcywgYXQgZGlzY292ZXJ5IHwgdGhlIHRocmVlIHBpbG90IHNoZWxscywgd2l0aG91dCBhbnkgaGVhZGxlc3MgY29kZSB8CnwgMyB8IFI4IHwgNCB8IOKJiCA1NjAgfCBDaHJvbWUgb3ZlciBDRFAsIGF0IGRpc2NvdmVyeSB8IHRoZSBjZW5zdXMtc2NhbGUgc2hlbGwgc3Vic2V0IHwKfCBvcHRpb25hbCB8IFI3LCBSOSB8IDIgfCDiiYggMjcwIHwgbm8gfCB0aWVzOyBvcGVyYWJpbGl0eSB8CgpTdGVwcyAw4oCTMjogOSBsb3RzIOKJiCAxOSBhZ2VudC1ob3VycyBhdCB0aGUgc3BlY+KAmXMgYXZlcmFnZS4gU3RlcCAzIGFkZHMgNCBsb3RzIOKJiCA44oCTOSBob3VycywgYWdhaW5zdCAzIGhvdXJzIGJ1ZGdldGVkIGZvciBgSDIyYC4gTm9uZSBvZiB0aGlzIGNoYW5nZXMgdGhlIG91dGNvbWUgZm9yIHRoZSBgZG5zYCwgYGh0dHBfNHh4YCBhbmQgYGJsb2NrZWRfYW50aWJvdGAgc2l0ZXMuCg==",
@@ -2273,9 +2273,9 @@
       "title": "Coût et limites de la citation structurée",
       "mediaType": "text/plain",
       "origin": {
-        "repo": "graphify",
+        "repo": "engram",
         "revision": "étude locale, sources datées du dossier au 30/11/2026",
-        "path": ".graphify/scratch/design/scrap-mission/rae-study/RESEARCH-rae-fable.md"
+        "path": ".engram/scratch/design/scrap-mission/rae-study/RESEARCH-rae-fable.md"
       },
       "encoding": "base64",
       "data": "IyMjIFIyIOKAlCBKU09OIGFzIGZpcnN0LWNsYXNzIGV2aWRlbmNlCi0gKipXaGF0LioqIEFjY2VwdCBgYXBwbGljYXRpb24vanNvbmAgYm9kaWVzIGFzIGV2aWRlbmNlICh0b2RheTog4oCcSFRNTC9YSFRNTCBhbmQgdGV4dOKAnSBbU1BFQzoxMDBdKTsgc3RvcmUgYGJvZHkuanNvbmA7IGNvbnZlcnQgZWFjaCBzdHJpbmcgbGVhZiB0byBhIGJsb2NrIGxvY2F0ZWQgYnkgSlNPTiBQb2ludGVyIGFuZCBtYXBwZWQgdG8gYnl0ZSBpbnRlcnZhbHMsIGVzY2FwZS1hd2FyZTsgdGhlIHZlcmJhdGltIHBvbGljeSBhcHBsaWVzIHVuY2hhbmdlZCBbU1BFQzoyMzFdLiBUcmVhdCBpbmxpbmUgYGFwcGxpY2F0aW9uL2pzb25gIHNjcmlwdCBibG9ja3MgbGlrZSB0aGUgSlNPTi1MRCB0aGUgc3BlYyBhbHJlYWR5IHByZXNlcnZlcyBbU1BFQzoxMDIsMjE1XS4KLSAqKkZyb20gcmFlLioqIFRoZSBwcmVtaXNlIHRoYXQgdGhlIGRhdGEgbGl2ZXMgaW4gWEhSL0pTT04sIG5vdCBpbiBtYXJrdXAgKGBSRUFETUUubWQ6MjUtMzJgKS4KLSAqKkJlbmVmaXQuKiogUHJlcmVxdWlzaXRlIG9mIFIz4oCTUjU7IG9uIGl0cyBvd24gaXQgcmVjb3ZlcnMgc2hlbGxzIHdob3NlIGRhdGEgaXMgaW5saW5lIChjb3VudDogUjEpLgotICoqQ29zdC4qKiDiiYggMjgwIGxpbmVzLCAyIGxvdHM7IG5vIGRlcGVuZGVuY3k7IG5vIGJyb3dzZXIuCi0gKipSaXNrLioqIEpTT04gb2Z0ZW4gY2FycmllcyBmaWVsZHMgdGhlIHBhZ2UgbmV2ZXIgZGlzcGxheXM7IOKAnHB1Ymxpc2hlZCBieSB0aGUgb3JnYW5pc2F0aW9u4oCdIGlzIHdlYWtlciBmb3IgdGhlbS4gTmVlZHMgYSBwb2xpY3kgcnVsZSAoZm9yIGV4YW1wbGU6IGFjY2VwdCBhIGxlYWYgb25seSBpZiBpdCB3YXMgYWxzbyBvYnNlcnZlZCBpbiB0aGUgcmVuZGVyZWQgdGV4dCBhdCBkaXNjb3ZlcnksIG9yIGV4cG9ydCBgZXZpZGVuY2Vfa2luZD1qc29uYCkuIEVzY2FwZSBmb3JtcyAoYSBVbmljb2RlIGVzY2FwZSB2ZXJzdXMgdGhlIGxpdGVyYWwgY2hhcmFjdGVyLCBhbiBlc2NhcGVkIHNsYXNoIHZlcnN1cyBgL2ApIG11c3QgcmVwbGF5IGV4YWN0bHkuCg==",
@@ -2287,9 +2287,9 @@
       "title": "Comparatif des sorties et des vérifications",
       "mediaType": "text/plain",
       "origin": {
-        "repo": "graphify",
+        "repo": "engram",
         "revision": "étude locale, sources datées du dossier au 30/11/2026",
-        "path": ".graphify/scratch/design/scrap-mission/rae-study/RESEARCH-rae-fable.md"
+        "path": ".engram/scratch/design/scrap-mission/rae-study/RESEARCH-rae-fable.md"
       },
       "encoding": "base64",
       "data": "fCBUb29sIHwgQ2FwdHVyZXMgfCBKUy1zaXRlIGNvdmVyYWdlIHwgUmVwbGF5IHdpdGhvdXQgYSBicm93c2VyIHwgT3V0cHV0IHwgVmVyaWZpY2F0aW9uIG9mIG91dHB1dHMgfAp8LS0tfC0tLXwtLS18LS0tfC0tLXwtLS18CnwgKiplbmdyYW0gc2NyYXAgdjAuMi4wKiogfCBTdGF0aWMgSFRNTC9YSFRNTC90ZXh0IGJvZGllcywgaGFzaGVkIHNuYXBzaG90cyBbU1BFQzoxMDAsMjA2LTIxNV0gfCBOb25lOiBgZW1wdHlfanNfc2hlbGxgOyBwaWxvdCAzIG9mIDIwIFtTUEVDOjEwMl0gW1BdIHwgQWx3YXlzOyBmcm96ZW4gcGFnZXMgcmVwbGF5IHdpdGggemVybyBJL08gW1NQRUM6MTcsMTk2XSB8IENpdGVkIHJlY29yZHMgKE5ESlNPTiksIG9uZSBkaXNwb3NpdGlvbiBwZXIgSUQgW1NQRUM6NzEtNzNdIHwgRW5naW5lLWVuZm9yY2VkOiBlYWNoIHF1b3RlIGlzIGEgY29udGlndW91cyBieXRlIG1hdGNoIGluIGl0cyBzbmFwc2hvdCBbU1BFQzoyMzFdIHwKfCAqKnJhZSAwLjE2LjAqKiB8IE5ldHdvcms6IEhBUiB3aXRoIGJvZGllcywgaGVhZGVycywgY29va2llcyAoYGJyb3dzZXIucHk6MzE4LTMxOWApOyBvciBsaXZlIE1DUCBuZXR3b3JrIHRvb2xzLCBubyBIQVIgKGB1c2VyX2Nocm9tZV9tY3AubWQ6MzgtNDRgKSB8IFllczogY2FwdHVyZSBhbHdheXMgaW4gYSByZWFsIGJyb3dzZXIgKGBSRUFETUUubWQ6MjctMjlgKSB8IFllcyBieSBkZXNpZ246IGNsaWVudCB1c2VzIGByZXF1ZXN0c2AgLyBgZmV0Y2hgIChgX2xhbmd1YWdlX3B5dGhvbi5tZDoxLTNgLCBgX2xhbmd1YWdlX3R5cGVzY3JpcHQubWQ6NGApOyBicm93c2VyIGZhbGxiYWNrIGFsbG93ZWQgKGBhdXRvL3N5c3RlbS5tZDoxMGApIHwgQVBJIGNsaWVudCBjb2RlLCAxMCBsYW5ndWFnZXMgKGB1dGlscy5weToyNS0zNmApIHwgQWdlbnQgc2VsZi1yZXBvcnQgKyBmaWxlLWV4aXN0cyBjaGVjayAoYHZlcmlmaWNhdGlvbl9tY3AucHk6MTUtMjBgLCBgY2xpLnB5OjUxNy01MjJgLCBgc2NyaXB0ZWQtdXNhZ2UubWR4OjQ5LTUzYCkgfAp8ICoqbWl0bXByb3h5MnN3YWdnZXIgMC4xNS4wKiogfCBtaXRtcHJveHkgZmxvd3Mgb3IgZXhwb3J0ZWQgSEFSOiDigJxjb252ZXJ0aW5nIG1pdG1wcm94eSBjYXB0dXJlcyB0byBPcGVuQVBJIDMuMCBzcGVjaWZpY2F0aW9uc+KAnSBbcmRdIHwgTi1BOiBkcml2ZXMgbm8gYnJvd3NlciB8IE4tQSAoYSBzcGVjLCBub3QgYW4gZXhlY3V0YWJsZSkgfCBPcGVuQVBJIDMuMCBbcmRdIHwgYHVua25vd25gOyBhIGh1bWFuIGVkaXQgcGFzczog4oCcUmVtb3ZlIHRoZSBpZ25vcmU6IHByZWZpeCB0byBnZW5lcmF0ZSBhbiBlbmRwb2ludOKAnSBbcmRdIHwKfCAqKkludGVndXJ1IHYwKiogfCBIQVIgKyBjb29raWUgZmlsZSBmcm9tIGEgc3Bhd25lZCBicm93c2VyIFtyZF0gfCBCcm93c2VyIGZvciBjYXB0dXJlIFtyZF0gfCBZZXMgYnkgZGVzaWduOiDigJxydW5uYWJsZSBQeXRob24gY29kZSB0aGF0IGhpdHMgdGhlIHBsYXRmb3Jt4oCZcyBpbnRlcm5hbCBlbmRwb2ludHPigJ0gW3JkXSB8IFB5dGhvbiBjb2RlICsgcmVxdWVzdCBkZXBlbmRlbmN5IGdyYXBoIFtyZF0gfCBgdW5rbm93bmAgfAp8ICoqaGFyLXRvLW9wZW5hcGkgMy4wLjEqKiB8IEhBUiBmaWxlcyBvbmx5IFtyZF0gfCBOLUEgfCBOLUEgKGEgc3BlYykgfCBPcGVuQVBJIDMuMC4wIC8gMy4xLjAgW3JkXSB8IE9mIHRoZSBkb2N1bWVudDog4oCcYC0tdmFsaWRhdGVgIGNoZWNrcyB0aGUgZmluYWwgT3BlbkFQSSBkb2N1bWVudOKAnSBbcmRdIHwKfCAqKlVuYnJvd3NlIDEzLjAuMSoqIHwg4oCcZmluZHMgdGhlIHJlcXVlc3QgdGhlIHNpdGXigJlzIG93biBhcHAgbWFrZXMsIGFuZCBrZWVwcyBpdOKAnSBbcmRdIHwgQ2hyb21lL0Nocm9taXVtIGZvciBkaXNjb3ZlcnkgW3JkXSB8IFZlbmRvciBzdGF0ZW1lbnQ6IOKAnFlvdXIgYWdlbnQgdXNlcyB3ZWJzaXRlcyB3aXRob3V0IGEgYnJvd3Nlci7igJ0gW3JkXSB8IEtlcHQgcmVxdWVzdHM7IGZvcm1hdCBgdW5rbm93bmAgfCBgdW5rbm93bmAgfAp8ICoqRmlyZWNyYXdsIDIuMTEuMCoqIHwgUGFnZSBjb250ZW50OiDigJxjbGVhbiBtYXJrZG93biwgc3RydWN0dXJlZCBkYXRhLCBzY3JlZW5zaG90cyBvciBodG1s4oCdIFtmYy1zY3JhcGVdOyBuZXR3b3JrOiBgdW5rbm93bmAgfCBZZXMgW3JkXTsg4oCcQ292ZXJzIDk2JSBvZiB0aGUgd2Vi4oCdIGlzIGEgdmVuZG9yIHN0YXRlbWVudCBbcmRdIHwgUGFydGx5OiAyLWRheSBjYWNoZSBbZmMtc2NyYXBlXTsg4oCcZ2VuZXJhdGVzIGEgcmV1c2FibGUgZXh0cmFjdG9yIGZvciB5b3VyIHNjaGVtYSBhbmQgY2FjaGVzIGl0IHBlciBzaXRl4oCdIFtyZWxdIHwgRGF0YSB8IE91dHB1dCBzaGFwZSBieSBKU09OIFNjaGVtYSBbZmMtc2NyYXBlXTsgYWdhaW5zdCBzb3VyY2U6IGB1bmtub3duYCB8CnwgKipDcmF3bDRBSSAwLjkuNioqIHwgUmVuZGVyZWQgcGFnZTsgb3B0aW9uYWwgbmV0d29yayBldmVudHMgKHVybCwgbWV0aG9kLCBoZWFkZXJzLCBwb3N0X2RhdGEsIHN0YXR1cykgW2M0YS1uZXRdOyBib2RpZXMgbm90IGxpc3RlZCB8IFllczog4oCcQ2hyb21pdW0sIEZpcmVmb3ggYW5kIFdlYktpdOKAnSBbcmRdIHwgYHVua25vd25gOyBgZ2VuZXJhdGVfc2NoZW1hYCDigJx3cml0ZXMgYSByZXVzYWJsZSBzY2hlbWHigJ0gZm9yIExMTS1mcmVlIGV4dHJhY3Rpb24gW3JkXSB8IERhdGEgfCBUeXBlZCBzY2hlbWEgZm9yIExMTSBleHRyYWN0aW9uIFtyZF07IGVsc2UgYHVua25vd25gIHwKfCAqKlNjcmFwZUdyYXBoQUkgMi4zLjEqKiB8IFBhZ2UgY29udGVudCB0aHJvdWdoIGFuIExMTSBwaXBlbGluZSBbcmRdOyBuZXR3b3JrOiBgdW5rbm93bmAgfCDigJxZb3UgY29uZmlndXJlIGl0IChQbGF5d3JpZ2h0KeKAnSBbcmRdIHwgYHVua25vd25gOyBgU2NyaXB0Q3JlYXRvckdyYXBoYCDigJxnZW5lcmF0ZXMgYSBQeXRob24gc2NyaXB04oCdIFtyZF0gfCBEYXRhOyBvcHRpb25hbCBzY3JpcHQgfCBgdW5rbm93bmAgfAp8ICoqU2NyYXBsaW5nIDAuNS4xKiogfCBIVFRQIG9yIGJyb3dzZXIgZmV0Y2g7IGByZWNvcmRfcmVxdWVzdHM9VHJ1ZWAgdG8g4oCcUmVhZCBBUEkgZGF0YSBhbmQgSFRUUCBlcnJvcnMgYWNyb3NzIHBhZ2UgbG9hZHPigJ0gW3JkXSB8IE9wdGlvbmFsIGJyb3dzZXI7IOKAnEhUVFAgcmVxdWVzdHMgZG8gbm90IG5lZWQgYSBicm93c2VyIGluc3RhbGxhdGlvbi7igJ0gW3JkXSB8IFllcyBmb3Igc3RhdGljIHBhZ2VzIFtyZF0gfCBEYXRhIHwgYHVua25vd25gIGZvciBvdXRwdXRzIHwKfCAqKmJyb3dzZXItdXNlIDEuMC44KiogfCBBY2Nlc3NpYmlsaXR5LXRyZWUgaWRzLCBzY3JlZW5zaG90cyBbcmRdOyBuZXR3b3JrOiBgdW5rbm93bmAgfCBZZXM6IOKAnENocm9tZSAoQ0RQKeKAnSBbcmRdIHwgYHVua25vd25gIHwgQWN0aW9ucyArIHR5cGVkIG91dHB1dCBbcmRdIHwgT3B0aW9uYWwgTExNIGp1ZGdlIFtyZF0gfAp8ICoqU3RhZ2VoYW5kIDMuNy40KiogfCBBY2Nlc3NpYmlsaXR5IHRyZWUsIHNlbGVjdG9ycyBbcmRdOyBuZXR3b3JrOiBgdW5rbm93bmAgfCBZZXMgW3JkXSB8IE5vOyBMTE0tZnJlZSByZXBsYXkgb25seTog4oCccmVwbGF5cyBhIGNhY2hlZCBhY3QoKSByZXN1bHQgZGV0ZXJtaW5pc3RpY2FsbHnigJ0sIGhvc3RlZCBjYWNoZSBbc2gtY2FjaGVdIHwgQWN0aW9uczsg4oCcc2NoZW1hLXZhbGlkYXRlZCBkYXRh4oCdIFtyZF0gfCBTY2hlbWEgdmFsaWRhdGlvbiBbcmRdIHwKfCAqKlNreXZlcm4gMS4wLjU4KiogfCDigJxyZWxpZXMgb24gVmlzaW9uIExMTXPigJ0sIHNjcmVlbnNob3RzIFtyZF07IG5ldHdvcms6IGB1bmtub3duYCB8IFllcyBbcmRdIHwgYHVua25vd25gOyByZWxlYXNlIG5vdGVzOiDigJxSZW1vdmUgdGhlIGNvZGUtbW9kZSBhbmQgY2FjaGVkLXNjcmlwdCBVSeKAnSBbcmVsXSB8IEFjdGlvbnM7IHNjaGVtYS1zaGFwZWQgb3V0cHV0IFtyZF0gfCBgcGFnZS52YWxpZGF0ZShwcm9tcHQpYCBbcmRdOyB2ZW5kb3IgZmlndXJlIOKAnDY0LjQlIGFjY3VyYWN54oCdIG9uIFdlYkJlbmNoIFtyZF0gfAo=",
@@ -2301,9 +2301,9 @@
       "title": "Coûts publiés et environnements des comparateurs",
       "mediaType": "text/plain",
       "origin": {
-        "repo": "graphify",
+        "repo": "engram",
         "revision": "étude locale, sources datées du dossier au 30/11/2026",
-        "path": ".graphify/scratch/design/scrap-mission/rae-study/RESEARCH-rae-fable.md"
+        "path": ".engram/scratch/design/scrap-mission/rae-study/RESEARCH-rae-fable.md"
       },
       "encoding": "base64",
       "data": "fCBUb29sIHwgTExNIGNvc3QgcGVyIHNpdGUgKGRvY3VtZW50ZWQpIHwgUnVudGltZSB8IExpY2VuY2UgfCBMYXN0IHJlbGVhc2Ugwrcgc3RhcnMgW2doXVtyZWxdIHwgcm9ib3RzIC8gVG9TIC8gYW50aS1ib3QgcG9zdHVyZSB8CnwtLS18LS0tfC0tLXwtLS18LS0tfC0tLXwKfCAqKmVuZ3JhbSBzY3JhcCB2MC4yLjAqKiB8IENlaWxpbmdzIG9ubHk6IOKJpCA0LDQwMCBpbiAvIDUwMCBvdXQgdG9rZW5zIHBlciBJRCwgQ0FEIDAuMTUgZm9yIHRoZSAyMC1zaXRlIHBpbG90IFtTUEVDOjUzLDE1MSwxOThdOyBwaWxvdCBzcGVuZCBgdW5rbm93bmAgKG5vdCBpbiBbUF0pIHwgTm9kZSAyMC8yMiwgVHlwZVNjcmlwdCBbU1BFQzoxNTddIHwgTi1BIHwgTi1BIHwgcm9ib3RzIHJlc3BlY3RlZCBieSBkZWZhdWx0LCBsb2dnZWQgb3ZlcnJpZGUsIEFJIHVzZXIgYWdlbnQsIHN0b3Agb24gY2hhbGxlbmdlLCDigJxieXBhc3NpbmcgaXMgbmV2ZXIgaW1wbGVtZW50ZWTigJ0gW1NQRUM6OTgsMTAxXSB8CnwgKipyYWUqKiB8IFVTRCAwLjA34oCTMC4xMiBwZXIgcnVuLCAyMyBz4oCTNjIgcywgMyB2ZW5kb3IgZGVtb3MgKGBydW4tZGVtby50c3g6Ni0zMWApIHwgUHl0aG9uIOKJpSAzLjExICsgTm9kZSDiiaUgMjAuMTkgKGBweXByb2plY3QudG9tbDo2YCwgYFJFQURNRS5tZDo4OWApIHwgTUlUIHwgdjAuMTYuMCwgMjAyNi0xMS0xNSDCtyA0LDEzNiB8IE5vIHJvYm90cyBoYW5kbGluZyBpbiBmaWxlcyByZWFkOyBzdGVhbHRoIGFuZCBVQSBzcG9vZmluZyAoYGJyb3dzZXIucHk6MzItMzgsNDAtMTY2YCk7IFRMUy1jbG9ha2luZyBndWlkYW5jZSAoYGF1dG8vc3lzdGVtLm1kOjEwYCkgfAp8ICoqbWl0bXByb3h5MnN3YWdnZXIqKiB8IE4tQSAobm8gTExNIHN0YXRlZCkgfCBQeXRob24sIERvY2tlciBbcmRdIHwgTUlUIHBlciBSRUFETUU7IEFQSSBmaWVsZCBudWxsIHwgMC4xNS4wLCAyMDI2LTA1LTI1IMK3IDksNzMxIHwgYHVua25vd25gOyB3YXJucyBvZiDigJxzZW5zaXRpdmUgZGF0YSAodG9rZW5zLCBwYXNzd29yZHMsIHBlcnNvbmFsIGluZm9ybWF0aW9uIGV0Yy4p4oCdIGluIG91dHB1dCBbcmRdIHwKfCAqKkludGVndXJ1IHYwKiogfCBgdW5rbm93bmA7IOKAnE9wZW5BSeKAmXMgR1BULTRvIGFuZCBvMS1wcmV2aWV3IG1vZGVsc+KAnSBbcmRdIHwgUHl0aG9uIDMuMTIgW3JkXSB8IEFHUEwtMy4wIHwgbm8gcmVsZWFzZSwgbm8gdGFnOyBsYXN0IHB1c2ggMjAyNi0wNi0yNCDCtyA0LDc5OSB8IGB1bmtub3duYDsgdGFyZ2V0cyBsb2dnZWQtaW4gZmxvd3MsIDJGQSBpbmNsdWRlZCBbcmRdIHwKfCAqKmhhci10by1vcGVuYXBpKiogfCBOLUEgKG5vIExMTSkgfCBOb2RlIOKJpSAyMi4xOS4wLCBUeXBlU2NyaXB0IFtyZF0gfCBNSVQgfCB2My4wLjEsIDIwMjYtMDktMDcgwrcgMTM4IHwgYHVua25vd25gOyBgcmVkYWN0YCDigJx0byBtYXNrIGNhcHR1cmVkIHZhbHVlc+KAnSBbcmRdIHwKfCAqKlVuYnJvd3NlKiogfCBgdW5rbm93bmAgfCBSdXN0ICsgTm9kZSDiiaUgMjAuMyBDTEkgW3JkXSB8IEFwYWNoZS0yLjAgfCB2MTMuMC4xLCAyMDI2LTExLTIxIMK3IDk0MSB8IOKAnEJ5cGFzc2luZyBhbnRpLWJvdCBpcyBwYXJ0IG9mIHRoZSBwcm9kdWN0LCBkb25lIG9wZW5seeKAnTsgdGVsZW1ldHJ5IOKAnG9uIGJ5IGRlZmF1bHTigJ0gW3JkXSB8CnwgKipGaXJlY3Jhd2wqKiB8IEhvc3RlZDogMSBjcmVkaXQgcGVyIHNjcmFwZSwg4oCcNCBhZGRpdGlvbmFsIGNyZWRpdHMgcGVyIHBhZ2XigJ0gZm9yIEpTT04gW2ZjLXNjcmFwZV07IFVTRCA5OSBmb3IgMTAwLDAwMCBjcmVkaXRzIFtmYy1wcmljZV0g4oaSIFVTRCAwLjAwMDk5IHBlciBjcmVkaXQgKGRlcml2ZWQpIHwgVHlwZVNjcmlwdCBzZXJ2ZXI7IFB5dGhvbi9Ob2RlIFNES3MgW3JkXSB8IEFHUEwtMy4wIChTREtzIE1JVCkgW3JkXSB8IHYyLjExLjAsIDIwMjYtMDYtMTkgwrcgMjA2LDMzNSB8IOKAnEJ5IGRlZmF1bHQsIEZpcmVjcmF3bCByZXNwZWN0cyByb2JvdHMudHh0IGRpcmVjdGl2ZXMu4oCdIFtyZF07IHByb3hpZXMgW2ZjLXNjcmFwZV0gfAp8ICoqQ3Jhd2w0QUkqKiB8IGB1bmtub3duYCB8IFB5dGhvbiwgRG9ja2VyIFtyZF0gfCBBcGFjaGUtMi4wIHwgdjAuOS42LCAyMDI2LTExLTIwIMK3IDg3LDY0NSB8IGBjaGVja19yb2JvdHNfdHh0YCBkZWZhdWx0IGBGYWxzZWAgW2M0YS1wYXJdOyBgZW5hYmxlX3N0ZWFsdGhgIOKAnHRvIGJ5cGFzcyBib3QgZGV0ZWN0aW9u4oCdIFtjNGEtcGFyXSB8CnwgKipTY3JhcGVHcmFwaEFJKiogfCBgdW5rbm93bmA7IOKAnExMTSB0b2tlbnMgKyB5b3VyIG93biBpbmZyYeKAnSBbcmRdIHwgUHl0aG9uIFtyZF0gfCBNSVQgfCB2Mi4zLjEsIDIwMjYtMTAtMDYgwrcgMzIsODgxIHwgcm9ib3RzIGB1bmtub3duYDsg4oCcZGF0YSBleHBsb3JhdGlvbiBhbmQgcmVzZWFyY2ggcHVycG9zZXMgb25seeKAnSBbcmRdIHwKfCAqKlNjcmFwbGluZyoqIHwgTi1BICjigJx3aXRob3V0IGFuIExMTSBpbiB0aGUgbG9vcOKAnSkgW3JkXSB8IFB5dGhvbiDiiaUgMy4xMCBbcmRdIHwgQlNELTMtQ2xhdXNlIHwgdjAuNS4xLCAyMDI2LTExLTA0IMK3IDEwNCw4NTYgfCBPcHRpb25hbCBgcm9ib3RzX3R4dF9vYmV5YDsgYW5kIOKAnGJ5cGFzcyBhbGwgdHlwZXMgb2YgQ2xvdWRmbGFyZeKAmXMgVHVybnN0aWxlL0ludGVyc3RpdGlhbOKAnSBbcmRdIHwKfCAqKmJyb3dzZXItdXNlKiogfCBgdW5rbm93bmAgcGVyIHRhc2s7IGNsb3VkIGJyb3dzZXIg4oCcJDAuMDYgcGVyIGJyb3dzZXItaG91cuKAnSBbcmRdIHwgUHl0aG9uIOKJpSAzLjExIFtyZF0gfCBNSVQgfCAxLjAuOCwgMjAyNi0xMS0yMiBVVEMgwrcgMTIxLDY5NiB8IHJvYm90cyBgdW5rbm93bmA7IGNsb3VkIOKAnHNvbHZlIENBUFRDSEFzIGF1dG9tYXRpY2FsbHnigJ0gW3JkXSB8CnwgKipTdGFnZWhhbmQqKiB8IGB1bmtub3duYCB8IFR5cGVTY3JpcHQvTm9kZSBbcmRdIHwgTUlUIHwgMy43LjQsIDIwMjYtMTEtMTggwrcgMjYsMTExIHwgcm9ib3RzIGB1bmtub3duYDsgaG9zdGVkIOKAnHJlc2lkZW50aWFsIHByb3hpZXPigJ0gW3JkXSB8CnwgKipTa3l2ZXJuKiogfCBgdW5rbm93bmAgfCBQeXRob24gMy4xMeKAkzMuMTQgW3NreS1kb2NzXSB8IEFHUEwtMy4wIHwgdjEuMC41OCwgMjAyNi0xMS0xNSDCtyAyMyw0ODcgfCByb2JvdHMgYHVua25vd25gOyBjbG91ZCDigJxhbnRpLWJvdCBkZXRlY3Rpb24gbWVjaGFuaXNtcywgcHJveHkgbmV0d29yaywgYW5kIENBUFRDSEEgc29sdmVyc+KAnSBbcmRdIHwK",
@@ -2315,9 +2315,9 @@
       "title": "Origine des notices et des tarifs comparés",
       "mediaType": "text/plain",
       "origin": {
-        "repo": "graphify",
+        "repo": "engram",
         "revision": "étude locale, sources datées du dossier au 30/11/2026",
-        "path": ".graphify/scratch/design/scrap-mission/rae-study/RESEARCH-rae-fable.md"
+        "path": ".engram/scratch/design/scrap-mission/rae-study/RESEARCH-rae-fable.md"
       },
       "encoding": "base64",
       "data": "R2l0SHViLCBmZXRjaGVkIDIxIE5vdmVtYmVyIDIwMjYgbG9jYWwgdGltZS4gYFtnaF1gID0gYGh0dHBzOi8vYXBpLmdpdGh1Yi5jb20vcmVwb3MvPG93bmVyPi88cmVwbz5gLCBgW3JlbF1gID0gYOKApi9yZWxlYXNlcy9sYXRlc3RgLCBgW3JkXWAgPSBgaHR0cHM6Ly9yYXcuZ2l0aHVidXNlcmNvbnRlbnQuY29tLzxvd25lcj4vPHJlcG8+L0hFQUQvUkVBRE1FLm1kYCwgZm9yOiBga2FsaWwwMzIxL3JldmVyc2UtYXBpLWVuZ2luZWVyYCwgYGFsdWZlcnMvbWl0bXByb3h5MnN3YWdnZXJgLCBgSW50ZWd1cnUtQUkvSW50ZWd1cnVgIChyZWxlYXNlcyA0MDQsIHRhZyBsaXN0IGVtcHR5KSwgYGpvbmx1Y2EvaGFyLXRvLW9wZW5hcGlgLCBgdW5icm93c2UtYWkvdW5icm93c2VgLCBgZmlyZWNyYXdsL2ZpcmVjcmF3bGAsIGB1bmNsZWNvZGUvY3Jhd2w0YWlgLCBgU2NyYXBlR3JhcGhBSS9TY3JhcGVncmFwaC1haWAsIGBENFZpbmNpL1NjcmFwbGluZ2AsIGBicm93c2VyLXVzZS9icm93c2VyLXVzZWAsIGBicm93c2VyYmFzZS9zdGFnZWhhbmRgLCBgU2t5dmVybi1BSS9za3l2ZXJuYCwgYENocm9tZURldlRvb2xzL2Nocm9tZS1kZXZ0b29scy1tY3BgLCBgbWljcm9zb2Z0L3BsYXl3cmlnaHQtbWNwYCwgYHZlcmNlbC1sYWJzL2FnZW50LWJyb3dzZXJgLCBgYXBpZnkvY3Jhd2xlZWAuIE5vdCBmb3VuZCBhbmQgZHJvcHBlZDogYEFuZHJld1dhbHNoL29wZW5hcGktZGV2dG9vbHNgICg0MDQgb24gQVBJLCBSRUFETUUgYW5kIHJlcG9zaXRvcnkgcGFnZSkuCgpWZW5kb3IgZG9jdW1lbnRhdGlvbgotIGBbZmMtc2NyYXBlXWAgaHR0cHM6Ly9kb2NzLmZpcmVjcmF3bC5kZXYvZmVhdHVyZXMvc2NyYXBlIChyZWFkIHRvIGFib3V0IDc1JTsgdGhlIHJlc3Qgc3VtbWFyaXNlZCBieSB0aGUgZmV0Y2hlcikgwrcgYFtmYy1wcmljZV1gIGh0dHBzOi8vd3d3LmZpcmVjcmF3bC5kZXYvcHJpY2luZwotIGBbYzRhLW5ldF1gIGh0dHBzOi8vZG9jcy5jcmF3bDRhaS5jb20vYWR2YW5jZWQvbmV0d29yay1jb25zb2xlLWNhcHR1cmUvIMK3IGBbYzRhLXBhcl1gIGh0dHBzOi8vZG9jcy5jcmF3bDRhaS5jb20vYXBpL3BhcmFtZXRlcnMvICh0aGUgdHdvIHBhZ2VzIG5hbWUgdGhlIHJlc3VsdCBmaWVsZCBkaWZmZXJlbnRseTogYG5ldHdvcmtfcmVxdWVzdHNgIC8gYGNhcHR1cmVkX3JlcXVlc3RzYCkKLSBgW3NoLWNhY2hlXWAgaHR0cHM6Ly9kb2NzLnN0YWdlaGFuZC5kZXYvYmVzdC1wcmFjdGljZXMvY2FjaGluZyDCtyBgW3NreS1kb2NzXWAgaHR0cHM6Ly93d3cuc2t5dmVybi5jb20vZG9jcy9pbnRyb2R1Y3Rpb24K",
@@ -2329,9 +2329,9 @@
       "title": "Consignes pour agents et pistes de mutualisation",
       "mediaType": "text/plain",
       "origin": {
-        "repo": "graphify",
+        "repo": "engram",
         "revision": "étude locale, sources datées du dossier au 30/11/2026",
-        "path": ".graphify/scratch/design/scrap-mission/rae-study/RESEARCH-rae-fable.md"
+        "path": ".engram/scratch/design/scrap-mission/rae-study/RESEARCH-rae-fable.md"
       },
       "encoding": "base64",
       "data": "IyMjIFI5IOKAlCBBbiBhZ2VudCBza2lsbCBmb3IgYGVuZ3JhbSBzY3JhcGAKLSAqKldoYXQuKiogT25lIGBTS0lMTC5tZGAgdGVhY2hpbmcgY29kaW5nIGFnZW50cyB0aGUgc2l4IG9wZXJhdGlvbnMgW1NQRUM6NjMtNzFdOiBwbGFuIGFzIHByZWZsaWdodCwgYHN0YXR1c2AgYmVmb3JlIHJlLXJ1bm5pbmcsIHJ1biBpbiB0aGUgYmFja2dyb3VuZCwgcmVhZCB0aGUgZXhwb3J0IGFuZCBpdHMgaW50ZWdyaXR5IGVycm9ycywgYHJldHJ5YCwgYW5kIHRoZSBib3VuZGFyaWVzIChyb2JvdHMgZGVmYXVsdCwgbm8gY3JlZGVudGlhbHMsIG5vIGJ5cGFzcykuCi0gKipGcm9tIHJhZS4qKiBgc2tpbGxzL3JldmVyc2UtYXBpLWVuZ2luZWVyL1NLSUxMLm1kOjEyLTExOGAsIGluIHBhcnRpY3VsYXIg4oCcTmV2ZXIgc3RhcnQgYSBzZWNvbmQgY2FwdHVyZSB3aGlsZSBvbmUgaXMgc3RpbGwgcnVubmluZzogaXQgcmVwZWF0cyB0aGUgd29yayBhbmQgdGhlIGNvc3TigJ0gKGA6NjlgKSBhbmQg4oCcRG8gbm90IHJldHJ5IGFuIHVuY2hhbmdlZCBjb21tYW5kIHRoYXQgYWxyZWFkeSBmYWlsZWQgdHdpY2XigJ0gKGByZWZlcmVuY2VzL3Ryb3VibGVzaG9vdGluZy5tZDoyN2ApLgotICoqQmVuZWZpdC4qKiBPcGVyYWJpbGl0eTsgbm8gcGlsb3Qgc3RhdGUuICoqQ29zdC4qKiDiiYggMTUwIGxpbmVzIG9mIG1hcmtkb3duLCBubyBjb2RlLiAqKlJpc2suKiogRHJpZnQgZnJvbSB0aGUgQ0xJLiAqKk93bmVyIGRlY2lzaW9uIHRvdWNoZWQuKiogVGhlIGFnZW50aWMgb3BlcmF0aW5nIGNvbnZlbnRpb24uCgojIyMgTGF0ZXIsIG5vdCByYW5rZWQKUmVjaXBlIGZhbWlsaWVzIHBlciBob3N0aW5nIHBsYXRmb3JtIChvbmUgcmV2aWV3ZWQgdGVtcGxhdGUgZm9yIG1hbnkgc2l0ZXMg4oCUIHdvcnRod2hpbGUgb25seSBpZiBSMSBhbmQgdGhlIGNlbnN1cyBzaG93IGNsdXN0ZXJpbmcpOyBPcGVuQVBJIGV4cG9ydCBvZiBhcHByb3ZlZCByZWNpcGVzIChyYWXigJlzIGRvY3MgcGFydGlhbCwgYHByb21wdHMvcGFydGlhbHMvX2RvY3NfaW5zdHJ1Y3Rpb25zLm1kOjEtMjBgOyBoYXItdG8tb3BlbmFwaSBzaG93cyB0aGUgZGV0ZXJtaW5pc3RpYyB3YXkgW3JkXSkuCg==",
@@ -2343,9 +2343,9 @@
       "title": "Recette proposée et limites de lecture",
       "mediaType": "text/plain",
       "origin": {
-        "repo": "graphify",
+        "repo": "engram",
         "revision": "étude locale, sources datées du dossier au 30/11/2026",
-        "path": ".graphify/scratch/design/scrap-mission/rae-study/RESEARCH-rae-fable.md"
+        "path": ".engram/scratch/design/scrap-mission/rae-study/RESEARCH-rae-fable.md"
       },
       "encoding": "base64",
       "data": "LSAqKlJ1bGVzLioqIGBHRVRgIG9ubHkgdW5sZXNzIHRoZSBvd25lciBhbGxvd3MgcmVhZC1vbmx5IGBQT1NUYCAoUTQpLiBIZWFkZXJzIGJ5ICoqYWxsb3dsaXN0KiogKGBhY2NlcHRgLCBgYWNjZXB0LWxhbmd1YWdlYCwgYGNvbnRlbnQtdHlwZWAsIGB4LXJlcXVlc3RlZC13aXRoYCk7IGV2ZXJ5dGhpbmcgZWxzZSBpcyBkcm9wcGVkIGFuZCBsaXN0ZWQgYnkgbmFtZSBvbmx5LiBUaGUgdXNlciBhZ2VudCBpcyBhbHdheXMgZW5ncmFt4oCZcy4gUGFyYW1ldGVycyBoYXZlIGEgZGVjbGFyZWQgc291cmNlOiBgbGl0ZXJhbGAsIGBtaXNzaW9uYCwgb3IgYHNlZWRgIChhIHZhbHVlIHJlYWQgZnJvbSB0aGUgc2VlZCBIVE1MIGJ5IGEgcmVjb3JkZWQgcG9pbnRlciDigJQgSW50ZWd1cnXigJlzIOKAnGlkZW50aWZpZXMgcGFydHMgb2YgdGhlIHJlcXVlc3QgdGhhdCBkZXBlbmQgb24gb3RoZXIgcmVxdWVzdHPigJ0gW3JkXSwgcmVzdHJpY3RlZCB0byBub24tc2VjcmV0LCBzYW1lLXNpdGUgdmFsdWVzKS4gUGF0aCB0ZW1wbGF0aW5nIG9ubHkgb24gb2JzZXJ2ZWQgdmFyaWF0aW9uLCBhcyBoYXItdG8tb3BlbmFwaSBkb2VzICjigJxHRVQgL3V1aWRzLzEyM2U0NTY3LeKApiBiZWNvbWVzIEdFVCAvdXVpZHMve3V1aWR94oCdIFtyZF0pLgotICoqRGVyaXZhdGlvbiBpcyBkZXRlcm1pbmlzdGljLioqIEtlZXAgZW50cmllcyB0aGF0IGFyZSBYSFIvZmV0Y2gsIDJ4eCwgSlNPTiwgc2FtZSByZWdpc3RyYWJsZSBkb21haW4sIHdpdGhpbiB0aGUgYnl0ZSBjYXA7IHJhbmsgYnkgdGhlIG51bWJlciBvZiBKU09OIHN0cmluZyBsZWF2ZXMgZm91bmQgdmVyYmF0aW0gaW4gdGhlIHBhZ2XigJlzIHJlbmRlcmVkIHRleHQgYW5kIGJ5IG1pc3Npb24tdGVybSBoaXRzLiBUaWVzIGdvIHRvIFI3LgotICoqRnJvbSByYWUuKiogVGhlIGlkZWEgb2YgYSByZXVzYWJsZSBhcnRlZmFjdCBwZXIgc2l0ZS4gTm90IGl0cyBmb3JtOiByYWXigJlzIGFydGVmYWN0IGlzIG1vZGVsLXdyaXR0ZW4gY29kZSB3aXRoIGNyZWRlbnRpYWxzIGlubGluZWQgKMKnNikuCi0gKipCZW5lZml0LioqIExhdGVyIHJ1bnMgZmV0Y2ggb25lIFVSTCBieSBwbGFpbiBIVFRQOiAxIGRpc3BhdGNoIHBsdXMgcm9ib3RzLCBpbnNpZGUgdGhlIGV4aXN0aW5nIGNhcCBbU1BFQzo5N10sIG5vIGJyb3dzZXIgaW4gdGhlIHJ1biBwYXRoLgotICoqQ29zdC4qKiDiiYggMjgwIGxpbmVzLCAyIGxvdHMgKHNjaGVtYSArIHJlZGFjdGlvbiArIHRlbXBsYXRpbmc7IGRlcml2ZXIpOyBubyBkZXBlbmRlbmN5OyBubyBicm93c2VyLiBTdG9yYWdlOiBhIHNtYWxsIHJlY29yZCB0aHJvdWdoIHRoZSBzYW1lIHNlcmlhbGlzYXRpb24gcG9ydCAoYHB1dFJlY29yZGAgW1NQRUM6MjI1XSkuCi0gKipSaXNrLioqIEEgc2VjcmV0IHNsaXBwaW5nIHRocm91Z2g6IG1pdGlnYXRlZCBieSBhbGxvd2xpc3RpbmcsIGFuZCBieSByZWplY3RpbmcgYW55IHJlY2lwZSB0aGF0IG9ubHkgYW5zd2VycyB3aXRoIG9taXR0ZWQgaGVhZGVycyAoYHJlcXVpcmVzX3Nlc3Npb25gIOKGkiB0aGUgSUQga2VlcHMgYGVtcHR5X2pzX3NoZWxsYCB3aXRoIHRoYXQgcmVhc29uKS4gQ2xpZW50IGtleXMgZW1iZWRkZWQgaW4gVVJMcyBvciBoZWFkZXJzIChzZWFyY2ggYW5kIENNUyBzZXJ2aWNlcykgbG9vayBwdWJsaWMgYnV0IGFyZSBjcmVkZW50aWFscyBpbiBmb3JtOiByZWplY3QgYnkgZGVmYXVsdCAoUTQpLiBFbmRwb2ludCBkcmlmdCAoUjUpLgotICoqT3duZXIgZGVjaXNpb24gdG91Y2hlZC4qKiBTdG9yYWdlIChhIG5ldyByZWNvcmQga2luZCksIHJldGVudGlvbiAoYSByZWNpcGUgb3V0bGl2ZXMgdGhlIGNhcHR1cmVzIGl0IGNpdGVzOiBRNyksIHJvYm90cyAodGhlIGRlY2lzaW9uIGlzIHJlY29yZGVkIHBlciBlbmRwb2ludCBVUkwpLgo=",
@@ -2357,9 +2357,9 @@
       "title": "Départage facultatif et budget du modèle",
       "mediaType": "text/plain",
       "origin": {
-        "repo": "graphify",
+        "repo": "engram",
         "revision": "étude locale, sources datées du dossier au 30/11/2026",
-        "path": ".graphify/scratch/design/scrap-mission/rae-study/RESEARCH-rae-fable.md"
+        "path": ".engram/scratch/design/scrap-mission/rae-study/RESEARCH-rae-fable.md"
       },
       "encoding": "base64",
       "data": "IyMjIFI3IOKAlCBBIHNjb3V0IGFnZW50IG9uIHRpZXMgb25seSwgdGhyb3VnaCBsbG0tbWVzaAotICoqV2hhdC4qKiBDYWxsZWQgb25seSB3aGVuIFI04oCZcyByYW5raW5nIHRpZXMgb3IgZmluZHMgbm8gb3ZlcmxhcC4gSW5wdXQ6IGEgYm91bmRlZCBkaWdlc3Qgb2YgYXQgbW9zdCBOIGNhbmRpZGF0ZXMgKGVudHJ5IGlkLCBtZXRob2QsIHBhdGggdGVtcGxhdGUsIHN0YXR1cywgTUlNRSwgc2l6ZSwgdG9wLWxldmVsIGtleXMsIGEgc2hvcnQgc2FtcGxlIG9mIHN0cmluZyBsZWF2ZXMpLCBkZWxpbWl0ZWQgYXMgdW50cnVzdGVkIGRhdGEuIE91dHB1dDogYHtyYW5rZWRfZW50cnlfaWRzLCBub25lfWAg4oCUICoqaWRzIG9ubHkqKiwgbGlrZSB0aGUgc2VsZWN0b3IgdGhhdCDigJxyYW5rcyBvbmx5IHBhY2tldCBJRHPigJ0gW1NQRUM6MTQ5XS4gQSBtb2RlbC1wcm92aWRlZCBVUkwgY2Fubm90IGVudGVyIFtTUEVDOjEyOV0uCi0gKipGcm9tIHJhZSwgaW52ZXJ0ZWQuKiogcmFlIGdpdmVzIG9uZSBhZ2VudCB0aGUgYnJvd3NlciwgdGhlIHNoZWxsLCB0aGUgZmlsZXMgYW5kIHRoZSBsYXN0IHdvcmQuIEhlcmUgdGhlIGFnZW50IGhhcyBubyB0b29scyBbU1BFQzoxNTNdIGFuZCB0aGUgZW5naW5lIHZlcmlmaWVzLgotICoqQmVuZWZpdC4qKiBgZW1wdHlfanNfc2hlbGxgIGVkZ2UgY2FzZXMgKGNvbnRlbnQgdHJhbnNmb3JtZWQgYmVmb3JlIGRpc3BsYXkpLgotICoqQ29zdC4qKiDiiYggMTIwIGxpbmVzLCAxIGxvdCwgcGx1cyBhbiBhZ2VudCBkZWZpbml0aW9uIGFuZCBhIGdvbGRlbi1wcm9tcHQgdGVzdC4gU2VsZWN0b3Itc2l6ZWQgZW52ZWxvcGUgKOKJpCA4MDAgaW4gLyAxMDAgb3V0IFtTUEVDOjE0OV0pIOKGkiB0aGUgcGVyLUlEIGNlaWxpbmcgcmlzZXMgYnkgb25lIGNhbGw7IHBpbG90IGFuZCBjYW1wYWlnbiBmb3JlY2FzdHMgbXVzdCBiZSByZS1wcmljZWQgW1NQRUM6MTk4XS4KLSAqKlJpc2suKiogQ29zdCBjcmVlcDsgcHJvbXB0IGluamVjdGlvbiB0aHJvdWdoIHJlc3BvbnNlIGJvZGllcyAoYm91bmRlZCBieSBpZHMtb25seSBvdXRwdXQgYW5kIGVuZ2luZSBjaGVja3MpLgotICoqT3duZXIgZGVjaXNpb24gdG91Y2hlZC4qKiDigJxBbGwgTExNIGNhbGxzIHZpYSBsbG0tbWVzaOKAnTsgdGhlIFNlbnRyb3BpYyBhZ2VudGljIG1vZGVsICjCpzUuMSkuCg==",
@@ -2371,9 +2371,9 @@
       "title": "Estimations indépendantes de Carbon",
       "mediaType": "text/plain",
       "origin": {
-        "repo": "graphify",
+        "repo": "engram",
         "revision": "étude locale, sources datées du dossier au 30/11/2026",
-        "path": ".graphify/scratch/design/scrap-mission/rae-study/RESEARCH-rae-carbon.md"
+        "path": ".engram/scratch/design/scrap-mission/rae-study/RESEARCH-rae-carbon.md"
       },
       "encoding": "base64",
       "data": "IyMgNC4gUGVyLUlkZWEgRXZhbHVhdGlvbjogQmVuZWZpdCwgQ29zdCwgUmlzaywgYW5kIE93bmVyIERlY2lzaW9ucyBUb3VjaGVkCgp8ICMgfCBJZGVhIHwgUGlsb3QgR2FwIC8gQmVuZWZpdCB8IEVuZ2luZWVyaW5nICYgUnVudGltZSBDb3N0IHwgS2V5IFJpc2tzICYgTWl0aWdhdGlvbnMgfCBPd25lciBEZWNpc2lvbnMgVG91Y2hlZCB8CnwtLS18LS0tfC0tLXwtLS18LS0tfC0tLXwKfCAqKjFBKiogfCAqKlN0YXRpYyBIeWRyYXRpb24gJiBJbmxpbmUgSlNPTiBQcmVzZXJ2YXRpb24qKiAoYF9fTkVYVF9EQVRBX19gLCBgPHNjcmlwdCB0eXBlPSJhcHBsaWNhdGlvbi9qc29uIj5gIGFsb25nc2lkZSBKU09OLUxEKSB8ICoqRml4ZXMgc3Vic2V0IG9mIGBlbXB0eV9qc19zaGVsbGAgKDHigJMyIG9mIDMgc2l0ZXMpKiogd2hlcmUgTmV4dC5qcy9OdXh0L1JlbWl4L0FzdHJvIHNoaXBzIGRhdGEgaW5zaWRlIGlubGluZSBKU09OIGA8c2NyaXB0PmAgdGFncyBjdXJyZW50bHkgc3RyaXBwZWQgYnkgYGNhcHR1cmUudHM6MTRgLiAqKjAgZXh0cmEgSFRUUCByZXF1ZXN0cy4qKiB8ICoqfjYw4oCTOTAgTE9DIFRTKiogKGZpdHMgMSBsb3Qg4omkMTUwIGxpbmVzIGFsb25nc2lkZSBgUDA3YC9gUDA5YmApLiAqKjAgbmV3IG5wbSBkZXBzKiogKGBwYXJzZTVANy4zLjBgIGFscmVhZHkgbG9ja2VkIGluIGBTUEVDOjE2MWApLiAqKkJyb3dzZXIgbmVlZDogTm9uZS4qKiAqKkxMTSBjb3N0OiAkMCBleHRyYSoqICh1c2VzIGV4aXN0aW5nIGV4dHJhY3RvciBidWRnZXQpLiB8ICpSaXNrOiogTGFyZ2UgYnVuZGxlIGNvbmZpZyBKU09OIGNyb3dkaW5nIG91dCBvZmZpY2UgdGV4dCBpbiB0aGUgMSwwMDAtdG9rZW4vcGFnZSBwYWNrZXQuICpNaXRpZ2F0aW9uOiogRmlsdGVyIEpTT04gYmxvY2tzIGJ5IG1pc3Npb24vYWRkcmVzcyBrZXkgZGVuc2l0eSBiZWZvcmUgcGFja2V0IGFzc2VtYmx5LiB8ICoqSlMgc2l0ZXMgKMKrIEhlYWRsZXNzIG9wdC1pbiBwbHVzIHRhcmQgwrspKio6IFN0YXlzIDEwMCUgaW5zaWRlIGRlZmF1bHQgYHN0YXRpY2AgcHJvZmlsZSEgKipTdG9yYWdlL1JldGVudGlvbioqOiBVc2VzIGV4aXN0aW5nIGBTY3JhcFN0b3JhZ2VQb3J0VjFgIHNuYXBzaG90ICsgYnl0ZS1vZmZzZXQgbWFwLiB8CnwgKioxQioqIHwgKipPcHQtaW4gSXNvbGF0ZWQgQ0RQIChQb3J0IDkyMjIpIEhBUiBDYXB0dXJlICsgRGV0ZXJtaW5pc3RpYyBgZGlzdGlsbEhhcigpYCoqIHwgKipGaXhlcyByZW1haW5pbmcgYGVtcHR5X2pzX3NoZWxsYCAodXAgdG8gYWxsIDMvMjAgPSArMTUgcHAgeWllbGQsIDYwJSDihpIgNzUlKSoqIHdoZW4gYC0tY3Jhd2wtcHJvZmlsZSBoZWFkbGVzc2AgaXMgb3B0ZWQgaW4gKGBIMjJgKS4gQ2FwdHVyZXMgY2xpZW50LXJlbmRlcmVkIFhIUi9HcmFwaFFMIGNhbGxzIHdoaWxlIHN0cmlwcGluZyA5NSUrIG9mIEhBUiBibG9hdCBhbmQgMTAwJSBvZiBhdXRoIHNlY3JldHMuIHwgKip+MjIw4oCTMjYwIExPQyBUUyoqIGFjcm9zcyAqKjIgbG90cyoqICjiiaQxNTAgbGluZXMgZWFjaDogYEgyMmFgIENEUCBpc29sYXRlZCBjb250ZXh0ICsgbmV0d29yayBndWFyZC9IQVIgd3JpdGVyOyBgSDIyYmAgYGRpc3RpbGxIYXIoKWAgc2FuaXRpemVyICYgc2NvcmVyKS4gKiowIG5ldyBucG0gZGVwcyoqICh1c2VzIE5vZGUgMjAvMjIgYGh0dHBgICsgYFdlYlNvY2tldGAgdG8gYDEyNy4wLjAuMTo5MjIyYCwgb3IgaW5qZWN0YWJsZSBDRFAgcG9ydCkuICoqQnJvd3NlciBuZWVkOiBPcHQtaW4gbG9jYWwgQ2hyb21lIENEUCA5MjIyLioqIHwgKlJpc2sgMToqIFN1YnJlcXVlc3RzIGV4aGF1c3RpbmcgdGhlIDgtZGlzcGF0Y2ggY2FwIHByZW1hdHVyZWx5LiAqTWl0aWdhdGlvbjoqIEFib3J0IGBJbWFnZWAvYEZvbnRgL2BTdHlsZXNoZWV0YC9gTWVkaWFgIGluIGBGZXRjaC5yZXF1ZXN0UGF1c2VkYCBiZWZvcmUgbmV0d29yayBJL087IGNvdW50IG9ubHkgYERvY3VtZW50YC9gWEhSYC9gRmV0Y2hgLiAqUmlzayAyOiogTGVha2luZyBob3N0IENocm9tZSBjb29raWVzLiAqTWl0aWdhdGlvbjoqIE1hbmRhdG9yeSBgVGFyZ2V0LmNyZWF0ZUJyb3dzZXJDb250ZXh0YCBpc29sYXRpb24gY2hlY2suIHwgKipKUyBzaXRlcyAowqsgSGVhZGxlc3Mgb3B0LWluIHBsdXMgdGFyZCDCuykqKjogRGVmZXJyZWQgcG9zdC1waWxvdCBvcHQtaW4gKGBIMjJgKSwgdXNpbmcgdGhlIGV4aXN0aW5nIHBvcnQgOTIyMiBDaHJvbWUuICoqUm9ib3RzKio6IEludGVyY2VwdHMgZXZlcnkgWEhSIGFnYWluc3QgYHJvYm90c19tb2RlYC4gKipTdG9yYWdlL1JldGVudGlvbioqOiBTdG9yZXMgc2FuaXRpemVkIGBuZXR3b3JrLmhhci5qc29uYCBpbiBgY2x1c3Rlci1tZXNoYCBgU2NyYXBTdG9yYWdlUG9ydFYxYCB1bmRlciBgcmV0ZW50aW9uX2RheXNgLiB8CnwgKioyKiogfCAqKkRlY2xhcmF0aXZlIGBFbmRwb2ludFJlY2lwZVYxYCBBcnRpZmFjdCArIFBsYWluLUhUVFAgUmVwbGF5KiogfCAqKkNvbnZlcnRzIGBlbXB0eV9qc19zaGVsbGAgZnJvbSByZXBlYXRlZCBicm93c2VyIHJ1bnMgaW50byAxLXJlcXVlc3QgcGxhaW4tSFRUUCBzY3JhcGVzLioqIEVsaW1pbmF0ZXMgYnJvd3NlciBvdmVyaGVhZCBvbiByZXRyaWVzLCBuZXcgbWlzc2lvbnMsIHJlY3VycmluZyBzY3JhcGVzLCBhbmQgc2hhcmVkIG11bHRpLXRlbmFudCBwbGF0Zm9ybXMgYWNyb3NzIHRoZSAxLDcwNS1VUkwgY2Vuc3VzLiB8ICoqfjE4MOKAkzIyMCBMT0MgVFMqKiBhY3Jvc3MgKioyIGxvdHMqKiAoYEgyM2FgIGBFbmRwb2ludFJlY2lwZVYxYCBzY2hlbWEgKyBgc2NyYXBfZW5kcG9pbnRfc3ludGhlc2l6ZXJfYWdlbnRgIGRlZmluaXRpb247IGBIMjNiYCByZWNpcGUgbG9va3VwICYgcGxhaW4tSFRUUCBleGVjdXRvcikuICoqMCBuZXcgbnBtIGRlcHMqKiAodXNlcyBgQHNlbnRyb3BpYy9mbG93YCArIGBAc2VudHJvcGljL2xsbS1tZXNoYCBhbHJlYWR5IHBsYW5uZWQgZm9yIHYwLjMuMCkuICoqQnJvd3NlciBuZWVkOiBPbmNlIGZvciBkaXNjb3ZlcnksIDAgb24gcmVwbGF5LioqICoqTExNIGNvc3Q6IDEgbG93LWVmZm9ydCBjYWxsICjiiaQyLDUwMCBpbiAvIOKJpDQwMCBvdXQsIH5DQUQgMC4wMDHigJMwLjAwMykgb25jZSBwZXIgcmVjaXBlLioqIHwgKlJpc2sgMToqIFByb21wdCBpbmplY3Rpb24gaW5zaWRlIEhBUiByZXNwb25zZSB0cnlpbmcgdG8gc3RlZXIgYHVybF90ZW1wbGF0ZWAgdG8gaW50ZXJuYWwvYXR0YWNrZXIgaG9zdHMuICpNaXRpZ2F0aW9uOiogQ2xvc2VkIEpTT04gU2NoZW1hICsgYHRsZHRzYCBzYW1lLXJlZ2lzdHJhYmxlLWRvbWFpbiBsb2NrICsgYMKnM2AgRE5TL0lQIFNTUkYgcGlubmluZyArIGhlYWRlciBhbGxvd2xpc3QuICpSaXNrIDI6KiBBUEkgcmVxdWlyZXMgc2Vzc2lvbi9DU1JGIHRva2VuLiAqTWl0aWdhdGlvbjoqIFJlamVjdCBgc2Vzc2lvbl9vcl9zZWNyZXRfcmVxdWlyZWRgIHJlY2lwZXMgYXV0b21hdGljYWxseTsgZmFsbCBiYWNrIHRvIHNpbmdsZS1ydW4gc25hcHNob3QuIHwgKipKUyBzaXRlcyoqOiBLZWVwcyBkZWZhdWx0IHJ1bnMgYnJvd3Nlci1mcmVlIG9uY2UgYSByZWNpcGUgZXhpc3RzLiAqKkFnZW50aWMgbW9kZWwgJiBgbGxtLW1lc2hgKio6IEFkZHMgYHNjcmFwX2VuZHBvaW50X3N5bnRoZXNpemVyX2FnZW50YCAoYERlZmF1bHRHZW5lcmF0aW9uQWdlbnREZWZpbml0aW9uYCkgcm91dGVkIHZpYSBgQHNlbnRyb3BpYy9mbG93YCAmIGBsbG0tbWVzaGAuICoqU3RvcmFnZS9SZXRlbnRpb24qKjogUGVyc2lzdHMgcmVjaXBlcyBpbiBgU2NyYXBTdG9yYWdlUG9ydFYxYCB3aXRoIGByZXRlbnRpb25fZGF5c2AuICoqUm9ib3RzKio6IFJlLWNoZWNrcyBgL3JvYm90cy50eHRgIG9uIHRoZSBBUEkgVVJMIG9uIGV2ZXJ5IHJlcGxheS4gfAp8ICoqMyoqIHwgKipEZXRlcm1pbmlzdGljIFJlcGxheSBWZXJpZmllciAoYHJlY2lwZV92ZXJpZmllcmApICsgUm90YXRpbmctTm9uY2UgQ0kgRml4dHVyZSoqIHwgKipQcmV2ZW50cyBmYWxzZSBgb2tgIC8gZW1wdHktSlNPTiByZWdyZXNzaW9ucyoqIG9uIHN5bnRoZXNpemVkIHJlY2lwZXM7IGd1YXJhbnRlZXMgZXZlcnkgcmVwbGF5ZWQgQVBJIHJlY29yZCBzdGlsbCBwYXNzZXMgRW5ncmFtJ3MgKip2ZXJiYXRpbSBVVEYtOCBxdW90ZSBjaGVjayoqIG9uIGZyb3plbiBgYm9keS5qc29uYC4gfCAqKn4xMjDigJMxNDAgTE9DIFRTKiogKCoqMSBsb3QqKiwgYEgyM2NgLCBpbmNsdWRpbmcgcm90YXRpbmctbm9uY2UgbG9vcGJhY2sgdGVzdCBtb2RlbGVkIG9uIFJBRSBgZ2VuZXJhdGlvbl9lMmUucHlgKS4gKiowIG5ldyBucG0gZGVwcy4qKiAqKkJyb3dzZXIgbmVlZDogTm9uZSoqICh2ZXJpZmllcyBzdHJpY3RseSBvdmVyIHBsYWluIE5vZGUgYGh0dHBgL2BodHRwc2ApLiAqKkxMTSBjb3N0OiAkMCoqICgxMDAlIGRldGVybWluaXN0aWMgY29kZSkuIHwgKlJpc2s6KiBMZWdpdGltYXRlIEFQSSByZXR1cm5zIGR5bmFtaWMgb3JkZXJpbmcgY2F1c2luZyBzdHJpY3QgYnl0ZSBkaWZmIHZzIEhBUiB0byBmYWlsLiAqTWl0aWdhdGlvbjoqIENoZWNrIEpTT04gU2NoZW1hIGNvbmZvcm1hbmNlICsgbm9uLWVtcHR5IGFycmF5ICsg4omlMSBvdmVybGFwcGluZyBzY2FsYXIgaWRlbnRpZmllciByYXRoZXIgdGhhbiBmdWxsLXBheWxvYWQgZXF1YWxpdHkuIHwgKipBZ2VudGljIG1vZGVsKio6IEtlZXBzIHZlcmlmaWNhdGlvbiBhIGRldGVybWluaXN0aWMgY29kZSBnYXRlIChgcXVvdGVfdmVyaWZpZXJgIC8gYHJlY2lwZV92ZXJpZmllcmAsIG9wdGlvbmFsbHkgcGFpcmVkIHdpdGggYEBzZW50cm9waWMvZmxvd2AgYEFwcHJvdmFsR2F0ZWApLCBuZXZlciBhbiBMTE0gc2VsZi1yZXBvcnQuICoqU3RvcmFnZSoqOiBTZWFscyB2ZXJpZmllZCBgYm9keS5qc29uYCBpbnRvIENBUyAoYGRlY29kZWRfc2hhMjU2YCkuIHwKfCAqKjRBKiogfCAqKlRyYW5zcG9ydCBFcnJvciBTZXBhcmF0aW9uLCBgRW5ncmFtQUkvMC4yYCBSZXF1ZXN0IEhlYWRlcnMgJiBgLS1kcnktcnVuYCBQcmVmbGlnaHQqKiB8ICoqQWRkcmVzc2VzIGBkbnNgICgzLzIwID0gMTUlKSBhbmQgYGh0dHBfNHh4YCAoMS8yMCA9IDUlKSoqOiBzZXBhcmF0ZXMgcmVhbCBOWERPTUFJTiBmcm9tIHJlZGlyZWN0L1RMUy9zb2NrZXQgZXJyb3JzIChgY2FwdHVyZS50czoyOC0zNmApLCBlbGltaW5hdGVzIGJhcmUtYGZldGNoYCA0MDMvNDA2cyBieSBzZW5kaW5nIGBFbmdyYW1BSS8wLjJgICsgYEFjY2VwdGAsIGFuZCBjYXRjaGVzIG1pc3NpbmcgbWVzaCBzZWF0cyAvIFMzIC8gQ0RQIDkyMjIgYmVmb3JlIGRpc3BhdGNoLiB8ICoqfjExMOKAkzEzMCBMT0MgVFMqKiAoYWxyZWFkeSBsYXJnZWx5IGJ1ZGdldGVkIGluIGBQMDRjYCwgYFAwNWJgLCBgUDE2YmAgb2YgYFNQRUNfRU5HUkFNX1NDUkFQX01JU1NJT04ubWRgOyBgLS1kcnktcnVuYCBhZGRzIH4zNSBMT0MpLiAqKjAgbmV3IG5wbSBkZXBzLioqICoqQnJvd3NlciBuZWVkOiBOb25lLioqICoqTExNIGNvc3Q6ICQwLioqIHwgKlJpc2s6KiBTZWVkLXJvb3QgYC9gIGZhbGxiYWNrIG9uIDQwNCBkZWVwIFVSTHMgYXR0cmlidXRpbmcgcGFyZW50LW9yZyBhZGRyZXNzIHRvIGEgc3ViLXVuaXQgSUQuICpNaXRpZ2F0aW9uOiogRW5mb3JjZSBgU1BFQzo3N2Agb3JnYW5pemF0aW9uLWF0dHJpYnV0aW9uIHF1b3RlIHJ1bGUgc3RyaWN0bHkgd2hlbmV2ZXIgbXVsdGlwbGUgSURzIG9yIGZhbGxiYWNrIHJvb3RzIGFyZSB1c2VkLiB8ICoqUm9ib3RzICYgTmV1dHJhbCBBSSBOYXZpZ2F0aW9uKio6IFNlbmRzIGV4cGxpY2l0IGNvbmZpZ3VyYWJsZSBgRW5ncmFtQUkvMC4yYCBgVXNlci1BZ2VudGAuICoqYGxsbS1tZXNoYCAmIFN0b3JhZ2UqKjogUHJlZmxpZ2h0cyBtZXNoIHNlYXQgcGxhbm5lciArIGBTY3JhcFN0b3JhZ2VQb3J0VjFgIGJlZm9yZSBzcGVuZGluZyBidWRnZXQuIHwKfCAqKjRCKiogfCAqKlNlYWxlZCBPZmZsaW5lIFJlLUVuZ2luZWVyaW5nICYgU2FuaXRpemVkIGBpbXBvcnQtaGFyYCBFc2NhcGUgSGF0Y2gqKiB8ICoqUHJvdmlkZXMgYSBjb21wbGlhbnQgb3BlcmF0b3IgcGF0aCBmb3IgYGJsb2NrZWRfYW50aWJvdGAgKDEvMjAgPSA1JSkqKiBhbmQgemVyby1IVFRQIGl0ZXJhdGlvbiBvbiBwcm9tcHRzL3JlY2lwZXMgKGBlbmdpbmVlcmAgd29ya2Zsb3cpIHdpdGhvdXQgRW5ncmFtIGV2ZXIgYnlwYXNzaW5nIENBUFRDSEFzIG9yIHJ1bm5pbmcgc3RlYWx0aC4gfCAqKn4xMDDigJMxMjUgTE9DIFRTKiogKCoqMSBvcHRpb25hbCBwb3N0LXYwLjEgbG90KiosIGBIMjRgKS4gKiowIG5ldyBucG0gZGVwcy4qKiAqKkJyb3dzZXIgbmVlZDogTm9uZSBpbnNpZGUgRW5ncmFtKiogKHJlYWRzIHNlYWxlZCBvciBvcGVyYXRvci1zdXBwbGllZCBgLmhhcmAsIHJ1bnMgYGRpc3RpbGxIYXIoKWAgc2VjcmV0LXN0cmlwcGVyIG9uIGluZ2VzdCkuIHwgKlJpc2s6KiBPcGVyYXRvciBhY2NpZGVudGFsbHkgaW1wb3J0cyBhIEhBUiBjb250YWluaW5nIHBlcnNvbmFsIHNlc3Npb24gY29va2llcy4gKk1pdGlnYXRpb246KiBSdW4gYGRpc3RpbGxIYXIoKWAgc2VjcmV0L2Nvb2tpZSByZWRhY3Rpb24gKmJlZm9yZSogcGVyc2lzdGluZyB0byBgU2NyYXBTdG9yYWdlUG9ydFYxYDsgcmVqZWN0IHJhdyB1bnJlZGFjdGVkIEhBUiBzdG9yYWdlLiB8ICoqUm9ib3RzIC8gTmV1dHJhbCBUb29sIFBvc3R1cmUqKjogUHJlc2VydmVzIHN0cmljdCB6ZXJvLWJ5cGFzcyAvIHplcm8tQ0FQVENIQS1zb2x2aW5nIHJ1bGUgd2hpbGUgbGV0dGluZyBhbiBhdXRob3JpemVkIGh1bWFuIHN1cHBseSBvZmZsaW5lIGV2aWRlbmNlLiAqKlN0b3JhZ2UgJiBSZXRlbnRpb24qKjogR292ZXJucyBpbXBvcnRlZCBIQVJzIHVuZGVyIGBTY3JhcFN0b3JhZ2VQb3J0VjFgICsgYHJldGVudGlvbl9kYXlzYC4gfAo=",
@@ -2385,9 +2385,9 @@
       "title": "Portée envisagée pour le réemploi des recettes",
       "mediaType": "text/plain",
       "origin": {
-        "repo": "graphify",
+        "repo": "engram",
         "revision": "étude locale, sources datées du dossier au 30/11/2026",
-        "path": ".graphify/scratch/design/scrap-mission/rae-study/RESEARCH-rae-carbon.md"
+        "path": ".engram/scratch/design/scrap-mission/rae-study/RESEARCH-rae-carbon.md"
       },
       "encoding": "base64",
       "data": "IyMjIE9wZW4gUXVlc3Rpb25zIFJlcXVpcmluZyBPd25lciBEZWNpc2lvbgoKMS4gKipRMSDigJQgU2NvcGUgb2YgYEVuZHBvaW50UmVjaXBlVjFgIHJldXNlIGFjcm9zcyByZWdpc3RyeSBJRHMgKFBlci1JRCB2cyBQZXItRG9tYWluL1BsYXRmb3JtIFJlZ2lzdHJ5KSoqOgogICAtICpDb250ZXh0ICYgU3Rha2VzOiogSW4gdGhlIDEsNzA1LVVSTCBjZW5zdXMsIG11bHRpcGxlIG9yZ2FuaXphdGlvbnMgbWF5IHNoYXJlIGEgcmVnaXN0cmFibGUgZG9tYWluIG9yIFNhYVMvQ01TIHBhdHRlcm4gKGUuZy4sIFdvcmRQcmVzcyBgL3dwLWpzb24vYCwgQXNoYnksIEFyY0dJUywgbXVuaWNpcGFsIHBvcnRhbHMpLiBSZXVzaW5nIGEgdmVyaWZpZWQgYEVuZHBvaW50UmVjaXBlVjFgIGFjcm9zcyBJRHMgb24gdGhlIHNhbWUgZG9tYWluL3BhdHRlcm4gY3V0cyBDRFAgYnJvd3NlciBydW5zIGFuZCBgZW5kcG9pbnRfc3ludGhlc2l6ZXJgIExMTSBjYWxscyBmcm9tICRPKE5fe1x0ZXh0e0pTIHNpdGVzfX0pJCB0byAkTyhOX3tcdGV4dHtkaXN0aW5jdCBwbGF0Zm9ybXN9fSkkLgogICAtICpEZWNpc2lvbiBuZWVkZWQ6KiBTaG91bGQgdmVyaWZpZWQgYEVuZHBvaW50UmVjaXBlVjFgIGFydGlmYWN0cyBpbiBgU2NyYXBTdG9yYWdlUG9ydFYxYCBiZSBzY29wZWQgc3RyaWN0bHkgcGVyIGAod29ya3NwYWNlLCByZWdpc3RyYWJsZV9kb21haW4pYCwgb3IgbWF5IEVuZ3JhbSBhbHNvIG1hdGNoIGNyb3NzLWRvbWFpbiBzdHJ1Y3R1cmFsIENNUyByZWNpcGVzIChlLmcuLCBgL3dwLWpzb24vd3AvdjIvLi4uYCkgd2hlbiB2ZXJpZmllZCBieSBwbGFpbi1IVFRQIHJlcGxheSBvbiB0aGUgdGFyZ2V0IGRvbWFpbj8K",
@@ -3085,9 +3085,9 @@
       "title": "Risques documentés dans reverse-api-engineer",
       "mediaType": "text/plain",
       "origin": {
-        "repo": "graphify",
+        "repo": "engram",
         "revision": "étude locale, sources datées du dossier au 30/11/2026",
-        "path": ".graphify/scratch/design/scrap-mission/rae-study/RESEARCH-rae-fable.md"
+        "path": ".engram/scratch/design/scrap-mission/rae-study/RESEARCH-rae-fable.md"
       },
       "encoding": "base64",
       "data": "fCBOb3QgdGFrZW4gfCBXaGVyZSBpdCBpcyBpbiByYWUgfCBXaHkgbm90LCBmb3IgZW5ncmFtIHwKfC0tLXwtLS18LS0tfAp8IFB5dGhvbiwgaW4gYW55IGZvcm0gfCB3aG9sZSBwYWNrYWdlIChgcHlwcm9qZWN0LnRvbWw6NmApIHwgT3duZXIgcnVsZTogemVybyBQeXRob24sIG5vIG5ldyB1bnZhbGlkYXRlZCBpbWFnZSB8CnwgSGFyZGNvZGluZyBjYXB0dXJlZCBjcmVkZW50aWFscyBpbnRvIHRoZSBhcnRlZmFjdCB8IGBwcm9tcHRzL2VuZ2luZWVyL3N5c3RlbS5tZDozYCwgYHByb21wdHMvYXV0by9zeXN0ZW0ubWQ6OGAsIGBwcm9tcHRzL3BhcnRpYWxzL19sYW5ndWFnZV9weXRob24ubWQ6OC0xM2AgfCBBIHJlY2lwZSBpcyDigJxoZWFkZXJzIG1pbnVzIHNlY3JldHPigJ07IG9uZSB0aGF0IG5lZWRzIGEgc2Vzc2lvbiBpcyByZWplY3RlZCAoUjQpIHwKfCBEcml2aW5nIHRoZSB1c2Vy4oCZcyBvd24gbG9nZ2VkLWluIENocm9tZSB8IGRlZmF1bHQgcHJvdmlkZXIgKGBjb25maWcucHk6MTVgLCBgcHJvbXB0cy9hdXRvL3VzZXJfY2hyb21lX21jcC5tZDo5LDM2YCwgYGNsaS5weToxMTA0LTExMTBgKSB8IEVuZ3JhbSBob2xkcyBubyBjcmVkZW50aWFsOyBpc29sYXRlZCBjb250ZXh0IG9ubHkgKFI4KSB8CnwgU2VuZGluZyB0aGUgcmF3IEhBUiwgY29va2llcyBpbmNsdWRlZCwgdG8gYSBtb2RlbCB8IGBtYW51YWwubWR4OjcxLTc0YCwgYHByb21wdHMvZW5naW5lZXIvdXNlci5tZDoxLTRgIHwgVGhlIHNjb3V0IHNlZXMgYSByZWRhY3RlZCwgYm91bmRlZCBkaWdlc3QgKFI3KSB8CnwgU3RlYWx0aCBhbmQgaWRlbnRpdHkgc3Bvb2ZpbmcgfCBgYnJvd3Nlci5weTozMi0zOGAsIGBicm93c2VyLnB5OjQwLTE2NmAsIGBicm93c2VyLnB5OjQwMC00MTNgIHwgRW5ncmFtIG5hdmlnYXRlcyBhcyBhIGRlY2xhcmVkIEFJIGFnZW50IFtTUEVDOjk4XSB8CnwgVExTIC8gSFRUUDIgZmluZ2VycHJpbnQgY2xvYWtpbmcgfCBgcHJvbXB0cy9hdXRvL3N5c3RlbS5tZDoxMGAsIGBfbGFuZ3VhZ2VfcHl0aG9uLm1kOjE1LTE4YCB8IFRlcm1zLW9mLXNlcnZpY2UgZXZhc2lvbjsgYSBjaGFsbGVuZ2UgZW5kcyB0aGUgSUQgW1NQRUM6MTAxXSB8CnwgTm8gcm9ib3RzIGhhbmRsaW5nLCBubyByYXRlIGxpbWl0IHwgYWJzZW50IGluIGZpbGVzIHJlYWQ7IG9uZSBza2lsbCBsaW5lIChgU0tJTEwubWQ6MTE2YCkgfCByb2JvdHMgYnkgZGVmYXVsdCB3aXRoIGxvZ2dlZCBvdmVycmlkZSwgcGVyLWhvc3QgcmF0ZSBbU1BFQzo5OC05OV0gfAp8IEFuIGFnZW50IHdpdGggZnVsbCBwZXJtaXNzaW9ucyBleGVjdXRpbmcgbW9kZWwtd3JpdHRlbiBjb2RlIG9uIHRoZSBob3N0IHwgYGF1dG9fZW5naW5lZXIucHk6MjY4LDI4NWAsIGBlbmdpbmVlci5weTo5NC05NWAsIGBSRUFETUUubWQ6MjA3YCB8IEFnZW50cyBoYXZlIG5vIHRvb2xzOyBub3RoaW5nIGdlbmVyYXRlZCBpcyBleGVjdXRlZCBbU1BFQzoxNTNdIHwKfCBWZXJpZmljYXRpb24gYnkgdGhlIGFnZW504oCZcyBvd24gZGVjbGFyYXRpb24gfCBgdmVyaWZpY2F0aW9uX21jcC5weToxNS0yMCw1My01N2AsIGBzY3JpcHRlZC11c2FnZS5tZHg6NDktNTNgIHwgRW5naW5lLXNpZGUgcmVwbGF5IGFuZCBxdW90ZSBjaGVja3MgKFI1KSB8Cg==",
@@ -3099,7 +3099,7 @@
       "title": "Engram conserve les copies et qualifie la page vide",
       "mediaType": "text/plain",
       "origin": {
-        "repo": "graphify",
+        "repo": "engram",
         "revision": "8768d3b19742b493fb64e44c34b6fd78b95f4373",
         "path": "src/scrap/capture.ts"
       },
@@ -3113,7 +3113,7 @@
       "title": "Engram rattache une citation à sa copie",
       "mediaType": "text/plain",
       "origin": {
-        "repo": "graphify",
+        "repo": "engram",
         "revision": "8768d3b19742b493fb64e44c34b6fd78b95f4373",
         "path": "src/scrap/extract.ts"
       },
@@ -3127,7 +3127,7 @@
       "title": "Choix du siège de modèle dans le collecteur",
       "mediaType": "text/plain",
       "origin": {
-        "repo": "graphify",
+        "repo": "engram",
         "revision": "8768d3b19742b493fb64e44c34b6fd78b95f4373",
         "path": "src/scrap/extract.ts"
       },
@@ -3141,7 +3141,7 @@
       "title": "Port mémoire, conservation et admission",
       "mediaType": "text/plain",
       "origin": {
-        "repo": "graphify",
+        "repo": "engram",
         "revision": "8768d3b19742b493fb64e44c34b6fd78b95f4373",
         "path": "src/memory-substrate/index.ts"
       },
@@ -3155,7 +3155,7 @@
       "title": "Interfaces de lecture et d’écriture pour les agents",
       "mediaType": "text/plain",
       "origin": {
-        "repo": "graphify",
+        "repo": "engram",
         "revision": "8768d3b19742b493fb64e44c34b6fd78b95f4373",
         "path": "src/memory-tools/index.ts"
       },

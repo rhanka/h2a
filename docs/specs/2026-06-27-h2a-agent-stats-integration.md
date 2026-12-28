@@ -8,7 +8,7 @@ already decided in `../codex-claude/segmentation/`.
 
 Read-only sources this session: `agent-stats` (README/plan/CHANGELOG/package.json + `packages/`),
 `codex-claude` (`strategy-token-economy.md`, `segmentation/synthese.md` + `plan.md`, `cliproxy/`),
-npm registry, and `graphify` (real downstream).
+npm registry, and `engram` (real downstream).
 
 ---
 
@@ -31,8 +31,8 @@ it reads on-disk vendor session folders (`~/.claude/projects`, `~/.codex/session
 
 **Published / used?** **Yes, and it has a real consumer.** `@sentropic/agent-stats` and
 `@sentropic/agent-stats-core` are on npm (latest **0.2.0**; local repo at **0.3.0**, web not published).
-**`graphify` depends on `@sentropic/agent-stats-core` as an OPTIONAL peer dependency** (`^0.3.0`,
-`src/conversations.ts`, shipped via graphify PR #173) — the `conversations` connector decided in
+**`engram` depends on `@sentropic/agent-stats-core` as an OPTIONAL peer dependency** (`^0.3.0`,
+`src/conversations.ts`, shipped via engram PR #173) — the `conversations` connector decided in
 segmentation. So agent-stats is **not a toy**: it is a shipped lib with a downstream contract.
 
 **What the codex-claude artifacts add (the "complementary elements").**
@@ -41,9 +41,9 @@ segmentation. So agent-stats is **not a toy**: it is a shipped lib with a downst
   CLIProxyAPI OAuth-wrapping judged structurally fragile; Anthropic/OpenAI postures). This is the
   **analytics methodology + the governance signals** behind agent-stats' cost/quota/anomaly layer —
   in particular *quota-wall* and *runaway-parent-thread* detection.
-- **`segmentation/`** — the **decided architecture** (2026-06-07, double-consensus): graphify = the
+- **`segmentation/`** — the **decided architecture** (2026-06-07, double-consensus): engram = the
   only graph engine; **agent-stats inverted to "shared normalization lib + analytics + publication"**;
-  the conversations→graph projection lives in graphify (not agent-stats, not h2a); stp owns the
+  the conversations→graph projection lives in engram (not agent-stats, not h2a); stp owns the
   `AnalysisSurface` manifest; **AgenticWork is split: Observation ≠ Identity (h2a)**.
 - **`cliproxy/`** — a *vendored third-party binary* (CLIProxyAPI 7.0.0) used only as a measurement
   substrate for the OAuth-bypass economy. **Not a product to absorb anywhere**; token-economy doc rates
@@ -52,11 +52,11 @@ segmentation. So agent-stats is **not a toy**: it is a shipped lib with a downst
 ## 2. Integration model — ADDITIVE (federated), not ABSORBED
 
 `h2a` absorbs CLIs whose domain *is* coordination plumbing (`remote`→`agent`, `track`, `harness`).
-`agent-stats` is **not** that domain. Recommendation: **ADDITIVE / federated — like graphify and
+`agent-stats` is **not** that domain. Recommendation: **ADDITIVE / federated — like engram and
 design, not like track/remote.** `agent-stats` keeps its own CLI, repo, and release cadence; `h2a`
 does **not** vendor it. Rationale:
 
-1. **It is published + has a live downstream contract** (graphify's optional peer dep). Folding it into
+1. **It is published + has a live downstream contract** (engram's optional peer dep). Folding it into
    h2a would break a federated seam that already ships.
 2. **Segmentation already assigned it a separate role** — "shared normalization lib + analytics +
    publication", explicitly *not* a graph engine and *not* coordination. Absorbing it re-merges the
@@ -68,7 +68,7 @@ does **not** vendor it. Rationale:
    observation/telemetry over disk artifacts. Different sources of truth → no merge.
 
 **So "h2a reprend des éléments complémentaires" ≠ absorb.** It means h2a may **consume** agent-stats-core
-(read-only, optional dep, the graphify pattern) to *annotate its own agent instances* with measured usage,
+(read-only, optional dep, the engram pattern) to *annotate its own agent instances* with measured usage,
 and may consume the token-economy *signals* to gate coordination decisions. The lib flows **into** h2a;
 the analytics product stays standalone.
 
@@ -96,9 +96,9 @@ time-series tokens/cost/quota roll-up. Bare `h2a stats` may exist *only* as a de
 
 | Element | Home | Note |
 |---|---|---|
-| Parsers + `SessionEvent` schema + cleanser | **`agent-stats-core`** (shared lib) | Already consumed by graphify; h2a may add the same optional dep. |
-| Conversations → graph projection | **graphify** (`conversations` connector) | Decided; shipped (PR #173). Not h2a. |
-| Dashboard / surface viewer | **stp `AnalysisSurface`** (= `agent-stats-web`) | stp owns the surface manifest; viewer embeds graphify's HTML export. |
+| Parsers + `SessionEvent` schema + cleanser | **`agent-stats-core`** (shared lib) | Already consumed by engram; h2a may add the same optional dep. |
+| Conversations → graph projection | **engram** (`conversations` connector) | Decided; shipped (PR #173). Not h2a. |
+| Dashboard / surface viewer | **stp `AnalysisSurface`** (= `agent-stats-web`) | stp owns the surface manifest; viewer embeds engram's HTML export. |
 | Cost rate-card / quota / anomaly **measurement** | **agent-stats-core** | The honest-measurement methodology from `strategy-token-economy.md`. |
 | Governance **use** of usage signals (quota-aware wake / reap / conductor election) | **h2a capability** consuming agent-stats-core read-only | The genuine "h2a reprend" — quota-wall + runaway-parent-thread become liveness/health gates for the conductor/drumbeat (cf. h2a-governance vision: h2a = gatekeeper of wakes). |
 | Multi-account / OAuth-proxy economy (`cliproxy`) | **sentropic llm-mesh / gateway** (research stays in codex-claude) | Measured *by* agent-stats; never owned by h2a. Token-economy doc: non-strategic. |
@@ -111,7 +111,7 @@ hold:
 - `agent-stats` stays a *pure observation tool over on-disk session folders*; it must **never** depend on
   h2a presence/bus/identity. Its input is the filesystem, not the coordination plane.
 - If h2a annotates instances with stats, **h2a imports agent-stats-core** (optional dep, lazy `await import`,
-  `external` in bundling) — exactly graphify's proven pattern — **never the reverse**.
+  `external` in bundling) — exactly engram's proven pattern — **never the reverse**.
 - The instance→session mapping (h2a instance id → vendor `sessionId`/conversation UUID) lives in **h2a**,
   derived from data h2a already holds; agent-stats receives an opaque id, not an h2a type. No shared TS types
   across the seam (segmentation rule: couplings are process-/lib-level only).
@@ -119,7 +119,7 @@ hold:
 ## 6. Questions for the agent-stats owner (rhanka)
 
 1. **Schema-contract stability.** Can h2a treat `agent-stats-core`'s `SessionEvent`/aggregation API as a
-   stable optional-peer contract (as graphify does), or wait for the mooted neutral rename
+   stable optional-peer contract (as engram does), or wait for the mooted neutral rename
    `@sentropic/agent-transcripts`?
 2. **Per-instance query.** Is there (or can there be) a session-scoped lookup keyed by `sessionId` /
    provider conversation UUID, so h2a can map *one launched instance* → its measured usage? (h2a's identity
@@ -127,11 +127,11 @@ hold:
 3. **Quota-wall as a consumable signal.** Should the Codex 5h/7d ≥95% rate-limit peak and the
    runaway-parent-thread pattern be first-class anomalies h2a's conductor can read to gate wakes/reaping —
    and where does the rate-limit window data live in the schema?
-4. **Publish cadence.** npm latest is 0.2.0 while graphify pins `^0.3.0` (unpublished) and web is not
+4. **Publish cadence.** npm latest is 0.2.0 while engram pins `^0.3.0` (unpublished) and web is not
    published. Confirm release cadence + web publication before h2a or the stp surface takes a hard dep.
 5. **Rate-card ownership.** Does `rate-card.ts` stay in agent-stats, or move to a shared sentropic pricing
    lib also used by llm-mesh/gateway (the cliproxy/multi-account economy)?
-6. **Federation reconciliation.** Confirm `agent-stats` stays `stp agent-stats` (peer of graphify) and is
+6. **Federation reconciliation.** Confirm `agent-stats` stays `stp agent-stats` (peer of engram) and is
    *not* on the absorb-into-`h2a` list of the unified-syntax doc.
 
 ---
@@ -139,7 +139,7 @@ hold:
 ### Evidence
 - `agent-stats/README.md`, `plan.md`, `CHANGELOG.md`, `package.json`, `packages/{core,cli,web}` — product + surface.
 - npm: `@sentropic/agent-stats(-core)@0.2.0` published; `-web` 404 (unpublished).
-- `graphify/package.json` (optional peer `@sentropic/agent-stats-core ^0.3.0`) + `graphify/src/conversations.ts` — real downstream.
-- `codex-claude/segmentation/{synthese,plan}.md` — the decided boundary (agent-stats = lib+analytics+publication; graphify = graph; stp = surface).
+- `engram/package.json` (optional peer `@sentropic/agent-stats-core ^0.3.0`) + `engram/src/conversations.ts` — real downstream.
+- `codex-claude/segmentation/{synthese,plan}.md` — the decided boundary (agent-stats = lib+analytics+publication; engram = graph; stp = surface).
 - `codex-claude/strategy-token-economy.md` — measured methodology + governance signals; `cliproxy/` = vendored CLIProxyAPI binary (non-strategic).
 - Anti-cycle: grep confirms no h2a/a2a-cli import in agent-stats/codex-claude code.

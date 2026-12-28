@@ -233,7 +233,7 @@ WP4 · Governance & RACI       63%    [12.1] EVO-9 remaining — VALEUR / ATTENT
                                      [12.2] Specify host capability contract and gap states
                                      ↳ extrait : Define evidence levels, capability states, non-equivalence
                                      rules, and publication gates for…
-                                     [12.3] Activity-growth suggestion ladder (graphify/track/harness)
+                                     [12.3] Activity-growth suggestion ladder (engram/track/harness)
 
 WP6 · Identity, auth & NHI    80%    [13.1] EVO-5 NHI control work from nhi.md gaps                             spec              non instruite
 
@@ -372,7 +372,7 @@ commande : track report --resolve <handle>
 11.2	01KX9FPSTFJF5PSP6W3R1BWWQX	Committable tooling: consensus-review + track-trace scripts
 12.1	01KTQC2JDS7NYSZEQ4VQHF50NK	EVO-9 remaining — VALEUR / ATTENTION / MUTUALISATION
 12.2	01KY7CAZ119CZ3Y7K9VA7DX1M2	Specify host capability contract and gap states
-12.3	01KTQC2GSSXZXK7FWATW6MX5DV	Activity-growth suggestion ladder (graphify/track/harness)
+12.3	01KTQC2GSSXZXK7FWATW6MX5DV	Activity-growth suggestion ladder (engram/track/harness)
 13.1	01KTQC2JBZ9VFEXMQH7QYS2MYC	EVO-5 NHI control work from nhi.md gaps
 14.1	01KTQC2JK2Y3T7R8GQ6EQNHSJ5	EVO-12 gateway broker — deploy + go-live (client seeded by sentropic)
 15.1	01KWVNYNHVJGA8CCW566PG4WMH	x9 — Lancer notre propre CLI / gateway broker conçu avec architecte

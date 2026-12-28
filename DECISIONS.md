@@ -897,7 +897,7 @@ A second test demonstrates robustness on **ungraceful** termination: Codex is ki
 | `keys generate --instance <id> [--out] [--root]` | `action` | `0,1,3` | Generates an ed25519 pair (PKCS#8 PEM private mode `0600`, SPKI PEM public), names files from the instance id with `:` and `/` replaced. |
 | `install-skills --host claude [--scope] [--force]` | `action` | `0,1,2,3` | Copies the bundle `packages/h2a-cli/skills/` to `~/.claude/skills/` (`--scope user`, default) or `<cwd>/.claude/skills/` (`--scope project`). Idempotent: existing files are skipped unless `--force`. V1 scope: Claude only (Codex/Gemini have other conventions, see gap below). |
 
-### Brick 2 — Claude skills (graphify model)
+### Brick 2 — Claude skills (engram model)
 
 Three SKILL.md files shipped in the package distribution:
 
@@ -913,7 +913,7 @@ The `files` field of `package.json` now includes `"skills"` so `npm publish` car
 
 **Decision (machine status)**: `H2A_CLI_VERB_CONTRACTS` extended by 5 entries (append-only). `cli-contract.test.js` is updated with the new verbs; the happy-path test uses `--scope project` on `install-skills` to stay hermetic. The host compatibility matrix explicitly mentions that the skill bundle is shipped for Claude, deferred for Codex/Gemini.
 
-**Why**: (a) the "agent CLI cooperates with another agent CLI" promise cannot be verified without an ergonomics layer above the MCP primitives — DEC-050..053 laid down the primitives, DEC-054 lays down the orchestration; (b) the graphify skill model is already familiar to Claude Code users and well integrated in the UI; (c) generating keys is a real friction point — `keys generate` closes that gap without introducing a keyring; (d) `doctor` makes the system state diagnosable without inspecting the filesystem; (e) `--scope project` for `install-skills` enables repo-local usage without touching `~/.claude` (useful for projects that want to version their skills).
+**Why**: (a) the "agent CLI cooperates with another agent CLI" promise cannot be verified without an ergonomics layer above the MCP primitives — DEC-050..053 laid down the primitives, DEC-054 lays down the orchestration; (b) the engram skill model is already familiar to Claude Code users and well integrated in the UI; (c) generating keys is a real friction point — `keys generate` closes that gap without introducing a keyring; (d) `doctor` makes the system state diagnosable without inspecting the filesystem; (e) `--scope project` for `install-skills` enables repo-local usage without touching `~/.claude` (useful for projects that want to version their skills).
 
 **Consequence**: (a) a new user moves from "install + compose 13 tools" to "5 readable commands" to bootstrap; (b) `cli-contract.test.js` covers all 28 verbs; (c) Codex and Gemini stay without skills in 0.1.17 — DEC-055 or similar will cover their skill conventions once better understood; (d) the tutorial makes the V1/V2 delta visible without fuzz; (e) a patch release `0.1.17` can follow.
 
@@ -933,7 +933,7 @@ The `files` field of `package.json` now includes `"skills"` so `npm publish` car
 Two internal helpers added to `packages/h2a-cli/src/cli.ts`:
 
 - `parseSkill(raw)` — extracts `{ name, description, body }` from the minimal YAML frontmatter of SKILL.md. Tolerates multiline values via simple indentation. Refuses a frontmatter without `name` or `description`.
-- `renderSkillAsGeminiToml(skill)` — produces a TOML file with `description = "..."` and `prompt = '''<header>\n<body>'''`. The header `You are the <name> custom command for Gemini CLI.` is aligned with the observed convention (cf. graphify.toml).
+- `renderSkillAsGeminiToml(skill)` — produces a TOML file with `description = "..."` and `prompt = '''<header>\n<body>'''`. The header `You are the <name> custom command for Gemini CLI.` is aligned with the observed convention (cf. engram.toml).
 
 The dispatcher `targetSpecFor(host, cwd)` encapsulates per-host the user/project path, the target file extension, and the write function.
 
@@ -971,12 +971,12 @@ The dispatcher `targetSpecFor(host, cwd)` encapsulates per-host the user/project
 
 **Consequence**: (a) no implementation slice follows DEC-056 directly — the user first picks the 4 open questions; (b) a DEC-057+ may deliver the chosen scenario (likely A) with sidecar manifest + identity contract; (c) the cross-CLI tutorial now mentions this document as the reference for the k8s context.
 
-## DEC-057 — Single `h2a` skill with subcommands (full graphify alignment)
-**Date**: 2026-05-23. **Refers**: DEC-054, DEC-055, INTENTION (Claude+Codex+Gemini), reference pattern `~/.claude/skills/graphify/SKILL.md`.
+## DEC-057 — Single `h2a` skill with subcommands (full engram alignment)
+**Date**: 2026-05-23. **Refers**: DEC-054, DEC-055, INTENTION (Claude+Codex+Gemini), reference pattern `~/.claude/skills/engram/SKILL.md`.
 
-**Context**: DEC-054 and DEC-055 shipped three distinct skills `h2a-connect`, `h2a-discover`, `h2a-send` with three hyphenated slash commands. Inspection of the reference file `~/.gemini/commands/graphify.toml` (cited by the user as early as DEC-054) shows graphify exposes **a single** slash command `/graphify` and routes subcommands (`/graphify summary`, `/graphify query "..."`, `/graphify path "A" "B"`, …) **inside** the skill. The h2a pattern was therefore only half-applied. Correction requested by the user on 2026-05-23.
+**Context**: DEC-054 and DEC-055 shipped three distinct skills `h2a-connect`, `h2a-discover`, `h2a-send` with three hyphenated slash commands. Inspection of the reference file `~/.gemini/commands/engram.toml` (cited by the user as early as DEC-054) shows engram exposes **a single** slash command `/engram` and routes subcommands (`/engram summary`, `/engram query "..."`, `/engram path "A" "B"`, …) **inside** the skill. The h2a pattern was therefore only half-applied. Correction requested by the user on 2026-05-23.
 
-**Decision**: consolidate the three files `h2a-connect/SKILL.md`, `h2a-discover/SKILL.md`, `h2a-send/SKILL.md` into a single `packages/h2a-cli/skills/h2a/SKILL.md`. The new skill embeds a subcommand router (graphify-style) covering:
+**Decision**: consolidate the three files `h2a-connect/SKILL.md`, `h2a-discover/SKILL.md`, `h2a-send/SKILL.md` into a single `packages/h2a-cli/skills/h2a/SKILL.md`. The new skill embeds a subcommand router (engram-style) covering:
 
 ```
 /h2a                         → status (alias)
@@ -1002,7 +1002,7 @@ The consolidated skill adds two subcommands the previous version did not expose:
 
 **Decision (machine status)**: no change to the CLI contract or to the MCP tool count. The description of `H2A_CLI_VERB_CONTRACTS["install-skills"]` stays valid. The 6 pre-existing host tests (claude/codex/gemini × install/skip/force) are updated to verify the single produced file; three new tests verify legacy pruning on the three hosts.
 
-**Why**: (a) follow the reference convention (`graphify`) **fully** rather than half-way — the user explicitly named the gap ("can't it be /h2a connect /h2a negotiate rather than hyphen things?"); (b) a single namespace eases discovery (tab-completion `/h2a `, `/h2a help`); (c) one source file = no drift between subcommands (versions, frontmatter, etc.); (d) the migration prune prevents 0.1.17/0.1.18 users from ending up with a legacy+consolidated mix that would confuse them.
+**Why**: (a) follow the reference convention (`engram`) **fully** rather than half-way — the user explicitly named the gap ("can't it be /h2a connect /h2a negotiate rather than hyphen things?"); (b) a single namespace eases discovery (tab-completion `/h2a `, `/h2a help`); (c) one source file = no drift between subcommands (versions, frontmatter, etc.); (d) the migration prune prevents 0.1.17/0.1.18 users from ending up with a legacy+consolidated mix that would confuse them.
 
 **Consequence**: (a) the skill surface shrinks (1 entry per host instead of 3); (b) two major capabilities (`receive`, `negotiate`) are now accessible via slash command; (c) users on the last 2 versions just need to re-run `h2a install-skills --host <h>`; (d) a patch release `0.1.19` can follow.
 

@@ -18,7 +18,7 @@ merged.
 
 | # | Question | Selected option | Option key |
 |---|---|---|---|
-| D8 | Jusqu'où graphify porte-t-il à la fois la mémoire d'archive et la capture vivante ? | Un seul substrat : graphify devient aussi le puits vivant | `graphify-substrat-unique` |
+| D8 | Jusqu'où engram porte-t-il à la fois la mémoire d'archive et la capture vivante ? | Un seul substrat : engram devient aussi le puits vivant | `engram-substrat-unique` |
 | D9 | Un même graphe à la fois typé par une ontologie et bi-temporel | Construire la reconciliation d'assertion | `detecteur-assertions` |
 | D10 | Qu'est-ce qui déclenche une écriture en mémoire longue ? | Compte de tours, ou silence debounce | `compte-de-tours` |
 | D11 | Statut d'une mémoire capturée mais pas encore revue | Garder la porte binaire, mais reduire ce qui atteint l humain | `reduire-la-surface` |
@@ -27,11 +27,11 @@ merged.
 
 ### Notes (verbatim)
 
-**D8** — "graphify doit pouvoir continuer a jouer le role qu'elle joue aujourd'hui + le role de memoire vivante selon le contexte d'utilisation."
+**D8** — "engram doit pouvoir continuer a jouer le role qu'elle joue aujourd'hui + le role de memoire vivante selon le contexte d'utilisation."
 
-**D9** — "in claro: on va adopter ontologie + bi temporalite avec contradiction, comme graphifi, mais dans graphify, et graphify sera couche vivante version a froid."
+**D9** — "in claro: on va adopter ontologie + bi temporalite avec contradiction, comme graphifi, mais dans engram, et engram sera couche vivante version a froid."
 
-**D10** — "Je n'ai pas de conviction, j'ai choisi ce qui me semblait le plus evident. Mais ca pose des questions sur les \"/rewind\" par exemple. et sur l'articulation avec le commit. Dans ce mode, il faudra probablement preconiser de ne plus commiter le graph avec le repo, ou bien changer le mode de commit. J'aime bien quand meme avoir la memoire commitee, mais on risque d'avoir plusieurs roles d'agents avec des memoires distinctes (cf les roles dans sentropic: architect, conductor, llm-mesh, cowork, sentropic-chat, sentropic-app etc). dans ce cas si on commit il faut avoir les mecanismes de reconciliation live vs commit + potentielle mutualisation de memoire inter-agents (une couche h2a par dessus graphify)"
+**D10** — "Je n'ai pas de conviction, j'ai choisi ce qui me semblait le plus evident. Mais ca pose des questions sur les \"/rewind\" par exemple. et sur l'articulation avec le commit. Dans ce mode, il faudra probablement preconiser de ne plus commiter le graph avec le repo, ou bien changer le mode de commit. J'aime bien quand meme avoir la memoire commitee, mais on risque d'avoir plusieurs roles d'agents avec des memoires distinctes (cf les roles dans sentropic: architect, conductor, llm-mesh, cowork, sentropic-chat, sentropic-app etc). dans ce cas si on commit il faut avoir les mecanismes de reconciliation live vs commit + potentielle mutualisation de memoire inter-agents (une couche h2a par dessus engram)"
 
 **D11** — "utiliser le principe de double consensus. avec des agents de haut grade (consenus 5.6 terra xhigh, opus 5 xhigh suffisant)"
 
@@ -46,15 +46,15 @@ merged.
 These are additions to the historical D1–D7 record, not edits to it. A reader or replay must keep
 the original note and this amendment together.
 
-**D2** — "Il faudra mener la correction a la contradiction identifiee dans graphify"
+**D2** — "Il faudra mener la correction a la contradiction identifiee dans engram"
 
-**D3** — "inspire toi des meilleurs mecanismes qu on implementera dans graphify. il est important de confier l etude et le dossier de decision integral a graphify pour qu il dispose du meme point de depart"
+**D3** — "inspire toi des meilleurs mecanismes qu on implementera dans engram. il est important de confier l etude et le dossier de decision integral a engram pour qu il dispose du meme point de depart"
 
-**D4** — "il faut ajouter un algo de reconciliation d assertion a graphify c est parfaitement ce que je souhaitait lire. S inspirer de graphifi / cognee et donner ces elments d analyse a graphify"
+**D4** — "il faut ajouter un algo de reconciliation d assertion a engram c est parfaitement ce que je souhaitait lire. S inspirer de graphifi / cognee et donner ces elments d analyse a engram"
 
 **D5** — "update note v2: si le backend db n est pas encore en rw il faut demander la completion pour les besoin de la memoire / knowledge"
 
-**D6** — "pour les limites en max graph bytes de graphify: il faut probablement lever une etude d options pour lever cette limite quand on ira a la specification avec graphify"
+**D6** — "pour les limites en max graph bytes de engram: il faut probablement lever une etude d options pour lever cette limite quand on ira a la specification avec engram"
 
 ## Deliberately open
 

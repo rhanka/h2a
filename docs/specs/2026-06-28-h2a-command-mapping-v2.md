@@ -12,7 +12,7 @@
 
 ## 8 modules R6
 
-`h2a-cli` (UX seule) · `@sentropic/h2a-core` (SERVER) · `@sentropic/relay` (RELAY) · `@sentropic/runtime` (EXEC — ExecBackend local/container/pod) · `@sentropic/llm-gateway` (GATEWAY) · `@sentropic/llm-mesh` (MESH) · `@sentropic/hosts` (HostAdapter) · `@sentropic/loop` (LOOP). Hors périmètre mais cibles de module : **track** (lib record-only) · **additif** (design/graphify/agent-stats).
+`h2a-cli` (UX seule) · `@sentropic/h2a-core` (SERVER) · `@sentropic/relay` (RELAY) · `@sentropic/runtime` (EXEC — ExecBackend local/container/pod) · `@sentropic/llm-gateway` (GATEWAY) · `@sentropic/llm-mesh` (MESH) · `@sentropic/hosts` (HostAdapter) · `@sentropic/loop` (LOOP). Hors périmètre mais cibles de module : **track** (lib record-only) · **additif** (design/engram/agent-stats).
 
 ## Règles de ciblage appliquées (v2)
 
@@ -305,7 +305,7 @@
 
 ---
 
-## 5. `additifs` → unifié — 24 commandes (source : `design · graphify · agent-stats`)
+## 5. `additifs` → unifié — 24 commandes (source : `design · engram · agent-stats`)
 
 ### design (@sentropic/design-system-skills) → h2a design
 
@@ -323,16 +323,16 @@
 | `ds-theme-clone (skill)` | `h2a design theme clone <id>` | `additif` | claude: ds-theme-clone | — | namespacé |
 | `embeddable-view (pkg)` | `h2a design views` | `additif` | — | — | namespacé |
 
-### knowledge (graphify) → h2a knowledge
+### knowledge (engram) → h2a knowledge
 
 | Commande existante | Cible h2a (alias court) | Module R6 | per-host | hermes | Statut |
 |---|---|---|---|---|---|
-| `graphify . build (--update/--mode deep)` | `h2a knowledge ingest <path>` | `additif` | — | — | namespacé |
-| `graphify query (path/explain/summary)` | `h2a knowledge query <q>` | `additif` | — | — | namespacé |
-| `graphify serve/watch/clone/merge-graphs` | `h2a knowledge graph` | `additif` | — | — | namespacé |
-| `graphify profile / ontology` | `h2a knowledge ontology` | `additif` | — | — | namespacé |
-| `graphify studio export` | `h2a knowledge export` | `additif` | — | — | namespacé |
-| `graphify agent-stats {sync,sessions,wp}` | `h2a knowledge agents` | `additif` | — | — | namespacé |
+| `engram . build (--update/--mode deep)` | `h2a knowledge ingest <path>` | `additif` | — | — | namespacé |
+| `engram query (path/explain/summary)` | `h2a knowledge query <q>` | `additif` | — | — | namespacé |
+| `engram serve/watch/clone/merge-graphs` | `h2a knowledge graph` | `additif` | — | — | namespacé |
+| `engram profile / ontology` | `h2a knowledge ontology` | `additif` | — | — | namespacé |
+| `engram studio export` | `h2a knowledge export` | `additif` | — | — | namespacé |
+| `engram agent-stats {sync,sessions,wp}` | `h2a knowledge agents` | `additif` | — | — | namespacé |
 
 ### agent-stats (@sentropic/agent-stats) → h2a agent stats
 

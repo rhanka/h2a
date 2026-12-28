@@ -1,7 +1,7 @@
 # Mode de travail — conduite multi-repo à haute coordination
 
 Owner : Fabien Antoine. Ancré 2026-07-31. Porté par le conducteur h2a (cond, WP4),
-propagé aux conducteurs graphify (gr-conductor) et sentropic. **Ce mode s'applique
+propagé aux conducteurs engram (gr-conductor) et sentropic. **Ce mode s'applique
 aux trois repos.** Il coexiste avec un mode plus simple pour les gros repos hors
 haute-coordination — celui-ci est pour le travail multi-gros-repo fortement coordonné.
 
@@ -49,11 +49,11 @@ haute-coordination — celui-ci est pour le travail multi-gros-repo fortement co
 - **Intra-repo par défaut.** La collab **extra-repo doit être explicitement demandée** — via une **option du plugin h2a** pour les envois inbox message inter-repo. Pas de routage extra-repo implicite (cause du routage foireux : plusieurs architects).
 
 ## Coordination des conducteurs
-- **cond coordonne** les conducteurs graphify et sentropic. **Même mode** (version CLI + décision centralisée par conducteur + focus SPA sur artefact), **aligné sur les priorités**.
+- **cond coordonne** les conducteurs engram et sentropic. **Même mode** (version CLI + décision centralisée par conducteur + focus SPA sur artefact), **aligné sur les priorités**.
 - La planification **intègre leurs contributions** (recueil des priorités par lane + interdépendances).
 
 ## Priorités (orientations owner, 2026-07-31)
-1. **knowledge (+ graphify-memory)** — première version fonctionnelle.
+1. **knowledge (+ engram-memory)** — première version fonctionnelle.
 2. **premières itérations d'agent** → première **CLI native** (forte collab agents).
 3. **h2a-in-sentropic remote-control** basique.
 4. **connecteurs** (gdrive, gmail, wave, plaid) intégrés via sentropic à h2a.

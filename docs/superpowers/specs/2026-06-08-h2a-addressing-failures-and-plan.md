@@ -6,7 +6,7 @@ Date: 2026-06-08. Status: FINAL (reviewed by Opus-4.8 correctness/safety + Codex
 
 433 real envelopes on the bus (`~/h2a-workspace/.h2a/inbox+outbox`) cross-referenced with live
 presence + registry, **plus** the latest h2a-active conversation of 10 projects (sent-tech-design-system,
-dataviz, a2a-cli, remote, sentropic, openerp, graphify, radar-immobilier, mermaid-editor, matchID).
+dataviz, a2a-cli, remote, sentropic, openerp, engram, radar-immobilier, mermaid-editor, matchID).
 
 Deliverability of the 433 envelopes: 36% delivered to a LIVE agent · 16% queued (registered, offline) ·
 **41% bare alias `host:label`** (only the first-claimant reads) · 7% orphan-uuid / host-less / phantom.
@@ -24,7 +24,7 @@ Deliverability of the 433 envelopes: 36% delivered to a LIVE agent · 16% queued
   Also: mcp-http/k8s honor `H2A_ROOT` but the stdio `mcp-serve` path (the one everyone uses) ignores it.
   A perfect address dead-drops if the two sides are on different roots.
 - **F5 — envelope validation ("erreurs d'envoi inbox").** `payload is not a valid H2A envelope` from flat
-  fields / missing `createdAt`. dataviz, sent-tech→graphify, radar, mermaid.
+  fields / missing `createdAt`. dataviz, sent-tech→engram, radar, mermaid.
 - **F6 — liveness not blocking + presence fragility.** Mass `recipientLive:false`; discover→put TOCTOU.
   (The "2026-06-04 date change expired heartbeats" claim is a MISDIAGNOSIS — `isSessionExpired` is epoch
   arithmetic, calendar-invariant, session.ts:221-242. Real cause: 15s expiry + heartbeat needs a live

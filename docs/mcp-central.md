@@ -51,10 +51,10 @@ an existing file. Tracked files require `--allow-tracked`. Invalid/ambiguous JSO
 is refused, including with `--force`; use the host's editor to repair it.
 
 Ordinary bridge attachment leaves project files alone. Writer tests verify
-byte preservation on the exact pre-incident Graphify file (SHA-256
+byte preservation on the exact pre-incident Engram file (SHA-256
 `4cb2e5d3186cb16665c91b69f7e93be1d9bc9eda61b5bab8a7adfcea8eb50f41`).
 The historical cause remains unknown: the published 0.98.0 writer retained
-Graphify in reproduction. See the [qualification report](reviews/mcp-central-default-claude.md).
+Engram in reproduction. See the [qualification report](reviews/mcp-central-default-claude.md).
 
 The protected rendezvous is `h2a-mcp-central/marker.json` beneath the current
 private `XDG_RUNTIME_DIR`, otherwise `/run/user/<uid>`. Without a systemd runtime,

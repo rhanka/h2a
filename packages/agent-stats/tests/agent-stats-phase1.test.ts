@@ -48,7 +48,7 @@ function loadFixture(name: string): string {
 // A Codex thread-id the fixture ledger mandates for WP9 (Nietzsche).
 const WP9_THREAD_ID = "019ea9d4-c9f0-7832-9157-8e22c8e5d531";
 const WP2_THREAD_ID = "019ea9d2-7979-7991-8216-1b465ec8005b";
-const WP9_H2A_ID = "codex:graphify:b7615bbd3189";
+const WP9_H2A_ID = "codex:engram:b7615bbd3189";
 
 describe("agent-stats Track ledger parse (WP-join source)", () => {
   it("maps WP labels to Codex thread-ids and h2a instance ids from dossiers", () => {
@@ -135,9 +135,9 @@ describe("agent-stats Track-WP correlation join", () => {
 
   it("attributes a session to a WP via its matched h2a instance id", () => {
     const items = parseTrackLedger(loadFixture("track-ledger.jsonl"));
-    // A session whose cwd is under the registered codex:graphify workspace.
+    // A session whose cwd is under the registered codex:engram workspace.
     const instances: H2aInstance[] = [
-      { id: WP9_H2A_ID, host: "codex", name: "graphify", workspacePath: "/tmp/repo", label: "graphify" },
+      { id: WP9_H2A_ID, host: "codex", name: "engram", workspacePath: "/tmp/repo", label: "engram" },
     ];
     const fact = codexFact("some-unmandated-thread");
     const links = correlate({ facts: [fact], instances, commits: [], trackIndex: indexTrackItems(items) });
@@ -268,13 +268,13 @@ describe("agent-stats wp <trackItemId> conductor view", () => {
     mkdirSync(join(root, ".track"), { recursive: true });
     writeFileSync(join(root, ".track", "events.jsonl"), loadFixture("track-ledger.jsonl"));
     // Persist a Codex fact whose session_meta.id is the WP9-mandated thread-id.
-    mkdirSync(join(root, ".graphify", "agents"), { recursive: true });
+    mkdirSync(join(root, ".engram", "agents"), { recursive: true });
     const lines = [
       JSON.stringify({ type: "session_meta", timestamp: "2026-06-09T01:00:00.000Z", payload: { id: WP9_THREAD_ID, cwd: "/tmp/repo", git: { branch: "feat/wp9" } } }),
       JSON.stringify({ type: "response_item", timestamp: "2026-06-09T01:01:00.000Z", payload: { type: "function_call", name: "exec_command", call_id: "c1", arguments: JSON.stringify({ cmd: "git checkout -b feat/wp9", workdir: "/tmp/repo" }) } }),
     ].join("\n");
     const fact = normalizeCodex(parseCodexRollout(lines, WP9_THREAD_ID));
-    writeFileSync(join(root, ".graphify", "agents", "facts.jsonl"), JSON.stringify(fact) + "\n");
+    writeFileSync(join(root, ".engram", "agents", "facts.jsonl"), JSON.stringify(fact) + "\n");
     return { repoRoot: root };
   }
 

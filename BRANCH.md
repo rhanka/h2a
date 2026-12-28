@@ -2228,11 +2228,11 @@ Historical R6 evidence: ignored `.qual-tmp/r6/evidence/`, with command, SHA and 
 stdout/stderr per run. The exact pre-incident Consumer bytes at `pinned` are
 versioned and hash-checked. Registry-verified published 0.98.0, using a real
 private central and its unchanged launch/restore preparation and writer,
-changes tracked bytes/mode without a backup but preserves Graphify. Restore
+changes tracked bytes/mode without a backup but preserves Engram. Restore
 preparation alone writes nothing; restored absent sessions re-enter run. No
 alternate destructive project writer was identified on these paths. R6 is
 closed by the owner's invariant decision; the historical cause is unknown.
-The published writer did not destroy Graphify in reproduction. Claude default
+The published writer did not destroy Engram in reproduction. Claude default
 activation is ON. The candidate's real central preparation makes zero project
 writes and preserves bytes, metadata and git status. Existing launch-index
 readers are already present on main.

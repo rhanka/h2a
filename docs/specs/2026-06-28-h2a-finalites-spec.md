@@ -8,7 +8,7 @@ h2a ne possède que **2 briques** ; tout le reste = **libs sentropic existantes*
 - **`h2a-cli`** *(déployé, ce qu'on construit)* — les verbes + l'UX + **l'agent h2a natif** + le lancement des hosts.
 - **`@sentropic/h2a-core`** *(le bus, existe déjà)* — présence, inbox, sessions, négociation, conductor, **objective-loop**, gouvernance.
 - **`@sentropic/track`** *(existe déjà)* — le record du travail (record-only).
-- **Libs consommées (existent, jamais recréées)** : `@sentropic/llm-gateway`, `@sentropic/llm-mesh`, le **runtime d'exécution** (ex-remote : k8s / conteneur / tunnel / sync), `@sentropic/harness`, design-system, graphify, agent-stats.
+- **Libs consommées (existent, jamais recréées)** : `@sentropic/llm-gateway`, `@sentropic/llm-mesh`, le **runtime d'exécution** (ex-remote : k8s / conteneur / tunnel / sync), `@sentropic/harness`, design-system, engram, agent-stats.
 
 ## 1. Terminologie (lever l'ambiguïté « la cli »)
 - **`h2a` = la CLI** : l'outil + le cadre d'organisation centré humain.
@@ -48,7 +48,7 @@ h2a ne possède que **2 briques** ; tout le reste = **libs sentropic existantes*
 | Fonction | Surface h2a | Lib |
 |---|---|---|
 | méthode dev | `h2a dev …` (brainstorm/plan/review/test/verify) | **harness** |
-| connaissance | `h2a knowledge …` | graphify *(additif, garde sa CLI)* |
+| connaissance | `h2a knowledge …` | engram *(additif, garde sa CLI)* |
 | design | `h2a design …` | design-system *(additif)* |
 | stats d'agents | `h2a agent stats …` | agent-stats *(additif)* |
 
@@ -85,7 +85,7 @@ Verdict des deux = **AMEND** (convergent). « h2a = cli + core » était trop r�
 | **2 · Exécuter** | lancer/piloter un agent, où qu'il tourne | **`@sentropic/agent`** (agent natif réutilisable) + host-adapters *(cli)* + **`@sentropic/runtime`** (ExecBackend) |
 | **3 · Suivre** | l'état/record du travail | **`@sentropic/track`** |
 | **4 · Administrer** ⭐ NOUVEAU | identité, auth, clés, NHI, hosts, deploy, MCP, liveness | **`@sentropic/identity`** (auth/keys/NHI/DCR/per-user-root/sign — **le déblocage h2h2a**) + admin host/deploy/mcp |
-| **5 · Étendre** | extensions additives | harness · design-system · graphify · agent-stats *(gardent leur CLI)* |
+| **5 · Étendre** | extensions additives | harness · design-system · engram · agent-stats *(gardent leur CLI)* |
 
 ### Extractions (ce qui sort de cli/core — règle : sans-TTY ⇒ lib)
 - **`@sentropic/agent`** — la boucle agent (tool-calling, mémoire, resume, sandbox, streaming, appel llm-gateway). cli = shell interactif par-dessus ; `delegate`/`job`/Hermes la réutilisent headless. *(évite la divergence interactif/headless)*

@@ -125,7 +125,7 @@ what it covers **past + future**. Non-positional `sourceKey` slugs (never a mile
 |---|---|---|---|
 | TH-METHOD | `theme:method-harness` | Dev method: harness kernels (brainstorm/plan/review/test/verify), spec-ladder, scope-gate. **NOT** the tracking of results (→TRACK). | early SPEC/PLAN reviews → harness adoption → future method work |
 | TH-DIST | `theme:distribution-cli-packaging` | Front-door & shipping: CLI syntax/verb mapping, single plugin/marketplace, install-skills, npm publish, release cadence, CLI auto-upgrade. **NOT** deploy infra (→INFRA). | npm publish → MCP server → install-skills → 255-cmd mapping → EVO-8 auto-upgrade → x5 sentropic align |
-| TH-EXT | `theme:extensions-knowledge` | Additive tools keeping their own surface: graphify/knowledge, design-system, agent-stats/stats, agent memory/context. **NOT** the core bus. | graphify/design/agent-stats integration → x7 centralized memory → future extensions |
+| TH-EXT | `theme:extensions-knowledge` | Additive tools keeping their own surface: engram/knowledge, design-system, agent-stats/stats, agent memory/context. **NOT** the core bus. | engram/design/agent-stats integration → x7 centralized memory → future extensions |
 
 ### Cross-cutting (optional 12th — open question §7 Q4)
 | # | Theme | Owning concern | Covers past → future |

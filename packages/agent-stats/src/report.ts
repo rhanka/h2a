@@ -1,10 +1,10 @@
 /**
  * WP9 agent-stats — structured report: the STABLE output contract for
- * downstream tools (`graphify agent-stats --format json`).
+ * downstream tools (`engram agent-stats --format json`).
  *
- * SCHEMA `graphify.agent-stats/v1`
+ * SCHEMA `engram.agent-stats/v1`
  * ────────────────────────────────
- *   schema       "graphify.agent-stats/v1" — bump only on breaking change.
+ *   schema       "engram.agent-stats/v1" — bump only on breaking change.
  *   generatedAt  ISO-8601 timestamp of report generation.
  *   agents[]     One entry per evidence-resolved agent identity:
  *     agentId      h2a instance id (`host:name:hash12`) or synthetic
@@ -48,8 +48,8 @@ import type {
   SessionFact,
 } from "./types.js";
 
-export const AGENT_STATS_SCHEMA = "graphify.agent-stats/v1" as const;
-export const SESSIONS_SCHEMA = "graphify.agent-stats.sessions/v1" as const;
+export const AGENT_STATS_SCHEMA = "engram.agent-stats/v1" as const;
+export const SESSIONS_SCHEMA = "engram.agent-stats.sessions/v1" as const;
 
 /** Max anonymized citations kept per agent in the report. */
 export const MAX_CITATIONS = 5;
@@ -295,7 +295,7 @@ export function filterReportAgents(report: AgentStatsReport, agentFilter?: strin
 
 /**
  * Render the per-agent detail report as plain text — the "which agent did
- * what" view (`graphify agent-stats report`).
+ * what" view (`engram agent-stats report`).
  */
 export function formatReportText(report: AgentStatsReport): string {
   const lines: string[] = [`Agent stats report — generated ${report.generatedAt}`];
@@ -306,7 +306,7 @@ export function formatReportText(report: AgentStatsReport): string {
     );
   }
   if (report.agents.length === 0) {
-    lines.push("", "No agents matched. Run `graphify agent-stats sync` first.");
+    lines.push("", "No agents matched. Run `engram agent-stats sync` first.");
     return lines.join("\n");
   }
   for (const a of report.agents) {

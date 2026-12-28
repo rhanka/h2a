@@ -13,7 +13,7 @@ let dir: string
 let eventsPath: string
 let track: Track
 
-function validateGraphifyShape(fragment: unknown): string[] {
+function validateEngramShape(fragment: unknown): string[] {
   if (typeof fragment !== 'object' || fragment === null || Array.isArray(fragment)) return ['not object']
   const f = fragment as Record<string, unknown>
   const errors: string[] = []
@@ -56,7 +56,7 @@ afterEach(() => {
 })
 
 describe('graph export', () => {
-  it('exports a graphify Extraction fragment with EVIDENCED_BY commit edges derived from TestRun.commit', () => {
+  it('exports a engram Extraction fragment with EVIDENCED_BY commit edges derived from TestRun.commit', () => {
     const feature = track.createItem({ kind: 'feature', title: 'Login', workspace: 'ws' })
     const criterion = track.addCriterion(feature, 'user can log in')
     const evidence = track.linkEvidence(criterion, 'e2e', 'tests/login.spec.ts')
@@ -71,7 +71,7 @@ describe('graph export', () => {
       observedAt: '2026-06-13T12:00:00.000Z',
     })
 
-    expect(validateGraphifyShape(fragment)).toEqual([])
+    expect(validateEngramShape(fragment)).toEqual([])
     expect(fragment.provenance).toMatchObject({ source_owner: 'track', source_id: 'ws' })
     expect(fragment.nodes.some((node) => node.id === feature && node.node_type === 'Feature')).toBe(true)
     expect(fragment.nodes.some((node) => node.id === criterion && node.node_type === 'AcceptanceCriterion')).toBe(true)
@@ -100,7 +100,7 @@ describe('graph export', () => {
     out.length = 0
     expect(runCli(['export-graph', '--repo-key', 'repo:github.com/acme/app', '--source-id', 'ws'], io)).toBe(0)
     const fragment = JSON.parse(out.join('')) as ReturnType<TrackReader['graphExport']>
-    expect(validateGraphifyShape(fragment)).toEqual([])
+    expect(validateEngramShape(fragment)).toEqual([])
     expect(fragment.edges.some((edge) => edge.relation === 'EVIDENCED_BY' && edge.target === 'commit:repo:github.com/acme/app@abc123')).toBe(true)
   })
 })

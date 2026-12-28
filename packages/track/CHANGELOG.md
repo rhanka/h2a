@@ -50,7 +50,7 @@ output. Double consensus (Codex 5.5xhigh + Opus 4.8max): SHIP_WITH_NITS.
 
 ## [0.23.0] — merge-loss containment gate (`events-contains`) + `branch-lifecycle` skill
 
-Protects track's append-only event log from merge-time loss (the graphify incident: a squash-merge dropped
+Protects track's append-only event log from merge-time loss (the engram incident: a squash-merge dropped
 18 committed reparent events). The gate is **event-id CONTAINMENT**, never "squash vs merge-commit" (the
 wrong predicate — too weak AND too strong). Double consensus (Codex 5.5xhigh + Opus 4.8max): design
 AMEND→locked, implementation gate CHANGES_REQUIRED→**scope split** (the `.gitattributes merge=union`
@@ -277,7 +277,7 @@ additive; `report`/`canevas` semantics for mono-workspace trees are byte-identic
 ## [0.13.1] — reconcile seam v0 with `track export-graph` (WP6)
 
 ### Notes
-- Brings the **`track export-graph`** graph-fragment export (WP6, for graphify ingestion — merged to `main` via
+- Brings the **`track export-graph`** graph-fragment export (WP6, for engram ingestion — merged to `main` via
   PR #2) and the **seam v0 freeze** (0.13.0) into one published version. 0.13.0 published the seam-v0 half before
   the graph-export merge had landed; 0.13.1 carries both.
 - **`READ_CONTRACT_VERSION` → 1.9.0.** Both features independently bumped the read contract to 1.8.0 (graph-export
@@ -463,7 +463,7 @@ additive; `report`/`canevas` semantics for mono-workspace trees are byte-identic
   SHAs resolve to the full SHA before the (literal) acceptance-freshness compare, so an explicit `--commit
   HEAD` matches a run recorded at that commit (consistent with the no-flag default). A full SHA passes
   through; a non-git dir / bad ref falls back to the literal value (no crash). Reported by a peer conductor
-  (graphify) who hit exactly this.
+  (engram) who hit exactly this.
 
 ### Notes
 - CLI-boundary only — `src/accept/status.ts`'s literal compare (the correctness invariant) is untouched. Event

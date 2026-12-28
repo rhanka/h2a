@@ -197,7 +197,7 @@ export function formatStatsTable(
   conflicts?: { sha: string; branch?: string; agents: { agentId: string; rule: string }[] }[],
 ): string {
   if (rows.length === 0 && !residual) {
-    return "No agent sessions found for this repo. Run `graphify agent-stats sync` first.";
+    return "No agent sessions found for this repo. Run `engram agent-stats sync` first.";
   }
   const headers = ["AGENT", "SESS", "TOKENS(W)", "CONF", "COMMITS", "BRANCHES", "WPS", "LAST-ACTIVE"];
   const data = rows.map((r) => [

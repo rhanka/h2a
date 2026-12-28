@@ -1,7 +1,7 @@
 # DESIGN v2 — Codes WP stables + `role:'stream'` + exclusion des WP terminaux (Lot A)
 
 **Status:** v3 — LOCKED. Double consensus Codex 5.5xhigh + Opus 4.8max (les deux AMEND, CONVERGENTS).
-Demandé par graphify, sent-tech-design-system, radar-immobilier (demande B). Tout additif.
+Demandé par engram, sent-tech-design-system, radar-immobilier (demande B). Tout additif.
 **Ordre des sous-lots : A1 → A3 → A2.**
 
 ## Principe porteur (correction #1 des DEUX reviewers)
@@ -9,7 +9,7 @@ Demandé par graphify, sent-tech-design-system, radar-immobilier (demande B). To
 dérivé `WP<n>` reste POSITIONNEL/best-effort et n'est JAMAIS re-packé. Règle déterministe : **le compteur
 dérivé SAUTE tout ordinal `<n>` déjà revendiqué par un `code` de la même classe** ; les codes rendent
 verbatim ; ordre stable par ULID. ⇒ roster sans code = `WP1..WPN` identique (byte-identique) ; tout-codé
-(graphify) = ses codes exacts ; mixte = codes + `WP<n>` comblant les trous SANS collision. **Les codes sont
+(engram) = ses codes exacts ; mixte = codes + `WP<n>` comblant les trous SANS collision. **Les codes sont
 des labels d'AFFICHAGE, JAMAIS une identité/ref** : `wpRef`, objective-refs et `wpRootId` restent ULID,
 immunisés contre un recode.
 
@@ -25,7 +25,7 @@ immunisés contre un recode.
 - `bucketOf` cancelled/rejected ⇒ DROPPED (buckets.ts:26) ; containers exclus des buckets flat
   (build.ts:88).
 
-## A1 — Code durable event-sourcé (sous-lot 1, KEYSTONE — débloque immo complet + cœur graphify)
+## A1 — Code durable event-sourcé (sous-lot 1, KEYSTONE — débloque immo complet + cœur engram)
 - Nouvel event additif **`item.code-assigned { code }`** (INGEST minor), **LWW**, **`settles:'always'`**
   (binding, auth ∈ {local-user, signed} — re-pointer un handle public est sensible à la confiance).
   L'écriture CANONIQUE. **PAS create-only** : create-only est destructeur (corriger un typo imposerait de
@@ -45,7 +45,7 @@ immunisés contre un recode.
   optionnel sur `WpNode`/rows (READ minor additif).
 - **GATE golden** : un rapport SANS code doit être byte-identique au rendu actuel (test explicite).
 
-## A3 — Exclusion des roots terminaux du roster actif (sous-lot 2, après A1, graphify)
+## A3 — Exclusion des roots terminaux du roster actif (sous-lot 2, après A1, engram)
 - **DONE reste dans le roster** (un WP livré reste un WP). Seuls **DROPPED** (cancelled/rejected) sont
   candidats à l'exclusion.
 - **Pas d'auto-exclusion par défaut** (casserait le byte-identique des vieux logs à root cancelled). Choix :
@@ -95,8 +95,8 @@ immunisés contre un recode.
 
 ## Découpage (ordre Codex) + ce qui débloque qui
 1. **A1 (code event-sourcé + unicité effective sous lock + fold/read/report)** — débloque immo + cœur
-   graphify (assigner WP1-7). **Sous-lot publiable seul.**
-2. **A3 (exclusion/tombstone terminaux)** — graphify legacy. Après A1.
+   engram (assigner WP1-7). **Sous-lot publiable seul.**
+2. **A3 (exclusion/tombstone terminaux)** — engram legacy. Après A1.
 3. **A2 (role:'stream' + 3 catégories + mutation de rôle bornée + split rollup/canevas)** — DS.
 
 ## Questions consensus restantes (pour Opus sur v2)

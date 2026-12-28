@@ -331,16 +331,16 @@ same OPEN bucket if added).
 | `ds-theme-clone` skill | `h2a design theme clone <id>` | namespacé | federated wrapper; preserves scope rule (only `packages/theme-<id>`) |
 | embeddable-view contract pkg | `h2a design views` | namespacé | federated wrapper; canvas rendering contract |
 
-### 5b. `knowledge` (graphify, bin `graphify`) → `h2a knowledge …`  — 6
+### 5b. `knowledge` (engram, bin `engram`) → `h2a knowledge …`  — 6
 
 | Existing command | h2a target | Status | Note |
 |---|---|---|---|
-| `graphify .` build (`--update`/`--directed`/`--mode deep`) | `h2a knowledge ingest <path>` | namespacé | build/refresh the graph from a corpus |
-| `graphify query` (`path`/`explain`/`summary`) | `h2a knowledge query <q>` | namespacé | read surface |
-| `graphify serve`/`watch`/`clone`/`merge-graphs` | `h2a knowledge graph` | namespacé | lifecycle + read-only MCP transport |
-| `graphify profile …` / `ontology …` | `h2a knowledge ontology` | namespacé | profiles + reviewable patch lifecycle |
-| `graphify studio export` (json/html/svg/graphml/cypher/neo4j/wiki/obsidian) | `h2a knowledge export` | namespacé | renders via DS view contract |
-| `graphify agent-stats {sync,sessions,wp}` | `h2a knowledge agents` | namespacé | attributes branches/commits/WPs via h2a identity + Track WP |
+| `engram .` build (`--update`/`--directed`/`--mode deep`) | `h2a knowledge ingest <path>` | namespacé | build/refresh the graph from a corpus |
+| `engram query` (`path`/`explain`/`summary`) | `h2a knowledge query <q>` | namespacé | read surface |
+| `engram serve`/`watch`/`clone`/`merge-graphs` | `h2a knowledge graph` | namespacé | lifecycle + read-only MCP transport |
+| `engram profile …` / `ontology …` | `h2a knowledge ontology` | namespacé | profiles + reviewable patch lifecycle |
+| `engram studio export` (json/html/svg/graphml/cypher/neo4j/wiki/obsidian) | `h2a knowledge export` | namespacé | renders via DS view contract |
+| `engram agent-stats {sync,sessions,wp}` | `h2a knowledge agents` | namespacé | attributes branches/commits/WPs via h2a identity + Track WP |
 
 ### 5c. `agent-stats` (`@sentropic/agent-stats`, bin `agent-stats`) → `h2a agent stats …`  — 7
 

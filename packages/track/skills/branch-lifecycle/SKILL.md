@@ -13,7 +13,7 @@ apply`) and reimplements nothing. All git is done **in the shell** — track's c
 ## Why this exists
 
 Track's system of record is one append-only NDJSON stream (`.track/events.jsonl`). A merge can silently
-**drop committed events** — the graphify incident: a squash-merge threw away 18 committed reparent
+**drop committed events** — the engram incident: a squash-merge threw away 18 committed reparent
 events. Two protections now work together: (1) the repo pins `.track/events.jsonl merge=union` in
 `.gitattributes`, so disjoint appends auto-reconcile — union keeps EVERY line from both parents, so the
 merged log is always fold-recoverable; (2) a union-merged log carries a broken positional hash-chain
@@ -42,7 +42,7 @@ If the branch is already an ancestor of the base, there is nothing to merge — 
 
 ## 2. Detect structural loss via `track events-contains` (NOT audit.orphan)
 
-`audit.orphan` is **blind** to the graphify mode: a reparent lost toward a *valid* parent produces ZERO
+`audit.orphan` is **blind** to the engram mode: a reparent lost toward a *valid* parent produces ZERO
 orphans. Detect loss on the **event-id set** instead, against the **real** post-merge log produced by a
 trial merge. Use the asset wrapper, which does exactly this:
 
@@ -65,7 +65,7 @@ events(post-merge real) ⊇ events(branch)
 ## 3. Opportunistic recovery (before declaring irrecoverable)
 
 A detected loss is **not** automatically irrecoverable. Recovery is opportunistic from a **surviving
-copy** — this is exactly what saved graphify (events were RE-READ from the branch's `.track`, never
+copy** — this is exactly what saved engram (events were RE-READ from the branch's `.track`, never
 invented). If `events-contains` reports missing ids, try, in order:
 
 1. The branch **ref** still pointing at the pre-merge tip:

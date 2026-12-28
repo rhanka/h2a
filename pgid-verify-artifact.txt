@@ -8693,8 +8693,8 @@ ok 1374 - host:label stays addressable: claude:geo
   duration_ms: 0.093807
   type: 'test'
   ...
-# Subtest: host:label stays addressable: claude:graphify-cyber
-ok 1375 - host:label stays addressable: claude:graphify-cyber
+# Subtest: host:label stays addressable: claude:engram-cyber
+ok 1375 - host:label stays addressable: claude:engram-cyber
   ---
   duration_ms: 0.088526
   type: 'test'
@@ -19897,8 +19897,8 @@ ok 1374 - host:label stays addressable: claude:geo
   duration_ms: 0.099387
   type: 'test'
   ...
-# Subtest: host:label stays addressable: claude:graphify-cyber
-ok 1375 - host:label stays addressable: claude:graphify-cyber
+# Subtest: host:label stays addressable: claude:engram-cyber
+ok 1375 - host:label stays addressable: claude:engram-cyber
   ---
   duration_ms: 0.090009
   type: 'test'

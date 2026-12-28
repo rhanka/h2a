@@ -11,7 +11,7 @@
 - **ancien (cli)** — la commande réelle ; préfixe **⚙** = plumbing interne (PAS user-facing).
 - **ancien (plugin)** — forme MCP `h2a_*`/`track_*` ou skill actuelle, ou `—` (CLI-only).
 - **nouveau (cli)** — la cible alias-court (reprise de v4).
-- **module aujourd'hui** — le package/lib qui porte la commande AUJOURD'HUI (`@sentropic/h2a-cli` + core `@sentropic/h2a` · `@sentropic/remote-cli` + 7 libs remote · `@sentropic/track` · `@sentropic/harness` · `@sentropic/design-system-skills` · `graphify` · `@sentropic/agent-stats`).
+- **module aujourd'hui** — le package/lib qui porte la commande AUJOURD'HUI (`@sentropic/h2a-cli` + core `@sentropic/h2a` · `@sentropic/remote-cli` + 7 libs remote · `@sentropic/track` · `@sentropic/harness` · `@sentropic/design-system-skills` · `engram` · `@sentropic/agent-stats`).
 - **module demain** — la lib cible v1.1 (`@sentropic/h2a-core` · `@sentropic/agent` · `@sentropic/loop` · `@sentropic/identity` · `@sentropic/runtime` · `@sentropic/track` · `@sentropic/harness` · `h2a-cli` · `additif` · `@sentropic/llm-gateway` · `@sentropic/llm-mesh`). **gras** = migration de module (aujourd'hui ≠ demain).
 - **hermes** — équivalent NousResearch Hermes ou `—`.
 - **finalité** — une des 5 : Coordinate · Run · Track · Admin · Extend.
@@ -31,7 +31,7 @@
 | `track` | 34 | 33 | 1 |
 | `harness` | 14 | 13 | 1 |
 | `design-system-skills` | 11 | 11 | 0 |
-| `graphify` | 6 | 6 | 0 |
+| `engram` | 6 | 6 | 0 |
 | `agent-stats` | 7 | 7 | 0 |
 | **TOTAL** | **255** | **224** | **31** |
 
@@ -304,7 +304,7 @@
 
 ## Finalité — Extend (36 commandes)
 
-*Concern : extensions additives (gardent leur package). Libs demain : @sentropic/harness · additif (design-system · graphify · agent-stats).*
+*Concern : extensions additives (gardent leur package). Libs demain : @sentropic/harness · additif (design-system · engram · agent-stats).*
 
 **KPI section :** 36 cmds · user-facing **36** / plumbing ⚙ **0** · migrations module **0** · plugin ancien **23** · hermes **0** · OPEN **0**.
 
@@ -334,12 +334,12 @@
 | `design init --extract` | — | `h2a design tokens` | `@sentropic/design-system-skills` | additif | — | Extend |
 | `ds-theme-clone (skill)` | claude: ds-theme-clone | `h2a design theme clone <id>` | `@sentropic/design-system-skills` | additif | — | Extend |
 | `embeddable-view (pkg)` | — | `h2a design views` | `@sentropic/design-system-skills` | additif | — | Extend |
-| `graphify . build (--update/deep)` | /graphify | `h2a knowledge ingest <path>` | `graphify` | additif | — | Extend |
-| `graphify query (path/explain)` | /graphify | `h2a knowledge query <q>` | `graphify` | additif | — | Extend |
-| `graphify serve/watch/clone/merge` | /graphify | `h2a knowledge graph` | `graphify` | additif | — | Extend |
-| `graphify profile / ontology` | /graphify | `h2a knowledge ontology` | `graphify` | additif | — | Extend |
-| `graphify studio export` | /graphify | `h2a knowledge export` | `graphify` | additif | — | Extend |
-| `graphify agent-stats {sync,..}` | /graphify | `h2a knowledge agents` | `graphify` | additif | — | Extend |
+| `engram . build (--update/deep)` | /engram | `h2a knowledge ingest <path>` | `engram` | additif | — | Extend |
+| `engram query (path/explain)` | /engram | `h2a knowledge query <q>` | `engram` | additif | — | Extend |
+| `engram serve/watch/clone/merge` | /engram | `h2a knowledge graph` | `engram` | additif | — | Extend |
+| `engram profile / ontology` | /engram | `h2a knowledge ontology` | `engram` | additif | — | Extend |
+| `engram studio export` | /engram | `h2a knowledge export` | `engram` | additif | — | Extend |
+| `engram agent-stats {sync,..}` | /engram | `h2a knowledge agents` | `engram` | additif | — | Extend |
 | `@sentropic/agent-stats-core (lib)` | — | `consommé par h2a (dep optionnelle)` | `@sentropic/agent-stats` | additif | — | Extend |
 | `agent-stats stats <id>` | — | `h2a agent stats <id>` | `@sentropic/agent-stats` | additif | — | Extend |
 | `agent-stats report` | — | `h2a agent stats <id> --report` | `@sentropic/agent-stats` | additif | — | Extend |
@@ -352,7 +352,7 @@
 ## Synthèse
 
 - **Total réel : 255** = **224 user-facing** + **31 plumbing ⚙**.
-- **User-facing vs plumbing par CLI :** `h2a-cli` 71u/19p · `remote-cli` 83u/10p · `track` 33u/1p · `harness` 13u/1p · `design-system-skills` 11u/0p · `graphify` 6u/0p · `agent-stats` 7u/0p.
+- **User-facing vs plumbing par CLI :** `h2a-cli` 71u/19p · `remote-cli` 83u/10p · `track` 33u/1p · `harness` 13u/1p · `design-system-skills` 11u/0p · `engram` 6u/0p · `agent-stats` 7u/0p.
 - **Migrations de module (aujourd'hui ≠ demain) : 172** (le gros : `h2a-cli` éclaté en h2a-core/identity/runtime/loop ; `remote-cli` éclaté en agent/runtime/identity/llm-*). Stables : 83 (thin CLI `h2a-cli`, `track`, `harness`, additifs).
 - **Par finalité :** Coordinate 81 · Run 46 · Track 28 · Admin 64 · Extend 36.
 - **hermes : 12** · **OPEN : 2** (`remote agents ls`, `remote check`).

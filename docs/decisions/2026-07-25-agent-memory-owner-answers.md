@@ -33,8 +33,8 @@ marked recommended, and each card names a criterion to weigh rather than a pick.
 
 ### Notes (verbatim)
 
-**D1** — "Zep/Graphiti ressemble a ce qu'on fait avec graphify. on pourrait donc utiliser a la
-fois graphify pour la mémoire d'archive et la capture vivante. cependant tu ne m'as pas présenté
+**D1** — "Zep/Graphiti ressemble a ce qu'on fait avec engram. on pourrait donc utiliser a la
+fois engram pour la mémoire d'archive et la capture vivante. cependant tu ne m'as pas présenté
 comment hermes fait ou d'autres, il faut plus de détail"
 
 **D2** — "J'aimerais une approche hybride de graphe entre ontology et bi-temporel - la
@@ -43,9 +43,9 @@ simplement du dépassement de contexte (avec des prehook de compaction, l'idéal
 
 **D3** — "j'imagine des sessions via h2a focus pour la révision de mémoires."
 
-**D4** — "on repose a maxima sur graphify pour cela (évolution bi temporelle a co-design)"
+**D4** — "on repose a maxima sur engram pour cela (évolution bi temporelle a co-design)"
 
-**D5** — "il faut pouvoir reposer sur local first et permettre la capitalisation. graphify embarque
+**D5** — "il faut pouvoir reposer sur local first et permettre la capitalisation. engram embarque
 un backend db et pourrait être configuré pour l'usage d'une tierce db, surtout lorsque h2a devient
 intégré a sentropic, version web"
 
@@ -62,7 +62,7 @@ These are kept explicit so a replay does not silently lose them.
    second step**. The note is the more considered position; the selection should not be read as
    settled. Treat D6 as OPEN.
 2. **D1/D2 point past the option list.** The owner does not want one archetype but a **composition**:
-   graphify serving both archive memory and live capture (D1), and a graph that is **both
+   engram serving both archive memory and live capture (D1), and a graph that is **both
    ontology-typed and bi-temporal** (D2). Neither is an option as written — the dossier's options
    are archetypes, and the answer is "combine C and B". That composition is unproven and is the
    real design question.
@@ -98,7 +98,7 @@ loads, so rewriting it would destroy the very thing it proves.
   rather than letting a "successful" replay imply the whole dossier is answered.
 
 The six added cards come from these very answers — they card the compositions the answers pointed
-at, which were not options in revision 1: graphify as both archive and live sink (D8, from D1+D4),
+at, which were not options in revision 1: engram as both archive and live sink (D8, from D1+D4),
 one graph both ontology-typed and bi-temporal (D9, from D2+D4), the write trigger behind
 "prehook de compaction" (D10, from D2), the pending-memory tier behind a Focus review session
 (D11, from D3), the single-writer-then-CRDT migration (D12, from D6), and one card nobody raised:

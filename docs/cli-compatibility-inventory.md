@@ -18,7 +18,7 @@ Evidence sources audited before changing any public behaviour:
 | `design` | `implemented` | `0.5.0` | `CLI1` | Federated via `@sentropic/design-system-skills/cli` when installed. |
 | `focus` | `implemented` | `0.5.0` | `CLI1` | Conditionally wired via `@sentropic/focus/cli` when installed (0.5.0 contract). |
 | `h2a` | `implemented` | `0.5.0` | `CLI1` | Delegates to the verified, pinned installed `@sentropic/h2a` binary without `PATH` lookup (falls back to `@sentropic/h2a/cli` if provided). |
-| `knowledge` | `implemented` | `0.5.0` | `CLI1` | Federated via `@sentropic/graphify/cli` when installed; superseded long-term by `stp git` / `stp memory`. |
+| `knowledge` | `implemented` | `0.5.0` | `CLI1` | Federated via `@sentropic/engram/cli` when installed; superseded long-term by `stp git` / `stp memory`. |
 | `remote` | `implemented` | `0.5.0` | `CLI1` | Federated via `sentropic-remote/cli` when installed; hosted `stp remote status` planned in CLI6. |
 | `report` | `implemented` | `0.5.0` | `CLI1` | Bare-verb alias for `stp track report` when `track` is registered; falls through to unknown subcommand when `track` is absent. |
 | `surface` | `implemented` (`deprecated`) | `0.5.0` | `CLI1` | **Deprecated, replaced by `stp git` in CLI3/CLI4.** Restored verbatim from `0.5.0` (`runSurfaceCli`: `validate`, `build [--refresh]`, JSON/YAML manifest parsing) so the public 0.5.0 contract is preserved until its replacement ships. |

@@ -64,7 +64,7 @@ minimal M2b must not foreclose either.
 ## 5. UI surface (M5, later)
 SvelteKit screens on `@sentropic/design-system-svelte` for `report` + decision **dossiers**, embeddable
 in sentropic under a **shared embeddable-view contract** (defined once on the DS, consumed by
-track/h2a/graphify/sentropic). Reads go through `@sentropic/track/read` (`TrackReader`) or the read
+track/h2a/engram/sentropic). Reads go through `@sentropic/track/read` (`TrackReader`) or the read
 MCP tools — already shipped and parity-tested.
 
 ## 6. Milestone target, re-stated against this integration

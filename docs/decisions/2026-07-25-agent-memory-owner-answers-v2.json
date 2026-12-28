@@ -7,23 +7,23 @@
   "baseAnswerSet": "2026-07-25-agent-memory-owner-answers.json",
   "answers": {
     "D8": {
-      "option": "graphify-substrat-unique",
-      "note": "graphify doit pouvoir continuer a jouer le role qu'elle joue aujourd'hui + le role de memoire vivante selon le contexte d'utilisation."
+      "option": "engram-substrat-unique",
+      "note": "engram doit pouvoir continuer a jouer le role qu'elle joue aujourd'hui + le role de memoire vivante selon le contexte d'utilisation."
     },
     "D9": {
       "option": "detecteur-assertions",
-      "note": "in claro: on va adopter ontologie + bi temporalite avec contradiction, comme graphifi, mais dans graphify, et graphify sera couche vivante version a froid."
+      "note": "in claro: on va adopter ontologie + bi temporalite avec contradiction, comme graphifi, mais dans engram, et engram sera couche vivante version a froid."
     },
     "D10": {
       "option": "compte-de-tours",
-      "note": "Je n'ai pas de conviction, j'ai choisi ce qui me semblait le plus evident. Mais ca pose des questions sur les \"/rewind\" par exemple. et sur l'articulation avec le commit. Dans ce mode, il faudra probablement preconiser de ne plus commiter le graph avec le repo, ou bien changer le mode de commit. J'aime bien quand meme avoir la memoire commitee, mais on risque d'avoir plusieurs roles d'agents avec des memoires distinctes (cf les roles dans sentropic: architect, conductor, llm-mesh, cowork, sentropic-chat, sentropic-app etc). dans ce cas si on commit il faut avoir les mecanismes de reconciliation live vs commit + potentielle mutualisation de memoire inter-agents (une couche h2a par dessus graphify)",
+      "note": "Je n'ai pas de conviction, j'ai choisi ce qui me semblait le plus evident. Mais ca pose des questions sur les \"/rewind\" par exemple. et sur l'articulation avec le commit. Dans ce mode, il faudra probablement preconiser de ne plus commiter le graph avec le repo, ou bien changer le mode de commit. J'aime bien quand meme avoir la memoire commitee, mais on risque d'avoir plusieurs roles d'agents avec des memoires distinctes (cf les roles dans sentropic: architect, conductor, llm-mesh, cowork, sentropic-chat, sentropic-app etc). dans ce cas si on commit il faut avoir les mecanismes de reconciliation live vs commit + potentielle mutualisation de memoire inter-agents (une couche h2a par dessus engram)",
       "decomposedResolution": {
         "capturedAt": "2026-07-31",
         "note": "D10 was decomposed into four plain-language choices (the first re-framing was rejected as unintelligible; re-framed jargon-free and re-posed). The original write trigger remains OPEN; the four surrounding choices are answered below.",
-        "ordering": "turn-number-AND-date-clock-time: a note keeps its order within its conversation and records when it was written, so notes from different agents are comparable and contradictions can judge recency (a turn count alone orders one conversation only; graphify-knowledge and the memory-lane review agree; D9 needs it too).",
-        "location": "live-graphify-plus-committed-recovery-copy: working memory in graphify's always-on store, plus a smaller committed copy sufficient to rebuild/recover, so memory travels with a fresh clone without committing the whole graph. Requires per-note writes on graphify (whole-graph replace only today) and a defined recovery-copy contract; a measured graphify set already exceeds the size limit.",
+        "ordering": "turn-number-AND-date-clock-time: a note keeps its order within its conversation and records when it was written, so notes from different agents are comparable and contradictions can judge recency (a turn count alone orders one conversation only; engram-knowledge and the memory-lane review agree; D9 needs it too).",
+        "location": "live-engram-plus-committed-recovery-copy: working memory in engram's always-on store, plus a smaller committed copy sufficient to rebuild/recover, so memory travels with a fresh clone without committing the whole graph. Requires per-note writes on engram (whole-graph replace only today) and a defined recovery-copy contract; a measured engram set already exceeds the size limit.",
         "rewind": "keep-marked-no-longer-current: notes from rewound turns stay in history but ordinary searches ignore them unless discarded paths are requested; preserves explanation, never treats a rewound note as current; consistent with D12.",
-        "sharing": "OWNER DIRECTION, ratification pending. Single unified graph per repo mutualizing common project history, with per-job compartmentalization kept as a capability and pruning/query to avoid saturating each agent. Both properties must hold: unified management AND per-job compartmentalization. Atomicity depends on graphify; cross-repo/workspace sharing will matter; a single prune/queryable graph per repo is a candidate while performance holds. NOT the owner's alone: h2a, harness and graphify (and graphify's principal) must agree. Aligns with graphify-knowledge: namespace carries workspace, host and role become node attributes."
+        "sharing": "OWNER DIRECTION, ratification pending. Single unified graph per repo mutualizing common project history, with per-job compartmentalization kept as a capability and pruning/query to avoid saturating each agent. Both properties must hold: unified management AND per-job compartmentalization. Atomicity depends on engram; cross-repo/workspace sharing will matter; a single prune/queryable graph per repo is a candidate while performance holds. NOT the owner's alone: h2a, harness and engram (and engram's principal) must agree. Aligns with engram-knowledge: namespace carries workspace, host and role become node attributes."
       }
     },
     "D11": {
@@ -41,19 +41,19 @@
   },
   "amendments": {
     "D2": {
-      "note": "Il faudra mener la correction a la contradiction identifiee dans graphify"
+      "note": "Il faudra mener la correction a la contradiction identifiee dans engram"
     },
     "D3": {
-      "note": "inspire toi des meilleurs mecanismes qu on implementera dans graphify. il est important de confier l etude et le dossier de decision integral a graphify pour qu il dispose du meme point de depart"
+      "note": "inspire toi des meilleurs mecanismes qu on implementera dans engram. il est important de confier l etude et le dossier de decision integral a engram pour qu il dispose du meme point de depart"
     },
     "D4": {
-      "note": "il faut ajouter un algo de reconciliation d assertion a graphify c est parfaitement ce que je souhaitait lire. S inspirer de graphifi / cognee et donner ces elments d analyse a graphify"
+      "note": "il faut ajouter un algo de reconciliation d assertion a engram c est parfaitement ce que je souhaitait lire. S inspirer de graphifi / cognee et donner ces elments d analyse a engram"
     },
     "D5": {
       "note": "update note v2: si le backend db n est pas encore en rw il faut demander la completion pour les besoin de la memoire / knowledge"
     },
     "D6": {
-      "note": "pour les limites en max graph bytes de graphify: il faut probablement lever une etude d options pour lever cette limite quand on ira a la specification avec graphify"
+      "note": "pour les limites en max graph bytes de engram: il faut probablement lever une etude d options pour lever cette limite quand on ira a la specification avec engram"
     }
   }
 }

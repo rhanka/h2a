@@ -109,7 +109,7 @@ test("foldTaxonomyToMemoryKind maps the folded taxonomy per the build brief", ()
   assert.equal(foldTaxonomyToMemoryKind("user"), "context");
   assert.equal(foldTaxonomyToMemoryKind("project"), "context");
   assert.equal(foldTaxonomyToMemoryKind("measured-fact"), "evidence");
-  // "reference" folds to "context" — RESOLVED (graphify SPEC_AGENT_MEMORY_SUBSTRATE
+  // "reference" folds to "context" — RESOLVED (engram SPEC_AGENT_MEMORY_SUBSTRATE
   // §3.1.1): "reference → provenance, NOT a genre." A reference (URL/dashboard/
   // ticket) is a LOCATOR, not an observed fact, so it is never `evidence`; the
   // host note is `context`, and the locator itself rides in `provenance.source`.

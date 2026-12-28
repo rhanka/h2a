@@ -28,7 +28,7 @@ so comprehension is **total**." Where does it live, and how does track relate to
 **Boundary restated (consistent with M3):** **track = the RECORD**, **h2a = the presentation/contract
 engine**, **design system = the RENDER**. The `ViewTemplateRenderer` in `sentropic/ui` is an app-local
 card/list renderer and is **explicitly not M5** — M5's contract is *defined once on the design system and
-consumed by track / h2a / graphify / sentropic* (PLAN-v2 §M5).
+consumed by track / h2a / engram / sentropic* (PLAN-v2 §M5).
 
 ## 2. Ground truth (the real surfaces this wires to)
 

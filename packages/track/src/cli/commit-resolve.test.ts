@@ -43,7 +43,7 @@ function last(args: string[]): string {
 }
 
 /**
- * The graphify footgun: `track report --commit HEAD --require-accepted` must resolve the literal
+ * The engram footgun: `track report --commit HEAD --require-accepted` must resolve the literal
  * "HEAD" through git to the same SHA the no-flag default resolves — otherwise the run recorded under
  * the resolved SHA never matches the literal string "HEAD", the criterion stays `stale`, and the item
  * never accepts.
@@ -58,7 +58,7 @@ describe('CLI --commit normalization through git (cli-boundary)', () => {
     // Record the run at the omitted default (which resolves HEAD == `head`).
     expect(runCli(['accept', 'run', ev, '--result', 'pass'], io)).toBe(0)
 
-    // The exact graphify command: explicit --commit HEAD must match the recorded run.
+    // The exact engram command: explicit --commit HEAD must match the recorded run.
     out.length = 0
     runCli(['report', '--require-accepted', '--format', 'json', '--commit', 'HEAD'], io)
     const text = out.join('')

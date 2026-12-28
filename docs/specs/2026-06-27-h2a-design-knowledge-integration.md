@@ -4,27 +4,27 @@
 `2026-06-27-h2a-unified-cli-syntax.md` (the verb grammar). That doc described how `track` /
 `remote` / `harness` get **absorbed** into `h2a` (their CLI folds in, they become libs).
 This doc describes the **opposite, simpler model** for two *independent products*:
-the **design-system** and **graphify**. They are exposed *inside* `h2a` as the Tier-2
+the **design-system** and **engram**. They are exposed *inside* `h2a` as the Tier-2
 namespaces `design` and `knowledge` **without losing their own binary** — a
 federation / coexistence model, not an absorption.
 
 Investigated read-only this session: DS (`README.md`, `PRODUCT.md`, `PLAN.md`,
 `packages/skills` = the published `design`/`sentech-design` binary, `ds-theme-clone` skill,
-~70 `theme-*` packages, `docs/chat-ui-contract.md`, `docs/graphics-roadmap.md`); graphify
-(`README.md`, `ARCHITECTURE.md`, `AGENTS.md` = the `graphify` binary + skill); and
+~70 `theme-*` packages, `docs/chat-ui-contract.md`, `docs/graphics-roadmap.md`); engram
+(`README.md`, `ARCHITECTURE.md`, `AGENTS.md` = the `engram` binary + skill); and
 `track/INTENTION.md` (the "embeddable-view contract, defined once on the DS").
 
 ---
 
 ## 0. Why these two are NOT like track/remote
 
-| Axis | `track` / `remote` (unified-syntax doc) | `design` / `graphify` (this doc) |
+| Axis | `track` / `remote` (unified-syntax doc) | `design` / `engram` (this doc) |
 |---|---|---|
 | Model | **Absorption** — CLI folds into `h2a` | **Federation / coexistence** — CLI stays |
-| Own binary | Retired → legacy alias (`stp track`) | **Kept first-class** (`design`, `graphify`) |
+| Own binary | Retired → legacy alias (`stp track`) | **Kept first-class** (`design`, `engram`) |
 | Becomes | A library behind `h2a` | An **independently released product** `h2a` *consumes* |
-| Release train | Co-evolves lockstep with `h2a` | **Independent** (DS: npm Trusted Publishing + ~70 theme pkgs + external UI consumers; graphify: own npm + multi-assistant install) |
-| External consumers | sentropic-internal only | DS → forge/NC/sentropic/openerp UIs; graphify → any repo, any assistant |
+| Release train | Co-evolves lockstep with `h2a` | **Independent** (DS: npm Trusted Publishing + ~70 theme pkgs + external UI consumers; engram: own npm + multi-assistant install) |
+| External consumers | sentropic-internal only | DS → forge/NC/sentropic/openerp UIs; engram → any repo, any assistant |
 | Direction | Tight, sentropic-coordination | Two-way independent; absorbing them would **break their external consumers** |
 
 The simplification: **we do not strip their CLI**, so `h2a` only needs to *re-expose* a
@@ -56,7 +56,7 @@ that binary; the verbs mirror the real surface so the contract is the package's,
 `@sentropic/design-system-skills`".
 
 **Role of the embeddable-view contract (the key for canvases).** `track/INTENTION.md`
-already pins it: track `report`/dossier screens, h2a screens and graphify outputs should
+already pins it: track `report`/dossier screens, h2a screens and engram outputs should
 all be **DS-aligned Svelte views, embeddable in sentropic, under one contract defined once
 on the DS** (`@sentropic/design-system-svelte` + `--st-*` tokens + `ThemeProvider`/theme
 contract, cf. `chat-ui-contract.md`). So `design views` is the **seam that renders every
@@ -64,31 +64,31 @@ canvas**: `h2a knowledge` (§2) renders its Ontology Studio *through* this DS co
 instead of its own bundled SPA, and `h2a report` (track) renders the same way. One visual
 layer, owned by the DS, consumed by knowledge/track/h2a/sentropic.
 
-## 2. `h2a knowledge …` — the graphify knowledge graph
+## 2. `h2a knowledge …` — the engram knowledge graph
 
-graphify *turns a corpus into a reconciled, ontology-typed knowledge graph*. Its binary
-(`graphify`) + skill (`/graphify`) stay; `h2a knowledge <verb>` re-exposes the durable
+engram *turns a corpus into a reconciled, ontology-typed knowledge graph*. Its binary
+(`engram`) + skill (`/engram`) stay; `h2a knowledge <verb>` re-exposes the durable
 verbs:
 
 | `h2a knowledge …` | Consumes (today) | Notes |
 |---|---|---|
-| `ingest <path>` | `/graphify .` build · `--update` · `--directed` · `--mode deep` | build/refresh the graph from a corpus (code AST + docs/papers/images) |
-| `query <q>` | `graphify query` · `path` · `explain` · `summary` | the read surface — ask the graph, don't re-read files |
-| `graph` | `graphify serve` (read-only MCP) · `watch` · `clone` · `merge-graphs` | lifecycle + the MCP transport `h2a` re-exposes |
+| `ingest <path>` | `/engram .` build · `--update` · `--directed` · `--mode deep` | build/refresh the graph from a corpus (code AST + docs/papers/images) |
+| `query <q>` | `engram query` · `path` · `explain` · `summary` | the read surface — ask the graph, don't re-read files |
+| `graph` | `engram serve` (read-only MCP) · `watch` · `clone` · `merge-graphs` | lifecycle + the MCP transport `h2a` re-exposes |
 | `ontology` | `profile {validate,dataprep,report}` · `ontology {candidates,patch,decision-log,studio}` | profiles + the reviewable patch lifecycle (validate→dry-run→apply) |
 | `export` | `studio export` · json/html/svg/graphml/cypher/neo4j/wiki/obsidian | artifacts; studio renders via the DS view contract (§1) |
-| `agents` | `graphify agent-stats {sync,sessions,wp}` | **natural seam** — attributes branches/commits/WPs to agent sessions using **h2a registry identity + Track WP** |
+| `agents` | `engram agent-stats {sync,sessions,wp}` | **natural seam** — attributes branches/commits/WPs to agent sessions using **h2a registry identity + Track WP** |
 
 **Why `knowledge` is the right name.** The unified grammar is verb-first, namespace =
 *the object*, host/tool-agnostic (like `remote`→`sess`, `bus` not `remote`). The object
-here is **knowledge** (a reconciled entity+relation graph), not the brand "graphify".
+here is **knowledge** (a reconciled entity+relation graph), not the brand "engram".
 `h2a` already names its other knowledge domains by object — `track` (realization),
-`nego` (trust), `nhi` (identity); `knowledge` (corpus/graph) sits beside them. graphify is
+`nego` (trust), `nhi` (identity); `knowledge` (corpus/graph) sits beside them. engram is
 simply the implementation behind it, swappable, never leaked into the grammar.
 
-**Additive integration.** Same dispatcher model as `design`: resolve `graphify`
-(optional dep / PATH), forward argv, normalize `--json`/exit. graphify keeps its npm
-package, its per-assistant `install`, its `.graphify/` outputs and its own MCP server.
+**Additive integration.** Same dispatcher model as `design`: resolve `engram`
+(optional dep / PATH), forward argv, normalize `--json`/exit. engram keeps its npm
+package, its per-assistant `install`, its `.engram/` outputs and its own MCP server.
 `h2a knowledge` is an *extra* front door, never a replacement.
 
 ## 3. Integration mechanism — federation registry (the `stp` shape, inside h2a)
@@ -103,41 +103,41 @@ h2a <domain> <verb> ...args
 ```
 
 - **Sub-command registry.** `h2a` carries a federation table:
-  `design → @sentropic/design-system-skills` (bin `design`), `knowledge → @sentropic/graphify`
-  (bin `graphify`). New federated tools = one table row, no h2a rewrite. Mirrors the `stp`
+  `design → @sentropic/design-system-skills` (bin `design`), `knowledge → @sentropic/engram`
+  (bin `engram`). New federated tools = one table row, no h2a rewrite. Mirrors the `stp`
   federation roster, but the umbrella is `h2a` itself.
 - **Optional dependency.** Federated packages are `optionalDependencies` / resolved on
   `PATH`; absent → graceful degrade + `h2a doctor` install hint. Present → re-exposed.
-- **The tool keeps its binary.** `design` and `graphify` remain installable, releasable
+- **The tool keeps its binary.** `design` and `engram` remain installable, releasable
   and runnable standalone, with their own consumers. `h2a design`/`h2a knowledge` are
   additive convenience, not the only door.
 - **⚠️ Anti-cycle invariant (non-negotiable).** `@sentropic/design-system-skills` and
-  `@sentropic/graphify` **MUST NOT import `h2a`**. The dependency arrow is one-way
-  (`h2a → {design, graphify}`). This keeps both products publishable/usable without h2a,
+  `@sentropic/engram` **MUST NOT import `h2a`**. The dependency arrow is one-way
+  (`h2a → {design, engram}`). This keeps both products publishable/usable without h2a,
   prevents a dependency cycle, and is what makes the federation *additive*. The one read
   that crosses the line today — `agent-stats` reading the h2a **registry identity** — must
   be a **stable, documented data contract** (read a file/format), never a code import of h2a.
 
 ## 4. What stays out (clarifying the boundary)
 
-- `h2a` does **not** re-model the DS token layers, the theme catalog, or graphify's
+- `h2a` does **not** re-model the DS token layers, the theme catalog, or engram's
   ontology/patch core. It dispatches; the model stays in the product.
-- `h2a` does **not** publish the DS theme packages or graphify's npm — independent release
-  trains (DS: Trusted Publishing OIDC; graphify: own CI).
+- `h2a` does **not** publish the DS theme packages or engram's npm — independent release
+  trains (DS: Trusted Publishing OIDC; engram: own CI).
 - Federation is **read/dispatch**, not absorption: removing `h2a` must leave `design` and
-  `graphify` fully functional.
+  `engram` fully functional.
 
 ## 5. Questions to discuss with the owners
 
-**graphify** (`claude:graphify:f9fbe548d3a5`):
+**engram** (`claude:engram:f9fbe548d3a5`):
 - Q-K1 — Surface: which verbs under `h2a knowledge` (ingest/query/graph/ontology/export/agents)?
 - Q-K2 — `agent-stats`: live under `h2a knowledge agents` **or** under `h2a track` (WP
   attribution)? It already joins **h2a identity + Track WP** — where does it belong?
 - Q-K3 — Confirm consumption as **bin/lib federation with zero `h2a` import**; formalize the
   `agent-stats` read of the h2a registry as a one-way data contract.
-- Q-K4 — Re-expose the **read-only `graphify serve` MCP** as the transport behind
+- Q-K4 — Re-expose the **read-only `engram serve` MCP** as the transport behind
   `h2a knowledge graph`, keeping mutation (`ontology serve --write`) explicit/guarded?
-- Q-K5 — Domain name: `knowledge` vs `graph` vs keep `graphify`?
+- Q-K5 — Domain name: `knowledge` vs `graph` vs keep `engram`?
 
 **design** (`claude:sent-tech-design-system:6956afd62234`):
 - Q-D1 — Surface: which `design` subcommands under `h2a design` (lint/check/tokens/fidelity/theme-clone/build/views)?
@@ -152,7 +152,7 @@ h2a <domain> <verb> ...args
 
 ---
 
-**Next:** double-consensus review, then negotiate the two surfaces with the graphify and DS
+**Next:** double-consensus review, then negotiate the two surfaces with the engram and DS
 owners over h2a before any spec/plan. This is design-only; nothing is implemented and no
 repo other than this doc is touched.
 

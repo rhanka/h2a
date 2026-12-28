@@ -31,7 +31,7 @@ function loadFixture(name: string): string {
 describe("agent-stats redaction (privacy)", () => {
   it("strips emails, tokens, and home paths from evidence", () => {
     const home = "/home/antoinefa";
-    const raw = "git commit by fabien.antoine@gmail.com token=ghp_ABCDEFGHIJKLMNOPQRSTUVWX in /home/antoinefa/src/graphify";
+    const raw = "git commit by fabien.antoine@gmail.com token=ghp_ABCDEFGHIJKLMNOPQRSTUVWX in /home/antoinefa/src/engram";
     const out = redact(raw, home);
     expect(out).not.toContain("fabien.antoine@gmail.com");
     expect(out).not.toContain("ghp_ABCDEFGHIJKLMNOPQRSTUVWX");
@@ -82,7 +82,7 @@ describe("agent-stats redaction (privacy)", () => {
   });
 
   it("normalizes absolute home paths to ~ for on-disk privacy", () => {
-    expect(pathToTilde("/home/antoinefa/src/graphify", "/home/antoinefa")).toBe("~/src/graphify");
+    expect(pathToTilde("/home/antoinefa/src/engram", "/home/antoinefa")).toBe("~/src/engram");
     // Even without the exact home passed, generic /home/<user> and /Users/<user> are stripped.
     expect(pathToTilde("/home/someone/x/y", "/nonmatch")).toBe("~/x/y");
     expect(pathToTilde("/Users/bob/proj", "/nonmatch")).toBe("~/proj");
@@ -204,9 +204,9 @@ describe("agent-stats end-to-end attribution (WP1 acceptance)", () => {
     writeFileSync(
       join(regDir, "instances.jsonl"),
       JSON.stringify({
-        id: "claude:graphify:17bddf135979",
-        name: "graphify",
-        workspace: { path: root, host: "claude", label: "graphify" },
+        id: "claude:engram:17bddf135979",
+        name: "engram",
+        workspace: { path: root, host: "claude", label: "engram" },
       }) + "\n",
     );
     return { repoRoot: root, commitSha: "37fbdee0000000000000000000000000000000ab" };
@@ -225,7 +225,7 @@ describe("agent-stats end-to-end attribution (WP1 acceptance)", () => {
 
     // correlate against an injected git log containing the real wp1 commit.
     const instances: H2aInstance[] = [
-      { id: "claude:graphify:17bddf135979", host: "claude", name: "graphify", workspacePath: repoRoot, label: "graphify" },
+      { id: "claude:engram:17bddf135979", host: "claude", name: "engram", workspacePath: repoRoot, label: "engram" },
     ];
     const links = correlate({
       facts: [fact],
@@ -237,7 +237,7 @@ describe("agent-stats end-to-end attribution (WP1 acceptance)", () => {
     const rank1 = links.find((l) => l.rule === "commit-sha-output");
     expect(rank1).toBeDefined();
     expect(rank1!.target).toMatchObject({ kind: "commit", branch: "wp1-repo-keys" });
-    expect(rank1!.agentId).toBe("claude:graphify:17bddf135979");
+    expect(rank1!.agentId).toBe("claude:engram:17bddf135979");
     expect(rank1!.agentId).not.toBe("antoinefa");
     expect(rank1!.confidence).toBe("high");
 
@@ -263,8 +263,8 @@ describe("agent-stats end-to-end attribution (WP1 acceptance)", () => {
     expect(result.inRepo).toBeGreaterThanOrEqual(1);
     expect(result.factsTotal).toBeGreaterThanOrEqual(1);
 
-    // facts.jsonl is written under .graphify/agents and contains NO raw prompt text.
-    const factsRaw = readFileSync(join(repoRoot, ".graphify", "agents", "facts.jsonl"), "utf-8");
+    // facts.jsonl is written under .engram/agents and contains NO raw prompt text.
+    const factsRaw = readFileSync(join(repoRoot, ".engram", "agents", "facts.jsonl"), "utf-8");
     expect(factsRaw).toContain("fixture-wp1-0001");
     expect(factsRaw).not.toContain("Implement WP1 repo-key cross-repo identity keys");
     // PRIVACY: no absolute home paths persisted (redacted to ~).
@@ -276,14 +276,14 @@ describe("agent-stats end-to-end attribution (WP1 acceptance)", () => {
       { sha: commitSha, subject: "feat(merge): repo-key cross-repo identity keys (WP1)" },
     ]);
     expect(links.some((l) => l.rule === "commit-sha-output")).toBe(true);
-    const agentRow = rows.find((r) => r.agentId === "claude:graphify:17bddf135979");
+    const agentRow = rows.find((r) => r.agentId === "claude:engram:17bddf135979");
     expect(agentRow).toBeDefined();
     expect(agentRow!.commits).toBeGreaterThanOrEqual(1);
     expect(agentRow!.branches).toBeGreaterThanOrEqual(1);
     expect(agentRow!.wpsTouched).toContain("WP1");
 
     const table = formatStatsTable(rows);
-    expect(table).toContain("claude:graphify:17bddf135979");
+    expect(table).toContain("claude:engram:17bddf135979");
     expect(table).not.toContain("antoinefa");
 
     // sessions listing + branch filter

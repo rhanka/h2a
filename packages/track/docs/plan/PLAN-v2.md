@@ -88,7 +88,7 @@ Recommendation: **commit M2a now**; M2b after D3; M3/M4/M5 are design-doc-first.
 - **Depends on:** **D2**. Under the **lease-lock default**, this milestone is largely **absorbed by M3** and may not be built at all.
 
 ## M5 — Surfaced (UI / embeddable views) — *cross-cutting*
-- **Scope:** Svelte screens on `@sentropic/design-system-svelte` for `report` + decision **dossiers**, embeddable in sentropic under a **shared embeddable-view contract** defined once on the design system and consumed by track / h2a / graphify / sentropic. UX ref: `../immo` backlog.
+- **Scope:** Svelte screens on `@sentropic/design-system-svelte` for `report` + decision **dossiers**, embeddable in sentropic under a **shared embeddable-view contract** defined once on the design system and consumed by track / h2a / engram / sentropic. UX ref: `../immo` backlog.
 - **Depends on:** **D5** — a `coordinate`-level decision (the contract isn't track's alone to define).
 
 ---

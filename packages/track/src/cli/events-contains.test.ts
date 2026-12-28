@@ -78,7 +78,7 @@ describe('track events-contains', () => {
     base.appendCommand([evt({ id: 'evt-keep-2', aggregateId: 'item-X', type: 'realization.transition', payload: { to: 'in-progress' } })])
     base.appendCommand([evt({ id: 'evt-lost-3', aggregateId: 'item-X', type: 'realization.transition', payload: { to: 'done' } })])
 
-    // Candidate dropped the last base event (the graphify-style loss: a committed event vanished).
+    // Candidate dropped the last base event (the engram-style loss: a committed event vanished).
     const candPath = logPath('cand')
     const lines = readFileSync(basePath, 'utf8').split('\n').filter((l) => l.trim().length > 0)
     writeFileSync(candPath, lines.slice(0, 2).join('\n') + '\n', 'utf8')
