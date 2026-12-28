@@ -1028,7 +1028,6 @@ class Harness {
   connectGate: ((socketPath: string) => Promise<void>) | undefined;
   /** Known endpoints with no host behind them (the unused socket generation). */
   absentEndpoints: string[] = [];
-  /** Absence proof of the runtime; the real one takes the host publication lock. */
   proveAbsent: ((socketPath: string, failure: unknown) => Promise<boolean>) | undefined;
   /** Runs once the station returned, before the clean-exit invariant. */
   afterStation: (() => void | Promise<void>) | undefined;
@@ -3670,31 +3669,36 @@ describe("Clean exit — no host connection outlives the station", () => {
   });
 });
 
-describe("Inventory — an absent endpoint is proven absent sparingly", () => {
-  it("should take the publication-lock proof at most once per 30 s for an absent endpoint", async () => {
+describe("Inventory — endpoint publication between polls", () => {
+  it("rechecks absence as a host starts publishing and sees it on the next poll", async () => {
     const h = new Harness();
-    h.absentEndpoints = ["/fake/absent.sock"];
-    const proofs: number[] = [];
-    h.proveAbsent = async (socketPath, failure) => {
-      expect(socketPath).toBe("/fake/absent.sock");
-      expect((failure as NodeJS.ErrnoException).code).toBe("ENOENT");
-      proofs.push(h.now);
-      return true;
-    };
-    // Twelve refreshes, two seconds apart: 24 s of station time.
-    for (let i = 0; i < 12; i += 1) h.step((x) => void (x.now += 2_000));
-    h.step((x) => {
-      // The absent endpoint does not degrade the panel: the view is complete.
-      expect(x.lastSnapshot().degraded).toBe(false);
-      expect(proofs).toHaveLength(1);
-      x.now += 31_000;
-    });
-    h.step(tick, tick);
+    const path = "/fake/publishing.sock";
+    h.absentEndpoints = [path];
+    let publishing = false;
+    const proveAbsent = vi.fn(async () => !publishing);
+    h.proveAbsent = proveAbsent;
+    let published: FakeHost;
+    h.step(
+      x => {
+        expect(proveAbsent).toHaveBeenCalled();
+        expect(x.lastSnapshot().degraded).toBe(false);
+        proveAbsent.mockClear();
+        publishing = true;
+        x.now += 2_000;
+      },
+      x => {
+        expect(proveAbsent).toHaveBeenCalled();
+        x.absentEndpoints = [];
+        published = x.fleet.host(path);
+        published.add("h2a-published");
+        x.now += 2_000;
+      },
+      x => {
+        expect(published.connects).toBeGreaterThan(0);
+        expect(x.lastSnapshot().degraded).toBe(false);
+      },
+    );
     await h.run();
-    // One more proof once the first one is older than 30 s, never one per refresh.
-    expect(proofs).toHaveLength(2);
-    expect(proofs[1]! - proofs[0]!).toBeGreaterThanOrEqual(30_000);
-    expect(h.displayed()).toEqual(["h2a-api"]);
   });
 });
 

@@ -39,20 +39,28 @@ describe("native fleet ownership", () => {
     expect(resolveNativeOwner(session.id, inventory)).toMatchObject({ state: "found", client });
     expect(attempts).toBe(5);
   });
-  it.each(["live-owner", "lock-timeout"])("should adopt a healthy successor after a raced %s absence proof", async (failure) => {
-    let attempts = 0;
-    const client = { list: async () => [session] } as unknown as NativeTerminalClient;
-    const inventory = await collectNativeInventory([endpoints[0]!], async () => {
-      if (attempts++ === 0) throw Object.assign(new Error("old host died"), { code: "ECONNREFUSED" });
-      return client;
-    }, async () => {
-      if (failure === "lock-timeout") throw new Error("publication lock timed out");
-      return false;
-    });
-    expect(inventory.complete).toBe(true);
-    expect(resolveNativeOwner(session.id, inventory)).toMatchObject({ state: "found", client });
-    expect(attempts).toBe(2);
+  it("should leave the endpoint unknown after one connection when the proof returns false", async () => {
+    const connect = vi.fn().mockRejectedValueOnce(Object.assign(new Error("not published yet"), { code: "ENOENT" }));
+    const proveAbsent = vi.fn().mockResolvedValue(false);
+    const inventory = await collectNativeInventory([endpoints[0]!], connect, proveAbsent);
+    expect(inventory.complete).toBe(false);
+    expect(connect).toHaveBeenCalledOnce();
+    expect(proveAbsent).toHaveBeenCalledOnce();
   });
+
+  it.each(["H2A_ENDPOINT_LIVE_OWNER", "H2A_PUBLICATION_LOCK_TIMEOUT"])(
+    "should adopt a healthy successor on its second connect after %s",
+    async code => {
+      const client = { list: async () => [session], close: vi.fn() } as unknown as NativeTerminalClient;
+      const connect = vi.fn().mockRejectedValueOnce(new Error("not published yet")).mockResolvedValue(client);
+      const inventory = await collectNativeInventory([endpoints[0]!], connect, async () => {
+        throw Object.assign(new Error("publication in progress"), { code });
+      });
+      expect(inventory.complete).toBe(true);
+      expect(resolveNativeOwner(session.id, inventory)).toMatchObject({ state: "found", client });
+      expect(connect).toHaveBeenCalledTimes(2);
+    },
+  );
   for (const owner of endpoints) {
     it(`should retain the client and socket owning a session on ${owner}`, async () => {
       const clients = new Map(endpoints.map(path => [path, { list: async () => path === owner ? [session] : [] }]));

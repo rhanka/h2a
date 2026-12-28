@@ -68,28 +68,31 @@ export async function collectNativeInventory<C extends NativeInventoryClient = N
         };
       } catch (error) {
         let publisherObserved = false;
+        let retry = true;
         try {
-          if (await proveAbsent?.(socketPath, error)) {
+          const absent = await proveAbsent?.(socketPath, error);
+          if (absent) {
             return { ok: true as const, host: { socketPath, absent: true as const }, sessions: [] };
           }
+          retry = absent !== false;
         } catch (proofError) {
           publisherObserved = publicationContenderObserved(proofError);
           error = new Error(`${error instanceof Error ? error.message : String(error)}; absence proof failed: ${proofError instanceof Error ? proofError.message : String(proofError)}`);
         }
-        // A successor can publish while the serialized absence proof waits.
-        // Reconnect once before treating that earlier connect failure as unknown.
-        try {
-          const { client, sessions } = await readNativeTerminalSuccessor(async () => {
-            const client = await connect(socketPath);
-            try { return { client, sessions: await client.list() }; }
-            catch (failure) { client.close(); throw failure; }
-          }, publisherObserved);
-          return {
-            ok: true as const,
-            host: { socketPath, client },
-            sessions: sessions.map((session) => ({ ...session, socketPath })),
-          };
-        } catch { /* No healthy successor: preserve the proof's fail-closed diagnostic. */ }
+        if (retry) {
+          try {
+            const { client, sessions } = await readNativeTerminalSuccessor(async () => {
+              const client = await connect(socketPath);
+              try { return { client, sessions: await client.list() }; }
+              catch (failure) { client.close(); throw failure; }
+            }, publisherObserved);
+            return {
+              ok: true as const,
+              host: { socketPath, client },
+              sessions: sessions.map((session) => ({ ...session, socketPath })),
+            };
+          } catch { /* Preserve the original failure when no successor answers. */ }
+        }
         return {
           ok: false as const,
           host: { socketPath, reason: error instanceof Error ? error.message : String(error) },
