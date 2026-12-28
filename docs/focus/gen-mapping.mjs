@@ -17,7 +17,7 @@ const TODAY = {
   trk: "@sentropic/track",
   harn: "@sentropic/harness",
   dsg: "@sentropic/design-system-skills",
-  gfy: "engram",
+  engram: "engram",
   ast: "@sentropic/agent-stats",
 };
 // tomorrow lib labels — SIMPLIFIÉ (décision Fabien): 3 packages h2a possède
@@ -385,12 +385,12 @@ const extend = [
     R("design init --extract", false, DASH, "h2a design tokens", "dsg","add", { desc: "extrait les tokens de design"}),
     R("ds-theme-clone (skill)", false, "claude: ds-theme-clone", "h2a design theme clone <id>", "dsg","add", { desc: "clone un thème de marque mesuré"}),
     R("embeddable-view (pkg)", false, DASH, "h2a design views", "dsg","add", { desc: "vues design embarquables"}),
-    R("engram . build (--update/deep)", false, "/engram", "h2a knowledge ingest <path>", "gfy","add", { desc: "ingère une source dans le graphe"}),
-    R("engram query (path/explain)", false, "/engram", "h2a knowledge query <q>", "gfy","add", { desc: "interroge le graphe de connaissance"}),
-    R("engram serve/watch/clone/merge", false, "/engram", "h2a knowledge graph", "gfy","add", { desc: "sert et synchronise le graphe"}),
-    R("engram profile / ontology", false, "/engram", "h2a knowledge ontology", "gfy","add", { desc: "gère l'ontologie du graphe"}),
-    R("engram studio export", false, "/engram", "h2a knowledge export", "gfy","add", { desc: "exporte le graphe (studio)"}),
-    R("engram agent-stats {sync,..}", false, "/engram", "h2a knowledge agents", "gfy","add", { desc: "intègre les stats agents au graphe"}),
+    R("engram . build (--update/deep)", false, "/engram", "h2a knowledge ingest <path>", "engram","add", { desc: "ingère une source dans le graphe"}),
+    R("engram query (path/explain)", false, "/engram", "h2a knowledge query <q>", "engram","add", { desc: "interroge le graphe de connaissance"}),
+    R("engram serve/watch/clone/merge", false, "/engram", "h2a knowledge graph", "engram","add", { desc: "sert et synchronise le graphe"}),
+    R("engram profile / ontology", false, "/engram", "h2a knowledge ontology", "engram","add", { desc: "gère l'ontologie du graphe"}),
+    R("engram studio export", false, "/engram", "h2a knowledge export", "engram","add", { desc: "exporte le graphe (studio)"}),
+    R("engram agent-stats {sync,..}", false, "/engram", "h2a knowledge agents", "engram","add", { desc: "intègre les stats agents au graphe"}),
     R("@sentropic/agent-stats-core (lib)", false, DASH, "consommé par h2a (dep optionnelle)", "ast","add", { desc: "lib de mesure consommée par h2a"}),
     R("agent-stats stats <id>", false, DASH, "h2a stats <id>", "ast","add", { desc: "stats d'un agent"}),
     R("agent-stats report", false, DASH, "h2a stats <id> --report", "ast","add", { desc: "rapport de stats d'un agent"}),
@@ -415,7 +415,7 @@ const SECTIONS = [
 // ---- per-CLI tallies ----
 const CLI_OF_TODAY = {
   hcli: "h2a-cli", rcli: "remote-cli", trk: "track",
-  harn: "harness", dsg: "design-system-skills", gfy: "engram", ast: "agent-stats",
+  harn: "harness", dsg: "design-system-skills", engram: "engram", ast: "agent-stats",
 };
 const cli_user = {};
 const cli_plumb = {};

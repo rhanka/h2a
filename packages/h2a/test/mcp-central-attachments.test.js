@@ -408,7 +408,7 @@ test("R6 Claude defaults to central without configuration and preserves the exac
   const repo = join(f.dir, "repo-a");
   const path = join(repo, ".mcp.json");
   const original = readFileSync(resolve("packages/h2a/test/fixtures/pilot-mcp.json.pre-incident"));
-  const hash = "4cb2e5d3186cb16665c91b69f7e93be1d9bc9eda61b5bab8a7adfcea8eb50f41";
+  const hash = "51ee038c1d07c8354c3de1992e7b698d363388de32fe136cc7640d11ad19a303";
   assert.equal(createHash("sha256").update(original).digest("hex"), hash);
   writeFileSync(path, original, { mode: 0o640 });
   execFileSync("git", ["init", "-q", repo]);

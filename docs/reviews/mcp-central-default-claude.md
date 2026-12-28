@@ -10,9 +10,11 @@ the final committed SHA.
 **Claude central is ON by default on Linux for qualified native conversation
 IDs.** The owner closes R6 by the zero-project-write invariant and exact
 byte-preservation tests. The historical cause remains **unknown**: the 0.98.0
-writer did not destroy Engram in reproduction. `H2A_MCP_CENTRAL=0` and
+writer did not destroy the foreign server in reproduction. `H2A_MCP_CENTRAL=0` and
 `h2a.central.enabled=false` select stdio for new connections. Codex/agy stay
 stdio. No delivery, publication or owner-state migration was performed.
+
+> The third-party server of the incident was renamed `sample-graph` in this report and in the test input. The hashes below are those of the original input.
 
 ## Proven corrections
 
@@ -43,7 +45,7 @@ The owner-supplied pre-incident `HEAD:.mcp.json` from tracked
 `packages/h2a/test/fixtures/pilot-mcp.json.pre-incident`: 346 bytes, UTF-8/LF,
 no BOM, SHA-256
 `4cb2e5d3186cb16665c91b69f7e93be1d9bc9eda61b5bab8a7adfcea8eb50f41`.
-It contains Engram's `npx.cmd`, 0.23.1 arguments, Windows graph path and
+It contains the foreign server's `npx.cmd`, 0.23.1 arguments, Windows graph path and
 tool profile. Tests load these exact bytes and verify their hash.
 
 The supplied incident sequence enables `h2a.central.enabled` without an
@@ -64,14 +66,14 @@ mode was not supplied.
 | Route | Published 0.98.0 | Candidate |
 | --- | --- | --- |
 | Restore preparation alone | Zero project writes; bytes preserved. | Zero project writes. |
-| Run preparation | `writeFileSync` + `chmodSync`; Engram retained, h2a added; mode `0600`; no backup. | Zero project writes; bytes, mode, inode, timestamps and git status preserved. |
-| Restore followed by re-entered run | Same two writes and retained Engram. | Zero project writes with the same preservation checks. |
-| Explicit host writer | Engram retained; no backup. | Tracked write refused with code 2; explicit `--allow-tracked` succeeds, preserving original Engram bytes/mode and making an exact backup. |
+| Run preparation | `writeFileSync` + `chmodSync`; foreign server retained, h2a added; mode `0600`; no backup. | Zero project writes; bytes, mode, inode, timestamps and git status preserved. |
+| Restore followed by re-entered run | Same two writes; foreign server retained. | Zero project writes with the same preservation checks. |
+| Explicit host writer | Foreign server retained; no backup. | Tracked write refused with code 2; explicit `--allow-tracked` succeeds, preserving original foreign bytes/mode and making an exact backup. |
 
-The published git diff adds h2a after Engram; it does not replace Engram.
-Repeated published launches are byte-idempotent and retain Engram. This
+The published git diff adds h2a after the foreign server; it does not replace the foreign server.
+Repeated published launches are byte-idempotent and retain the foreign server. This
 reproduces the unsafe implicit tracked-file modification. Both real-server
-probes and the focused automated tests observe `engramDestroyed=false`.
+probes and the focused automated tests observe `foreignDestroyed=false`.
 The historical cause remains unknown. R6 is closed by the owner's decision:
 the candidate makes zero project writes and preserves the exact input bytes,
 metadata and git status. No historical destruction reproduction is claimed.
@@ -82,7 +84,7 @@ Restore calls its transport preparation at `index.js:6915`; an absent-session
 tab in `launch-layout.js:54` re-enters `h2a run`. The writer parses the existing
 JSON, retains foreign servers and spreads them before adding h2a
 (`cli.js:3732–3769`). Neither h2a alias matching nor standalone Track matching
-matches the actual Engram server. The rollback restores the captured
+matches the actual foreign server. The rollback restores the captured
 contents. The complete literal `.mcp.json` inventory of both published dist
 trees identifies no additional project writer in run/restore; the installation
 doctor reference reads a conventional plugin config. The runtime bypasses the
@@ -99,9 +101,9 @@ Raw output includes:
 
 ```text
 R6 real published central: kind=started endpoint=http://127.0.0.1:48000/mcp privateMarker=true unchangedPublishedCode=true
-R6 real published run: projectWrites=2 bytesEqual=false mode=600 servers=["graphify-ts","h2a"] engramDestroyed=false
+R6 real published run: projectWrites=2 bytesEqual=false mode=600 servers=["sample-graph","h2a"] foreignDestroyed=false
 R6 real published restore-only: projectWrites=0 bytesEqual=true
-R6 real published restore-reentered-run: projectWrites=2 bytesEqual=false mode=600 servers=["graphify-ts","h2a"] engramDestroyed=false
+R6 real published restore-reentered-run: projectWrites=2 bytesEqual=false mode=600 servers=["sample-graph","h2a"] foreignDestroyed=false
 R6 destruction RED: NOT REPRODUCED; no parser, merge, writer or lifecycle mock
 ```
 

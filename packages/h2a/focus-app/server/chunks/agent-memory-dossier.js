@@ -421,7 +421,7 @@ var agentMemoryDossier = {
 					key: "autre-projet-nomme-ctx",
 					title: "Un autre projet nommé « ctx » (à confirmer)",
 					behavior: "D’autres projets partagent ce nom sans forcément correspondre au besoin — ctxrs/ctx (Rust, indexe des logs d’agents existants vers SQLite, rappel en lecture seule, 953 étoiles), context-hub/generator (PHP, générateur de doc de code plus MCP).",
-					consequence: "L’ambiguïté est réelle (6 projets recensés) — il faut faire confirmer lequel était visé avant d’investir. Le même piège existe pour engram : une recherche web publique sur « engram » fait remonter Engram-Labs/engram, qui n’est PAS ce dépôt."
+					consequence: "L’ambiguïté est réelle (6 projets recensés) — il faut faire confirmer lequel était visé avant d’investir. Le même piège existe pour engram : une recherche web publique sur « engram » fait remonter un projet public d’un autre auteur, qui n’est PAS ce dépôt."
 				}
 			],
 			mechanisms: [{
