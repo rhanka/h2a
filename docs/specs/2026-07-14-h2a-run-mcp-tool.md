@@ -1,5 +1,23 @@
 # EVOL: canonical MCP `h2a_run` for Claude and Codex
 
+## Vibe with the system keyring
+
+The workstation owner can put a `0600` file named `vibe-keyring.json` in
+`.config/sentropic/h2a` under the service user's passwd home directory
+(`.config/sentropic/remote-cli` if the `h2a` directory is absent).
+Set its only field, `home`, to an absolute
+canonical path to a private, owner-only `0700` Vibe folder outside Git
+checkouts. Use a single-link settings file and paths with no symlinks. The
+Vibe folder must have no `.env`.
+The daemon needs its service user's D-Bus session for Vibe to reach the
+keyring. Clear the legacy `H2A_VIBE_ENV_FILE` pointer before enabling this
+mode.
+
+The last sign-in made in Vibe is used by all Vibe folders because the keyring
+holds one login per type. With this file in place, use `headless: true` for
+delegated Vibe builds and reviews. The supervisor makes one attempt per
+launch in keyring mode.
+
 ## Launch response and polling
 
 `h2a_run` responds within 50 seconds (the server uses a 49-second wait budget).

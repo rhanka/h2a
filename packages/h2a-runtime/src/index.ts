@@ -20,6 +20,7 @@ import { pathToFileURL } from "node:url";
 
 import { Command, Help } from "commander";
 import { launchVibeHeadless, type VibeDelegationCheck } from "./vibe-headless.js";
+import { assertVibeKeyringSupervised, VIBE_SHARED_LOGIN_HELP, VibeKeyringError } from "./vibe-keyring.js";
 import { journalLaneIntent, queryLanes, recordLane } from "./lane-journal.js";
 import { attachLaneStore, probeLaneStore } from "./lane-store.js";
 import { resolveSeatEnrollmentProvider } from "./cli-seat-codecs.js";
@@ -1667,6 +1668,10 @@ export async function startJob(job: RegistryEntry): Promise<StartJobResult> {
   const task = job.task ?? "";
   const headless = job.headless === true;
   const trackWp = job.trackWp;
+  if (job.tool === "vibe") {
+    try { assertVibeKeyringSupervised(); }
+    catch (error) { return { started: false, error: (error as Error).message }; }
+  }
   // Mirror the job under track as soon as it actually starts (best-effort).
   const mirrorNew = () => {
     if (trackWp) {
@@ -7141,6 +7146,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
       "classify this detached session as a background worker excluded from human restore",
     )
     .option("--interactive", "keep a detached Vibe prompt in interactive mode")
+    .addHelpText("after", `\nVibe keyring launches use the workstation's vibe-keyring.json. ${VIBE_SHARED_LOGIN_HELP}\n`)
     .option("--idle-timeout-ms <ms>", "headless Vibe idle watchdog delay in milliseconds (default 120000)")
     .option("--max-duration-ms <ms>", "headless Vibe total run budget in milliseconds (default 3600000, ceiling 10800000)")
     .option("--completion-marker <marker>", "headless Vibe completion marker required on final line (default DONE)")
@@ -7230,6 +7236,19 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
           opts.headless === true ||
           opts.background === true ||
           opts.json === true;
+        if (coerceCliProfileName(profile) === "vibe" && (structuredLaunch || opts.interactive) && !vibeHeadless) {
+          try { assertVibeKeyringSupervised(); }
+          catch (error) {
+            if (!(error instanceof VibeKeyringError)) throw error;
+            if (opts.json) process.stdout.write(`${JSON.stringify({
+              kind: "h2a.run.failure", version: 1, state: "not-started", launchId: opts.name,
+              code: error.code, error: error.message, retrySafe: false,
+            })}\n`);
+            process.stderr.write(`[h2a] ${error.message}\n`);
+            process.exitCode = 2;
+            return;
+          }
+        }
         if (structuredLaunch && !isAgentLaunchProfile(profile)) {
           process.stderr.write(
             `[h2a] structured run supports only claude|codex|agy|muse (got "${profile}")\n`,
@@ -8728,6 +8747,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
             : "local-tmux";
         const jobType: DelegateType = type;
         try {
+          if (jobType === "vibe") assertVibeKeyringSupervised();
           assertDelegateEffort(jobType, opts.effort);
         } catch (err) {
           process.stderr.write(`[h2a] ${(err as Error).message}\n`);
