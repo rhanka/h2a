@@ -640,6 +640,7 @@ export type NativeTerminalSessionState = Readonly<{
   lastLocalSize?: NativeTerminalSize | null;
   status: NativeTerminalSessionStatus;
   latestSeq: number;
+  writeIfSeq?: 1;
   exit: NativeTerminalExit | null;
   stopSignal: string | null;
   /**
@@ -1871,6 +1872,19 @@ export class NativeTerminalHost {
       return;
     }
     record.pty.write(data);
+  }
+
+  writeIfSeq(lease: NativeTerminalControllerLease, expectedSeq: number, data: string): "written" | "stale-screen" | "stale-epoch" {
+    if (data.length === 0) throw new RangeError("terminal input must not be empty");
+    if (!Number.isSafeInteger(expectedSeq) || expectedSeq < 0) throw new RangeError("terminal sequence must be a non-negative safe integer");
+    const record = this.#sessions.get(lease.id);
+    if (!record || record.status !== "running" || !this.#leaseMatchesSession(record, lease)) return "stale-epoch";
+    if (record.respawning || record.controllerTerminalResponder || record.lateCprSwallowCount > 0 ||
+        record.pendingDsrQueue.length > 0 || record.cprReplyTail.length > 0 ||
+        record.replay.latestSeq !== expectedSeq) return "stale-screen";
+    record.pty.write(data);
+    if (record.controllerActivity === "human") record.lastHumanActivityAt = Date.now();
+    return "written";
   }
 
   resize(
@@ -3193,6 +3207,7 @@ export class NativeTerminalHost {
       lastLocalSize: record.lastLocalSize,
       status: record.status,
       latestSeq: record.replay.latestSeq,
+      writeIfSeq: 1,
       exit: record.exit,
       stopSignal: record.stopSignal,
       ...(processGroupEmpty !== undefined ? { processGroupEmpty } : {}),

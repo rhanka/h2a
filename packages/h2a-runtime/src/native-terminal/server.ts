@@ -423,6 +423,14 @@ function dispatch(host: NativeTerminalHost, context: ConnectionContext, request:
       host.write(lease, requiredString(record.data, "terminal input"));
       return null;
     }
+    case "write-if-seq": {
+      const record = requiredRecord(params, "params");
+      const lease = controllerLease(record.lease);
+      const expectedSeq = requiredNonNegativeInteger(record.expectedSeq, "terminal sequence");
+      const data = requiredString(record.data, "terminal input");
+      const owned = context.leases.get(lease.id);
+      return owned && sameLease(owned, lease) ? host.writeIfSeq(lease, expectedSeq, data) : "stale-epoch";
+    }
     case "resize": {
       const record = requiredRecord(params, "params");
       const lease = ownedLease(context, record);
