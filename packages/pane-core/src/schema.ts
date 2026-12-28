@@ -4,6 +4,8 @@
  * Within `schemaVersion` 1 fields are only added, so a reader keeps what it does not know; a higher version
  * is drawn read-only. Times are epoch milliseconds, except `lastProgressAt` (ISO 8601).
  */
+import type { DecisionTargetV1 } from "./decisions.js";
+
 export const PANE_SCHEMA_VERSION = 1;
 /** Field set of the session relay that carries the `named` tier. */
 export const PANE_FIELD_SET = "pane-v1";
@@ -26,7 +28,11 @@ export type PaneName = Readonly<{ text: string; source: "conforming" | "derived"
 /** One session row. `ref` is unique in its snapshot; `parentRef` names another row of it. */
 export type PaneSessionV1 = Readonly<{ ref: string; origin: PaneOrigin; parentRef?: string | undefined; name?: PaneName | undefined; role?: string | undefined }>
   & PaneLifecycle & Partial<PresenceActivityV1> & Readonly<{ ageBucket?: PaneAgeBucket | undefined }>;
-export type PaneSnapshotV1 = Readonly<{ schemaVersion: number; tier: PaneTier; generatedAt: number; sessions: readonly PaneSessionV1[] }>;
+/** One decision row, named tier only. `sessionRef`: the session row it belongs to. Other lanes add its title, level and scope. */
+export type PaneDecisionV1 = Readonly<{ ref: string; sessionRef?: string | undefined; target: DecisionTargetV1 }>;
+export type PaneSnapshotV1 = Readonly<{
+  schemaVersion: number; tier: PaneTier; generatedAt: number; sessions: readonly PaneSessionV1[]; decisions?: readonly PaneDecisionV1[] | undefined;
+}>;
 /** `readOnly`: written by a higher schema version, so the reader draws it and sends no intent. */
 export type PaneSnapshotRead = Readonly<{ ok: true; snapshot: PaneSnapshotV1; readOnly: boolean } | { ok: false; reason: string }>;
 
@@ -34,6 +40,7 @@ const isRecord = (value: unknown): value is Record<string, unknown> => typeof va
 const isSession = (row: unknown): boolean => isRecord(row) && typeof row.ref === "string" && row.ref !== ""
   && ["h2a-launched", "child", "external"].includes(row.origin as string) && (row.parentRef === undefined || typeof row.parentRef === "string")
   && (row.lifecycle === "live" || (row.lifecycle === "closed" && Number.isFinite(row.closedAt)));
+const isDecision = (row: unknown): boolean => isRecord(row) && typeof row.ref === "string" && isRecord(row.target) && typeof row.target.kind === "string";
 
 /** Reads a snapshot off the wire: checks what every tier carries, keeps added fields, names each refusal. */
 export function readPaneSnapshot(value: unknown): PaneSnapshotRead {
@@ -43,6 +50,7 @@ export function readPaneSnapshot(value: unknown): PaneSnapshotRead {
   if (value.tier !== "coarse" && value.tier !== "named") return { ok: false, reason: "unknown-tier" };
   if (!Number.isFinite(value.generatedAt) || !Array.isArray(value.sessions)) return { ok: false, reason: "malformed-snapshot" };
   if (!value.sessions.every(isSession)) return { ok: false, reason: "malformed-session" };
+  if (value.decisions !== undefined && !(Array.isArray(value.decisions) && value.decisions.every(isDecision))) return { ok: false, reason: "malformed-decision" };
   if (new Set(value.sessions.map((row: { ref: string }) => row.ref)).size !== value.sessions.length) return { ok: false, reason: "duplicate-ref" };
   return { ok: true, snapshot: value as PaneSnapshotV1, readOnly: version > PANE_SCHEMA_VERSION };
 }
