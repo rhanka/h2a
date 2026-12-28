@@ -302,7 +302,16 @@ export type NativeStartResult = {
   readonly agentPid?: number;
   /** The application foreground the host published at creation (facet proof). */
   readonly foreground?: NativeLaunchForeground;
-};
+} & Partial<NativeParentReceipt>;
+
+type NativeParentReceipt = Pick<NativeLaunchOwnership, "socketPath" | "generation" | "incarnation">;
+
+function nativeParentReceipt({ socketPath, generation, incarnation }: Partial<NativeParentReceipt>): NativeParentReceipt | undefined {
+  if (typeof socketPath === "string" && socketPath && typeof generation === "string" && generation &&
+      typeof incarnation === "string" && incarnation) {
+    return { socketPath, generation, incarnation };
+  }
+}
 
 function opEntryPath(): string {
   const here = dirname(fileURLToPath(import.meta.url));
@@ -518,7 +527,7 @@ export function preflightNativeLaunch(name: string, sidecar = nativeSidecarName(
   return selected;
 }
 
-function prepareNativeOwnership(name: string, beforeCreate?: (value: NativeLaunchOwnership) => void, sidecar?: string, ownerSocket?: string): string[] {
+function prepareNativeOwnership(name: string, beforeCreate?: (value: NativeLaunchOwnership) => void, sidecar?: string, ownerSocket?: string) {
   const selected = sidecar !== undefined ? preflightNativeLaunch(name, sidecar, ownerSocket)
     : ownerSocket ? runOp(["ensure-host"], { socketPath: ownerSocket }).payload as ReturnType<typeof ensureNativeHost>
     : ensureNativeHost({ fenced: true });
@@ -530,8 +539,8 @@ function prepareNativeOwnership(name: string, beforeCreate?: (value: NativeLaunc
   if (sidecar === undefined) admitNativeCreation(name, undefined, socketPath);
   const incarnation = randomUUID();
   beforeCreate?.({ name, generation, incarnation, socketPath });
-  return ["--socket", socketPath, "--generation", generation, "--incarnation", incarnation,
-    ...(sidecar ? ["--sidecar", sidecar] : [])];
+  return { socketPath, args: ["--socket", socketPath, "--generation", generation, "--incarnation", incarnation,
+    ...(sidecar ? ["--sidecar", sidecar] : [])] };
 }
 
 export function listNativeSessions(): ReadonlyArray<NativeSessionState> & { readonly complete?: boolean } {
@@ -559,10 +568,11 @@ export type NativeStateProbe =
   | { readonly state: "absent" }
   | { readonly state: "unknown"; readonly reason: string; readonly code?: "ambiguous-owner"; readonly sockets?: readonly string[] };
 
-export function nativeSessionState(name: string, socketPath?: string): NativeStateProbe {
+export function nativeSessionState(name: string, socketPath?: string, requireComplete = false): NativeStateProbe {
   let result: { status: number | null; payload: unknown };
   try {
-    result = runOp(["probe", "--id", name], { allowFailure: true, socketPath });
+    result = runOp(["probe", "--id", name, ...(requireComplete ? ["--require-complete", "true"] : [])],
+      { allowFailure: true, socketPath });
   } catch (error) {
     // Spawn-level failure (timeout, ENOMEM, …): nothing was proven.
     return {
@@ -707,7 +717,7 @@ function launchNativeSession(
         ...(existing.session.socketPath ? { socketPath: existing.session.socketPath } : {}) });
       throw new Error(`native session ${slug} already exists; no agent was started`);
     }
-    return { name, slug, pid: existing.session.pid };
+    return { name, slug, pid: existing.session.pid, ...nativeParentReceipt(existing.session) };
   }
   const agentCommand = buildLocalWrapperCommand({
     profile: coerceRegistryTool(profile) ?? profile,
@@ -760,10 +770,10 @@ function launchNativeSession(
       // Private IPC payload consumed by the PTY child, including its auth.
       // Seat launches already supply the materializer's closed childEnv.
       writeFileSync(envFile, JSON.stringify(env), { mode: 0o600, flag: "wx" });
-      const ownershipArgs = prepareNativeOwnership(name, metadata.beforeCreate, nativeSidecarName(name));
+      const ownership = prepareNativeOwnership(name, metadata.beforeCreate, nativeSidecarName(name));
       const { payload } = runOp([
         "create",
-        ...ownershipArgs,
+        ...ownership.args,
         "--id",
         name,
         "--cwd",
@@ -790,7 +800,8 @@ function launchNativeSession(
       const foreground = applicationForeground(state);
       const agentPid = nativeAgentPid({ ...foreground, pid: state.pid });
       observeProvider(state.pid, providerForeground(state), state);
-      return { result: { name, slug, pid: state.pid, ...(agentPid !== undefined ? { agentPid } : {}), foreground }, workerPid: state.pid };
+      return { result: { name, slug, pid: state.pid, ...nativeParentReceipt({ ...state, socketPath: ownership.socketPath }),
+        ...(agentPid !== undefined ? { agentPid } : {}), foreground }, workerPid: state.pid };
     } finally {
       rmSync(envDir, { recursive: true, force: true });
     }
@@ -805,6 +816,7 @@ function launchNativeSession(
 export type NativeSingleShotResult = NativeStartResult & {
   readonly socketPath: string;
   readonly generation: string;
+  readonly incarnation: string;
   readonly workerPid?: number | undefined;
 };
 
@@ -947,10 +959,11 @@ async function launchNativeSessionSingleShot(
       const socketPath = record.socketPath ?? "";
       const generation = typeof (record as { generation?: unknown }).generation === "string"
         ? (record as { generation: string }).generation : "";
+      const incarnation = typeof record.incarnation === "string" ? record.incarnation : "";
       let workerPid: number | undefined;
       try { workerPid = readWorkerPid(record.pid, procReaderDeps(record.pid)); } catch { workerPid = undefined; }
       return {
-        result: { name, slug, pid: record.pid, socketPath, generation, ...(workerPid !== undefined ? { workerPid } : {}) },
+        result: { name, slug, pid: record.pid, socketPath, generation, incarnation, ...(workerPid !== undefined ? { workerPid } : {}) },
         workerPid: workerPid ?? record.pid,
       };
     } finally {
@@ -1566,7 +1579,7 @@ export function startNativeHeadlessSession(
       writeFileSync(envFile, JSON.stringify(env), { mode: 0o600, flag: "wx" });
       const { payload } = runOp([
         "create",
-        ...prepareNativeOwnership(name, beforeCreate, nativeSidecarName(name)),
+        ...prepareNativeOwnership(name, beforeCreate, nativeSidecarName(name)).args,
         "--id",
         name,
         "--cwd",
@@ -1618,30 +1631,29 @@ function prepareNativeExitRecord(env: Record<string, string>, cwd: string, slug:
  * (`<name>.h2a`) instead of a tmux window. Lifecycle: killNativeSessionTree
  * stops it with its main session.
  */
-type NativeParentReceipt = Pick<NativeLaunchOwnership, "socketPath" | "generation" | "incarnation">;
-
 export function startNativeH2aSidecar(
   name: string,
   cwd: string,
   h2aCommand: string,
-  options: { parent?: NativeParentReceipt | null; verified?: boolean; beforeCreate?: (value: NativeLaunchOwnership) => void; onCreateAttempt?: () => void; seat?: MaterializedSeat; onFailure?: (failure: StructuredReadinessFailure) => void; exitTailPath?: string } = {},
+  options: { parent?: Partial<NativeParentReceipt>; verified?: boolean; beforeCreate?: (value: NativeLaunchOwnership) => void; onCreateAttempt?: () => void; seat?: MaterializedSeat; onFailure?: (failure: StructuredReadinessFailure) => void; exitTailPath?: string } = {},
 ): boolean {
   const fail = (step: StructuredReadinessFailure["step"], detail: string): false => {
     options.onFailure?.({ step, detail });
     return false;
   };
   const sidecar = nativeSidecarName(name);
-  const parent = nativeSessionState(name, options.parent?.socketPath);
+  const expected = options.parent && nativeParentReceipt(options.parent);
+  if (options.parent && !expected) return fail("probe-failed", `missing launch receipt for parent session ${name}`);
+  const parent = nativeSessionState(name, expected?.socketPath, true);
   const matches = (session: NativeSessionState, receipt: NativeParentReceipt) =>
     !!session.socketPath && resolve(session.socketPath) === resolve(receipt.socketPath) &&
     session.generation === receipt.generation && session.incarnation === receipt.incarnation;
-  if (parent.state !== "found" || !parent.session.socketPath || !parent.session.generation || !parent.session.incarnation ||
-    options.parent === null || (options.parent && !matches(parent.session, options.parent))) {
+  const receipt = parent.state === "found" ? nativeParentReceipt(parent.session) : undefined;
+  if (parent.state !== "found" || !receipt || (expected && !matches(parent.session, expected))) {
     return fail("probe-failed", `could not verify the parent session ${name}`);
   }
-  const ownerSocket = parent.session.socketPath;
-  const receipt = { socketPath: ownerSocket, generation: parent.session.generation, incarnation: parent.session.incarnation };
-  const checkAgent = (current = nativeSessionState(name, ownerSocket)): StructuredReadinessFailure | undefined => {
+  const { socketPath: ownerSocket } = receipt;
+  const checkAgent = (current = nativeSessionState(name, ownerSocket, true)): StructuredReadinessFailure | undefined => {
     if (current.state === "absent" || (current.state === "found" && matches(current.session, receipt) && current.session.status === "exited")) {
       let detail = `the agent session ${name} exited during sidecar readiness`;
       let output: NativeOutputSinceProbe | undefined;
@@ -1704,12 +1716,12 @@ export function startNativeH2aSidecar(
   try {
     const child = sanitizeEnvJson(env, []).env;
     writeFileSync(envFile, JSON.stringify(child), { mode: 0o600, flag: "wx" });
-    const ownershipArgs = prepareNativeOwnership(sidecar, options.beforeCreate, undefined, ownerSocket);
+    const ownership = prepareNativeOwnership(sidecar, options.beforeCreate, undefined, ownerSocket);
     const agentBeforeCreate = checkAgent();
     if (agentBeforeCreate) return fail(agentBeforeCreate.step, agentBeforeCreate.detail);
     runOp([
       "create",
-      ...ownershipArgs,
+      ...ownership.args,
       "--id",
       sidecar,
       "--cwd",

@@ -291,11 +291,11 @@ function resolvePinnedOwner(id: string, inventory: NativeInventory, pinned?: str
 /** Same three-state proof for in-process callers and the one-shot probe.
  * Own these connections locally: an async caller must close them even when
  * another endpoint makes the inventory incomplete. */
-export async function probeNativeSession(id: string, socketPath?: string, ensureHost = false) {
+export async function probeNativeSession(id: string, socketPath?: string, ensureHost = false, requireComplete = ensureHost) {
   async function readOwner() {
     const inventory = await collectNativeInventory(inventoryEndpoints(socketPath),
       path => connectExisting(path, false), proveNativeTerminalEndpointAbsentReadOnly);
-    try { return resolvePinnedOwner(id, inventory, socketPath, ensureHost); }
+    try { return resolvePinnedOwner(id, inventory, socketPath, requireComplete); }
     finally { for (const host of inventory.hosts) host.client?.close(); }
   }
 
@@ -3079,7 +3079,7 @@ export async function runNativeTerminalOp(
       //  - unknown: an incomplete inventory without a found owner; even
       //             transport errors without an independent owner-death proof.
       const id = required(parsed, "id");
-      emit(await probeNativeSession(id, parsed.flags.get("socket")));
+      emit(await probeNativeSession(id, parsed.flags.get("socket"), false, parsed.flags.get("require-complete") === "true"));
       return 0;
     }
     case "admit": {

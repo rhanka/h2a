@@ -52,11 +52,11 @@ describe("native launch credential injection (#1140 inc 3a)", () => {
     let seen: { argv: string[]; env: Record<string, string> } | undefined;
     native.operation.mockImplementation(async (argv: string[], emit) => {
       seen = { argv, env: JSON.parse(readFileSync(flag(argv, "--env-file")!, "utf8")) as Record<string, string> };
-      emit({ pid: 321, generation: "g", socketPath: join(root, "h") });
+      emit({ pid: 321, generation: "g", incarnation: "single-shot", socketPath: join(root, "h") });
       return 0;
     });
     await expect(startNativeSessionSingleShot("vibe", "vibe", root, [], "cred-lane", { credentialInjection: cred }))
-      .resolves.toMatchObject({ pid: 321 });
+      .resolves.toMatchObject({ pid: 321, socketPath: join(root, "h"), generation: "g", incarnation: "single-shot" });
     expectCredentialLaunch(seen!.argv, seen!.env, cred);
     expect(flag(seen!.argv, "--refuse-existing")).toBe("true");
     expect(cred.cleanup).not.toHaveBeenCalled();
@@ -88,12 +88,13 @@ describe("native launch credential injection (#1140 inc 3a)", () => {
       if (operation === "admit") payload = { admitted: true };
       if (operation === "create") {
         seen = { argv, env: JSON.parse(readFileSync(flag(argv, "--env-file")!, "utf8")) as Record<string, string> };
-        payload = { id: "h2a-cred-lane", pid: 123, status: "running" };
+        payload = { id: "h2a-cred-lane", pid: 123, status: "running", generation: "g", incarnation: "sync" };
       }
       return { status: 0, stdout: JSON.stringify(payload), stderr: "" };
     });
     const cred = injection();
-    expect(startNativeSession("vibe", "vibe", root, [], "cred-lane", { credentialInjection: cred })).toMatchObject({ pid: 123 });
+    expect(startNativeSession("vibe", "vibe", root, [], "cred-lane", { credentialInjection: cred }))
+      .toMatchObject({ pid: 123, socketPath: "/test", generation: "g", incarnation: "sync" });
     expectCredentialLaunch(seen!.argv, seen!.env, cred);
     expect(cred.cleanup).not.toHaveBeenCalled();
     existing = true;

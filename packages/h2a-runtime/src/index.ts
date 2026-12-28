@@ -1900,7 +1900,7 @@ export async function startJob(job: RegistryEntry): Promise<StartJobResult> {
       tmuxSession = launched.name;
       workerPid = nativeWorkerPid(launched.name);
       const h2a = getH2aConfig(job.tool);
-      startNativeH2aSidecar(tmuxSession, runCwd, h2a.command);
+      startNativeH2aSidecar(tmuxSession, runCwd, h2a.command, { parent: launched });
     } else {
       const launched = startLocalSession(
         job.tool,
@@ -8023,6 +8023,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
           // re-probes below prefer these and skip their forks.
           let launchedPid: number | undefined;
           let launchedWorkerPid: number | undefined;
+          let nativeParent: Awaited<ReturnType<typeof startNativeSessionSingleShot>> | undefined;
           let outputLog: string | undefined;
           let resultJson: string | undefined;
           let agentPane: string | undefined;
@@ -8131,7 +8132,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
           } else if (sessionHost === "native") {
             // One in-process async operation, with a fresh admission inventory;
             // returns pid/identity so the re-probes below are skipped.
-            ({ name, slug, pid: launchedPid, workerPid: launchedWorkerPid } = await startNativeSessionSingleShot(
+            nativeParent = await startNativeSessionSingleShot(
               profile,
               command,
               cwd,
@@ -8152,7 +8153,8 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
                 ...(refreshDisplayEnv ? { refreshDisplayEnv: true } : {}),
                 ...(launchBudgetMs !== undefined ? { launchBudgetMs } : {}),
               },
-            ));
+            );
+            ({ name, slug, pid: launchedPid, workerPid: launchedWorkerPid } = nativeParent);
           } else {
             ({ name, slug, agentPane } = startLocalSession(
               profile,
@@ -8233,6 +8235,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
             let readinessFailure: StructuredReadinessFailure | undefined;
             const onReadinessFailure = (failure: StructuredReadinessFailure) => { readinessFailure = failure; };
             const startNativeSidecar = () => startNativeH2aSidecar(name, cwd, h2a.command, {
+              parent: nativeParent ?? {},
               onCreateAttempt,
               ...(structuredLaunch ? { verified: true, onFailure: onReadinessFailure } : {}),
               ...(structuredLaunch && initialPrompt !== undefined && !opts.headless
