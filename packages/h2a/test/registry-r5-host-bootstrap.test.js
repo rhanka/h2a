@@ -28,7 +28,7 @@ function withTempDir(fn) {
 const LEGACY_CLAUDE_CONFIG = `{
   "theme": "dark",
   "mcpServers": {
-    "graphify-ts": { "command": "npx", "args": ["graphify-ts"] },
+    "sample-graph": { "command": "npx", "args": ["sample-graph"] },
     "h2a": { "command": "h2a", "args": ["mcp-serve", "--auto-open", "--host", "claude", "--wake", "auto"] }
   }
 }
@@ -116,7 +116,7 @@ test("R5 bootstrap: JSON install preserves unrelated bytes and is idempotent", a
     const first = installBridgeEntry({ host: "claude", configPath: config, profile: "default", lockPath: lock });
     assert.equal(first.action, "migrate-direct");
     const afterFirst = readFileSync(config, "utf8");
-    assert.ok(afterFirst.includes("graphify-ts"));
+    assert.ok(afterFirst.includes("sample-graph"));
     assert.ok(afterFirst.includes("registry-bridge"));
     assert.ok(!afterFirst.includes("mcp-serve"));
     assert.equal((afterFirst.match(/"h2a":/g) ?? []).length, 1);
