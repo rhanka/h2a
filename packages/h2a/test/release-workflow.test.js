@@ -17,7 +17,7 @@
  * (packages/h2a/test discovery), so a red here blocks every gate.
  */
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -536,6 +536,9 @@ test("R8.2: @sentropic/track publishes the VERIFIED tarball bytes — pinned COM
     'if [[ "$v" == *-rc.* ]]; then',
     'tagArgs="--tag next"',
     'fi',
+    'if [[ "$v" == "0.98.13-rc.29" ]]; then',
+    'tagArgs="--tag hold"',
+    'fi',
     "(cd dist-tarballs && sha256sum --check --strict sha256sums.txt)",
     'if ! npm publish "./dist-tarballs/sentropic-track-${v}.tgz" --access public $tagArgs; then',
     'echo "::error::@sentropic/track@$v: npm publish failed (not published)." >&2',
@@ -745,7 +748,8 @@ test('post-publish smoke waits for exact registry visibility, packument, and tar
   );
   assert.match(script, /--budget-seconds 1800/);
   assert.match(script, /--check-packument/);
-  assert.match(script, /--require-dist-tag next/);
+  assert.match(script, /rcTag="next"/);
+  assert.match(script, /--require-dist-tag "\$rcTag"/);
   assert.match(script, /--budget-seconds 1200/);
   assert.match(script, /--check-tarball/);
   assert.match(script, /--verify-tarball-integrity/);
@@ -760,4 +764,17 @@ test('post-publish smoke waits for exact registry visibility, packument, and tar
   assert.ok(totalSleepSeconds >= 600, `install retry sleep budget must be >= 600s (got ${totalSleepSeconds}s)`);
   const refusals = script.match(/refusing RC attestation/g) ?? [];
   assert.ok(refusals.length >= 4, `every RC smoke failure path (visibility, tarball, install, integrity) must fail closed refusing RC attestation (found ${refusals.length})`);
+});
+
+test("a held candidate never takes the next dist-tag", () => {
+  const steps = job("publish").steps.filter((step) => /tagArgs="--tag hold"/.test(String(step.run ?? "")));
+  assert.equal(steps.length, 4, "track, h2a-runtime, h2a and h2a-cli carry the hold rule");
+  for (const step of steps) {
+    const run = String(step.run);
+    const rules = run.slice(run.indexOf('if [[ "$v" == *-rc.* ]]'), run.search(/^ *(# SPEC|\(cd dist-tarballs)/m));
+    const tagFor = (v) => execFileSync("bash", ["-euo", "pipefail", "-c", `v="$1"; tagArgs=""\n${rules}\nprintf %s "$tagArgs"`, "bash", v], { encoding: "utf8" });
+    assert.equal(tagFor("0.98.13-rc.29"), "--tag hold");
+    assert.equal(tagFor("0.98.13-rc.28"), "--tag next");
+    assert.equal(tagFor("0.98.13-rc.30"), "--tag next");
+  }
 });
