@@ -60,6 +60,11 @@ describe('rootCommitsFromLog — vectors shared with h2a and cluster-mesh', () =
     expect(rootCommitsFromLog(rawLogOutput)).toBe(effectiveRoots.join(','))
     expect(computeDurableWorkspaceId(rootCommitsFromLog(rawLogOutput), worktreeName)).toBe(expectedWorkspaceId)
   })
+  it('keeps a SHA-256 commit id whole', () => {
+    const own = 'd'.repeat(64)
+    expect(rootCommitsFromLog(`${own} \n`)).toBe(own)
+    expect(rootCommitsFromLog(`${own} ${'a'.repeat(40)}\n`)).toBe('a'.repeat(40))
+  })
   it('counts two roots with the same origin once, and reads Windows line ends', () => {
     const [a, b, c] = ['a', 'b', 'c'].map((x) => x.repeat(40))
     expect(rootCommitsFromLog(`${b} ${a}\r\n${c} ${a}\r\n`)).toBe(a)
@@ -137,6 +142,9 @@ describe('durableWorkspaceId — git I/O', () => {
     const rewritten = git(repo, 'commit-tree', `${root}^{tree}`, '-m', 'root, reworded', '-m', `Rewritten-From: ${root}`)
     const head = git(repo, 'commit-tree', 'HEAD^{tree}', '-p', rewritten, '-m', 'second')
     git(repo, 'reset', '-q', '--hard', head)
+    git(repo, 'config', 'trailer.separators', '=')
+    git(repo, 'config', 'log.showSignature', 'true')
+    git(repo, 'config', 'format.pretty', 'fuller')
     expect(git(repo, 'rev-list', '--max-parents=0', 'HEAD')).toBe(rewritten)
     expect(rewritten).not.toBe(root)
     expect(durableWorkspaceId(repo)).toBe(before)

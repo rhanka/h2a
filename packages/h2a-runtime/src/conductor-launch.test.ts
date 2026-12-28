@@ -373,6 +373,11 @@ describe("rootCommitsFromLog", () => {
     expect(rootCommitsFromLog(rawLogOutput)).toBe(effectiveRoots.join(","));
     expect(computeDurableWorkspaceId(rootCommitsFromLog(rawLogOutput), worktreeName)).toBe(expectedWorkspaceId);
   });
+  it("keeps a SHA-256 commit id whole", () => {
+    const own = "d".repeat(64);
+    expect(rootCommitsFromLog(`${own} \n`)).toBe(own);
+    expect(rootCommitsFromLog(`${own} ${"a".repeat(40)}\n`)).toBe("a".repeat(40));
+  });
   it("counts two roots with the same origin once, and reads Windows line ends", () => {
     const [a, b, c] = ["a", "b", "c"].map((x) => x.repeat(40));
     expect(rootCommitsFromLog(`${b} ${a}\r\n${c} ${a}\r\n`)).toBe(a);

@@ -3,6 +3,8 @@
  * A history rewrite records the previous id of each root commit there, so the workspace id survives it.
  */
 export const rootCommitsLogArgs = (revisions: readonly string[] = ["HEAD"]): string[] => [
+  "-c",
+  "trailer.separators=:",
   "log",
   "--no-show-signature",
   "--no-color",
@@ -19,7 +21,7 @@ export const rootCommitsLogArgs = (revisions: readonly string[] = ["HEAD"]): str
 export function rootCommitsFromLog(log: string): string {
   const roots = new Set<string>();
   for (const line of log.split(/\r?\n/)) {
-    const [, commit, trailer] = /^([0-9a-f]{40}|[0-9a-f]{64}) ?(.*)$/.exec(line) ?? [];
+    const [, commit, trailer] = /^([0-9a-f]{64}|[0-9a-f]{40})(?: (.*))?$/.exec(line.trim()) ?? [];
     if (!commit) continue;
     const original = (trailer ?? "").trim();
     roots.add(/^[0-9a-f]{40}$/.test(original) ? original : commit);

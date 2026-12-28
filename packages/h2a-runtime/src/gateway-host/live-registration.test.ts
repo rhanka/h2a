@@ -182,6 +182,23 @@ function recordingController(
 // ---------------------------------------------------------------------------
 
 describe("gateway-host live registration (L6a H)", () => {
+  it("keeps both fingerprints of a repository whose root commit was rewritten", () => {
+    const base = mkdtempSync(join(tmpdir(), "h2a-live-rewritten-"));
+    try {
+      const repo = makeRepo(join(base, "repo"));
+      const before = probeLiveWorkspace(repo)!;
+      const rewritten = git(repo, ["-c", "user.name=h2a-test", "-c", "user.email=h2a-test@example.invalid", "commit-tree", "HEAD^{tree}", "-m", "commit-0", "-m", `Rewritten-From: ${before.rootCommits}`]);
+      git(repo, ["reset", "-q", "--hard", rewritten]);
+      const after = probeLiveWorkspace(repo)!;
+      expect(git(repo, ["rev-list", "--max-parents=0", "HEAD"])).toBe(rewritten);
+      expect(rewritten).not.toBe(before.rootCommits);
+      expect(after.workspaceFingerprint).toBe(before.workspaceFingerprint);
+      expect(after.projectFingerprint).toBe(before.projectFingerprint);
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+
   it("equal fingerprints in two clones remain distinct and linked worktrees share one common-dir clone", () => {
     const h2aRoot = mkdtempSync(join(tmpdir(), "h2a-live-l6a-root-"));
     const base = mkdtempSync(join(tmpdir(), "h2a-live-l6a-base-"));
