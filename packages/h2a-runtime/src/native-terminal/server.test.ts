@@ -109,6 +109,37 @@ function createOptions(id: string) {
   } as const;
 }
 
+it("writeIfSeq round trips, advertises support, and preserves ordinary write", async () => {
+  const { client, ptys, socketPath } = await service();
+  const id = "guarded-write";
+  await client.create(createOptions(id));
+  const lease = await client.acquireController(id, "automation", "automation");
+  const pty = ptys.get(id)!;
+  const { latestSeq } = await client.readOutput(id, 0);
+  expect(await client.state(id)).toMatchObject({ writeIfSeq: 1 });
+  expect(await client.writeIfSeq(lease, latestSeq, "\x1b[B\r")).toBe("written");
+  pty.emitData("new screen");
+  expect(await client.writeIfSeq(lease, latestSeq, "stale")).toBe("stale-screen");
+  await client.write(lease, "ordinary\r");
+
+  const replacement = await NativeTerminalClient.connect(socketPath);
+  cleanup.push(async () => replacement.close());
+  expect(await replacement.writeIfSeq(lease, latestSeq + 1, "foreign")).toBe("stale-epoch");
+  await replacement.acquireController(id, "human", "human", { takeover: true });
+  expect(await client.writeIfSeq(lease, latestSeq + 1, "replaced")).toBe("stale-epoch");
+  expect(pty.write.mock.calls).toEqual([["\x1b[B\r"], ["ordinary\r"]]);
+});
+
+it("writeIfSeq rejects invalid input over the wire", async () => {
+  const { client, ptys } = await service();
+  const id = "guarded-input";
+  await client.create(createOptions(id));
+  const lease = await client.acquireController(id, "automation", "automation");
+  await expect(client.writeIfSeq(lease, -1, "x")).rejects.toMatchObject({ code: "operation-failed" });
+  await expect(client.writeIfSeq(lease, 0, "")).rejects.toMatchObject({ code: "operation-failed" });
+  expect(ptys.get(id)!.write).not.toHaveBeenCalled();
+});
+
 it("should bound work by bytes received for a fragmented request", async () => {
   const { server, socketPath, client } = await service();
   const connection = once(server.server, "connection");

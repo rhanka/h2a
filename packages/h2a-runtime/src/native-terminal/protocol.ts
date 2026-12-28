@@ -112,6 +112,7 @@ export type NativeTerminalOperation =
   | "chat-control"
   | "validate-remote-operation"
   | "write"
+  | "write-if-seq"
   | "resize"
   | "stop"
   | "stop-if-incarnation"
@@ -283,6 +284,7 @@ export function parseNativeTerminalRequest(value: unknown): NativeTerminalReques
     "chat-control",
     "validate-remote-operation",
     "write",
+    "write-if-seq",
     "resize",
     "stop",
     "stop-if-incarnation",
