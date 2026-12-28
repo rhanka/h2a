@@ -57,3 +57,40 @@ it("forwards only the redactFile path on create and launch, and never adopts an 
     expect(client.create).not.toHaveBeenCalled();
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+it("admits, creates and launches a companion beside its running parent", async () => {
+  client.ping.mockResolvedValue(ping({ launchFence: true }));
+  client.list.mockResolvedValue([{ id: "target", status: "running", pid: 5 }]);
+  const out: unknown[] = [];
+  const emit = (value: unknown) => out.push(value);
+  await runNativeTerminalOp(["node", "op.js", "admit", "--id", "target.h2a", "--launch-socket", "/private/h"], emit);
+  expect(out).toEqual([{ admitted: true }]);
+  await runNativeTerminalOp(["node", "op.js", "admit", "--id", "target.h2a", "--launch-socket", "/private/other"], emit);
+  expect(out.at(-1)).toMatchObject({ code: "native-name-collision", id: "target" });
+  for (const op of ["create", "launch"]) {
+    await runNativeTerminalOp(["node", "op.js", op, "--socket", "/private/h", "--id", "target.h2a",
+      "--cwd", "/private", "--", "fixture"], emit);
+    expect(client.create).toHaveBeenLastCalledWith(expect.objectContaining({ id: "target.h2a" }));
+    client.create.mockClear();
+  }
+});
+
+it("checks the companion name for a base admission even without --sidecar", async () => {
+  client.ping.mockResolvedValue(ping());
+  client.list.mockResolvedValue([{ id: "target.h2a", status: "running", pid: 5 }]);
+  const emit = vi.fn();
+  await runNativeTerminalOp(["node", "op.js", "admit", "--id", "target"], emit);
+  expect(emit).toHaveBeenCalledWith(expect.objectContaining({ code: "native-name-collision", id: "target.h2a" }));
+});
+
+it.each(["admit", "create", "launch"])("refuses invalid companion arguments in %s", async (op) => {
+  for (const [id, flags] of [
+    ["target", ["--sidecar", "other.h2a"]],
+    ["target.h2a", ["--sidecar", "target.h2a.h2a"]],
+    ["target.h2a.h2a", []],
+  ] as const) {
+    await expect(runNativeTerminalOp(["node", "op.js", op, "--socket", "/private/h",
+      "--id", id, ...flags, "--cwd", "/private", "--", "fixture"], vi.fn())).rejects.toThrow(/companion/u);
+  }
+  expect(client.create).not.toHaveBeenCalled();
+});

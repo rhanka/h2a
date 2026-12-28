@@ -248,8 +248,27 @@ function inventoryEndpoints(pinned?: string): readonly string[] {
   return knownNativeTerminalSocketPaths(pinned ? { H2A_NATIVE_SOCKET: pinned } : process.env);
 }
 
-async function inventoryFor(parsed: Parsed): Promise<NativeInventory> {
-  return collectNativeInventory(inventoryEndpoints(parsed.flags.get("socket")), connectExisting, proveNativeTerminalEndpointAbsentReadOnly);
+async function inventoryFor(parsed: Parsed, pinned = parsed.flags.get("socket")): Promise<NativeInventory> {
+  return collectNativeInventory(inventoryEndpoints(pinned), connectExisting, proveNativeTerminalEndpointAbsentReadOnly);
+}
+
+function creationCollisionCheck(parsed: Parsed) {
+  const id = required(parsed, "id");
+  const sidecar = parsed.flags.get("sidecar");
+  const companion = id.endsWith(".h2a");
+  const twin = companion ? id.slice(0, -".h2a".length) : `${id}.h2a`;
+  if (companion ? !twin || twin.endsWith(".h2a") || sidecar !== undefined : sidecar !== undefined && sidecar !== twin) {
+    throw new Error("invalid native companion name or --sidecar");
+  }
+  return (inventory: NativeInventory, launchSocket: string | undefined) => {
+    const owner = launchSocket === undefined ? undefined : resolve(launchSocket);
+    return inventory.sessions.find(session => {
+      const otherSocket = resolve(session.socketPath) !== owner;
+      if (companion && session.id === twin) return otherSocket;
+      return (session.id === id || (!companion && session.id === twin)) &&
+        (session.status !== "exited" || otherSocket);
+    });
+  };
 }
 
 function resolvePinnedOwner(id: string, inventory: NativeInventory, pinned?: string, requireComplete = false) {
@@ -3060,10 +3079,9 @@ export async function runNativeTerminalOp(
       if (launchSocket !== undefined) assertNativeTerminalLaunchSocket(launchSocket);
       assertNativeTerminalDowngradeSafe(socketPath);
       if (launchSocket !== undefined && launchSocket !== socketPath) assertNativeTerminalDowngradeSafe(launchSocket);
-      const inventory = await inventoryFor({ ...parsed, flags: new Map() });
-      const ids = [required(parsed, "id"), parsed.flags.get("sidecar")].filter((id): id is string => !!id);
-      const collision = inventory.sessions.find(session => ids.includes(session.id) &&
-        (session.status !== "exited" || session.socketPath !== parsed.flags.get("launch-socket")));
+      const findCollision = creationCollisionCheck(parsed);
+      const inventory = await inventoryFor(parsed, launchSocket);
+      const collision = findCollision(inventory, launchSocket);
       emit(collision ? { code: "native-name-collision", id: collision.id, socketPath: collision.socketPath }
         : !inventory.complete ? { code: "native-inventory-unknown", hosts: inventory.hosts.map(({ socketPath, reason }) => ({ socketPath, reason })) }
         : { admitted: true });
@@ -3072,6 +3090,7 @@ export async function runNativeTerminalOp(
     case "create": {
       assertNativeTerminalLaunchSocket(socketPath);
       assertNativeTerminalDowngradeSafe(socketPath);
+      const findCollision = creationCollisionCheck(parsed);
       const client = parsed.flags.has("socket") ? await connectExisting(socketPath) : await launchClient(socketPath);
       const id = required(parsed, "id");
       const rawMemoryPolicy = parsed.flags.get("memory-policy");
@@ -3098,15 +3117,14 @@ export async function runNativeTerminalOp(
         });
         return 1;
       }
-      if (parsed.flags.has("incarnation") || socketPath.endsWith("/native-terminal.lf1.sock")) {
-        if (parsed.flags.has("incarnation") && ping.launchFence !== true) throw new Error("selected native host does not provide launchFence");
-        const inventory = await inventoryFor({ ...parsed, flags: new Map() });
-        const ids = [id, ...(parsed.flags.has("sidecar") ? [required(parsed, "sidecar")]
-          : !id.endsWith(".h2a") ? [`${id}.h2a`] : [])];
-        if (!inventory.complete || inventory.sessions.some(session => ids.includes(session.id) &&
-          (session.status !== "exited" || session.socketPath !== socketPath))) {
-          throw new Error("native creation admission changed; refusing possible name collision");
-        }
+      if (parsed.flags.has("incarnation") && ping.launchFence !== true) {
+        client.close();
+        throw new Error("selected native host does not provide launchFence");
+      }
+      const inventory = await inventoryFor(parsed, socketPath);
+      if (!inventory.complete || findCollision(inventory, socketPath)) {
+        client.close();
+        throw new Error("native creation admission changed; refusing possible name collision");
       }
       const cwd = required(parsed, "cwd");
       const cols = Number(parsed.flags.get("cols") ?? 160);
@@ -3161,6 +3179,7 @@ export async function runNativeTerminalOp(
     case "launch": {
       assertNativeTerminalLaunchSocket(socketPath);
       assertNativeTerminalDowngradeSafe(socketPath);
+      const findCollision = creationCollisionCheck(parsed);
       // R3 P1 single-fork fast path: ensure-host + admit + probe + create
       // share ONE client and ONE inventory in ONE Node process. Admission
       // and identity proofs stay under the host lock: an incomplete
@@ -3204,12 +3223,9 @@ export async function runNativeTerminalOp(
           });
           return 0;
         }
-        const inventory = await inventoryFor({ ...parsed, flags: new Map() });
+        const inventory = await inventoryFor(parsed, launchSocket);
         const id = required(parsed, "id");
-        const ids = [id, ...(parsed.flags.has("sidecar") ? [required(parsed, "sidecar")]
-          : !id.endsWith(".h2a") ? [`${id}.h2a`] : [])];
-        const collision = inventory.sessions.find(session => ids.includes(session.id) &&
-          (session.status !== "exited" || session.socketPath !== launchSocket));
+        const collision = findCollision(inventory, launchSocket);
         if (collision) {
           emit({ code: "native-name-collision", id: collision.id, socketPath: collision.socketPath,
             hostPid: ping.hostPid, generation: ping.generation, launchFence: ping.launchFence === true });

@@ -5,7 +5,7 @@ import { expect, it, vi } from "vitest";
 import { NATIVE_TERMINAL_PROTOCOL_VERSION } from "./protocol.js";
 
 const { client, run } = vi.hoisted(() => ({
-  client: { ping: vi.fn(), create: vi.fn(), close: vi.fn() },
+  client: { ping: vi.fn(), list: async () => [], create: vi.fn(), close: vi.fn() },
   run: vi.fn(async () => "DISPLAY=:2\nWAYLAND_DISPLAY=wayland-2"),
 }));
 vi.mock("./client.js", () => ({ NativeTerminalClient: { connect: async () => client } }));
