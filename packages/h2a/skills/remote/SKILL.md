@@ -29,6 +29,6 @@ Each of those needs an interactive terminal and the typed `--confirm <verb>` wor
 ## When to use this
 
 - The user asks what is currently shared with the site: call `h2a_remote_status`.
-- The user asks to stop sharing one session: call `h2a_remote_off` with that session.
+- The user asks to stop sharing one session: call `h2a_remote_off` with that session. When the result has `stoppedAll: true`, every shared session was stopped because the running agent is older: say so with `stoppedCount`, and never report that only one session was stopped.
 - The user asks to cut remote control: call `h2a_remote_kill`. After a kill, a non-terminal `up` cannot clear the flag; the documented recovery is the terminal command above.
 - The user asks to enroll, start or share: print the terminal command above, do not run it.

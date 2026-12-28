@@ -228,6 +228,7 @@ import {
   runRemoteControlVerb,
   runRemoteControlVerbAsync,
   setRemoteControlKillFlag,
+  type RemoteControlResult,
   type RemoteControlRunnerStart
 } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/service";
 import { type RemoteNativeInventoryReader } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/catalogue-watch";
@@ -3208,8 +3209,29 @@ export async function runRemoteAutoStart(args: readonly string[]): Promise<numbe
     return 1;
   }
   const { enableRemoteAutoStart } = await import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/runner-worker");
-  process.stdout.write(`${await enableRemoteAutoStart({ root, configDir, clusterId, env, confirm })}\n`);
+  try {
+    process.stdout.write(`${await enableRemoteAutoStart({ root, configDir, clusterId, env, confirm })}\n`);
+  } catch (error) {
+    // A refusal from cluster-mesh already names the command; anything else is a fatal error.
+    const message = (error as Error).message;
+    if (!message.startsWith("h2a remote autostart: ")) throw error;
+    process.stderr.write(`${message}\n`);
+    return 1;
+  }
   return 0;
+}
+
+/**
+ * `off` for one session while an older Remote agent runs: cluster-mesh stops every shared session.
+ * The message says so and is always shown; an unconfirmed stop exits with 1.
+ */
+function reportEveryShareStopped(
+  result: Extract<RemoteControlResult, { readonly ok: true }>,
+  streams: { stdout: { write(chunk: string): unknown }; stderr: { write(chunk: string): unknown } }
+): number {
+  streams.stderr.write(`${result.message}\n`);
+  streams.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+  return result.enforcement === "committed" ? 0 : 1;
 }
 
 /**
@@ -3297,6 +3319,7 @@ export async function runRemoteSessionVerb(
     streams.stderr.write(`${result.message}\n`);
     return 1;
   }
+  if (result.stoppedAll) return reportEveryShareStopped(result, streams);
   streams.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
   return 0;
 }
@@ -9438,6 +9461,8 @@ export function runCli(
             liveChat,
             session: sessionTarget
           });
+          // Every share is already stopped: an older agent is not asked about one session.
+          if (result.ok && result.stoppedAll) return reportEveryShareStopped(result, streams);
           if (sub === "off") {
             // RULING H2A-RA §2.3: the durable removal above is not enough -- the
             // LIVE runner must close the session too, and a revoke nobody
