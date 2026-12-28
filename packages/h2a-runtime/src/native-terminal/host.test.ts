@@ -344,6 +344,122 @@ function createSession(host: NativeTerminalHost, id: string): void {
   });
 }
 
+describe("NativeTerminalHost writeIfSeq", () => {
+  function session() {
+    const { spawner, ptys } = stubSpawner();
+    const host = new NativeTerminalHost({
+      generation: "guarded-write", spawner, registryPath, replayBytesPerSession: 1024,
+      reaper: { killGroup: vi.fn(), isGroupAlive: () => false, describeGroup: () => "" },
+    });
+    const id = "guarded-write";
+    createSession(host, id);
+    return { host, id, pty: ptys.get(id)! };
+  }
+
+  it("writes exact input once and records human activity when the sequence matches", () => {
+    const { host, id, pty } = session();
+    const lease = host.acquireController(id, "human", "human", { passive: true });
+    const { latestSeq } = host.readOutput(id, 0);
+    const data = "\x1b[Bé\r";
+    expect(host.state(id).lastHumanActivityAt).toBeNull();
+    expect(host.writeIfSeq(lease, latestSeq, data)).toBe("written");
+    expect(pty.write.mock.calls).toEqual([[data]]);
+    expect(host.state(id).lastHumanActivityAt).toEqual(expect.any(Number));
+  });
+
+  it("refuses input without recording human activity when output follows the read", () => {
+    const { host, id, pty } = session();
+    const lease = host.acquireController(id, "human", "human", { passive: true });
+    const { latestSeq } = host.readOutput(id, 0);
+    pty.emitData("permission card");
+    expect(host.writeIfSeq(lease, latestSeq, "\r")).toBe("stale-screen");
+    expect(pty.write).not.toHaveBeenCalled();
+    expect(host.state(id).lastHumanActivityAt).toBeNull();
+  });
+
+  it("orders writes and output in the same tick, while ordinary write still forwards input", () => {
+    const { host, id, pty } = session();
+    const lease = host.acquireController(id, "automation", "automation");
+    pty.emitData("menu");
+    const { latestSeq } = host.readOutput(id, 0);
+    expect(host.writeIfSeq(lease, latestSeq, "first")).toBe("written");
+    expect(pty.write.mock.calls).toEqual([["first"]]);
+    pty.emitData("new screen");
+    expect(host.writeIfSeq(lease, latestSeq, "second")).toBe("stale-screen");
+    host.write(lease, "ordinary\r");
+    expect(pty.write.mock.calls).toEqual([["first"], ["ordinary\r"]]);
+    expect(host.state(id).lastHumanActivityAt).toBeNull();
+  });
+
+  it.each(["replaced", "released", "incarnation", "generation", "controller", "stopping", "exited"])(
+    "refuses a stale lease before checking the screen (%s)", (reason) => {
+      const { host, id, pty } = session();
+      let lease = host.acquireController(id, "first", "human");
+      switch (reason) {
+        case "replaced": host.acquireController(id, "second", "human", { takeover: true }); break;
+        case "released": host.releaseController(lease); break;
+        case "incarnation": lease = { ...lease, incarnation: "other" }; break;
+        case "generation": lease = { ...lease, generation: "other" }; break;
+        case "controller": lease = { ...lease, controllerId: "other" }; break;
+        case "stopping": host.stop(lease); break;
+        case "exited": pty.emitExit({ exitCode: 0 }); break;
+      }
+      expect(host.writeIfSeq(lease, 1, "\r")).toBe("stale-epoch");
+      expect(pty.write).not.toHaveBeenCalled();
+    },
+  );
+
+  it("refuses input while a soft respawn is in progress", async () => {
+    const { host, id, pty } = session();
+    const lease = host.acquireController(id, "human", "human", { passive: true });
+    const { generation, incarnation, latestSeq } = host.state(id);
+    const respawn = host.respawnIfIncarnation({
+      id, generation, incarnation, command: id, cwd: "/workspace", args: [], env: {},
+    });
+    try {
+      expect(pty.kill).toHaveBeenCalledWith("SIGTERM");
+      expect(host.writeIfSeq(lease, latestSeq, "\r")).toBe("stale-screen");
+      expect(pty.write).not.toHaveBeenCalled();
+      expect(host.state(id).lastHumanActivityAt).toBeNull();
+    } finally {
+      pty.emitExit({ exitCode: 0 });
+      await respawn;
+    }
+  });
+
+  it("leaves pending DSR and a split CPR intact for ordinary write", () => {
+    vi.useFakeTimers();
+    try {
+      const { host, id, pty } = session();
+      const lease = host.acquireController(id, "tty", "human", { terminalResponder: true });
+      pty.emitData("\x1b[4;2H\x1b[6n\x1b[9;15H\x1b[6n");
+      host.write(lease, "\x1b[4;");
+      expect(pty.write.mock.calls).toEqual([["\x1b[4;"]]);
+      pty.write.mockClear();
+      const { latestSeq, lastHumanActivityAt } = host.state(id);
+      vi.setSystemTime(Date.now() + 1);
+      expect(host.writeIfSeq(lease, latestSeq, "2R\x1b[9;15Rordinary")).toBe("stale-screen");
+      expect(pty.write).not.toHaveBeenCalled();
+      expect(host.state(id).lastHumanActivityAt).toBe(lastHumanActivityAt);
+      host.write(lease, "2R");
+      vi.advanceTimersByTime(DSR_FROZEN_CLIENT_TIMEOUT_MS);
+      host.write(lease, "\x1b[9;15Rordinary");
+      expect(pty.write.mock.calls).toEqual([["2R"], ["\x1b[1;1R"], ["ordinary"]]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([[0, ""], [-1, "x"], [0.5, "x"], [NaN, "x"], [2 ** 53, "x"]])(
+    "rejects invalid sequence %s or empty input %j", (seq, data) => {
+      const { host, id, pty } = session();
+      const lease = host.acquireController(id, "automation", "automation");
+      expect(() => host.writeIfSeq(lease, seq, data)).toThrow(RangeError);
+      expect(pty.write).not.toHaveBeenCalled();
+    },
+  );
+});
+
 describe("NativeTerminalHost", () => {
   it("refuses guarded shell respawn while an agent owns the foreground", async () => {
     const { spawner, ptys } = stubSpawner();
@@ -467,6 +583,7 @@ describe("NativeTerminalHost", () => {
         lastLocalSize: null,
         status: "exited",
         latestSeq: 1,
+        writeIfSeq: 1,
         exit: { exitCode: 7, signal: 15 },
         stopSignal: null,
         processGroupEmpty: true,
@@ -491,6 +608,7 @@ describe("NativeTerminalHost", () => {
         lastLocalSize: null,
         status: "running",
         latestSeq: 2,
+        writeIfSeq: 1,
         exit: null,
         stopSignal: null,
         controlled: false,
