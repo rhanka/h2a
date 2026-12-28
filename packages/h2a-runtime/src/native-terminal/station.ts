@@ -5492,6 +5492,7 @@ class Station {
     if (this.#titlePushed) view.undoRegistry.set("h2a-title", STATION_TITLE_POP);
     this.#view = view;
     this.#bar = bar;
+    this.#inputClosedUntilReconnect = false;
     // Wrapped plain URLs are linked only while this live session is shown
     // undisturbed (pane link fix).
     bar.setLinkifyGate?.(
@@ -5651,9 +5652,13 @@ class Station {
       } catch {
         /* the follow loop reports what happens next */
       }
-      if (this.#ended || !sameSessionIdentity(fresh, held.lease)) {
+      if (!sameSessionIdentity(fresh, held.lease)) {
         await link.client.releaseController(held.lease).catch(() => {});
         return this.#ended ? "refused" : this.#refuse(sessionId, "unknown-view");
+      }
+      if (this.#ended || (deferFreeze && (this.#humanActivatedLine || this.#request !== undefined))) {
+        await this.#giveBack(link, held);
+        return "refused";
       }
 
       // Freeze only for the brief terminal paint + sentinel when initial acquisition deferred it.
@@ -6586,6 +6591,13 @@ class Station {
     );
   }
 
+  async #replacedOnReconnect(view: NativeSessionView, session: string): Promise<true> {
+    const dropped = view.purgePendingInput();
+    if (dropped > 0) this.#emit({ type: "input-purged", bytes: dropped, reason: "transition" });
+    await this.#cardOnDisplayed("disappeared", this.#t("station.card.replaced", { session }));
+    return true;
+  }
+
   /** One reconnection attempt; the loop paces the next one. */
   async #reconnect(view: NativeSessionView): Promise<boolean> {
     const displayed = this.#displayed;
@@ -6607,14 +6619,18 @@ class Station {
     const session = this.#sessionLabel(view.sessionId);
     try {
       // New inventory: the owner endpoint may have been replaced.
-      const owner = await this.#resolveOwner(view.sessionId, true);
+      const owner = await this.#resolveOwner(view.sessionId, true, true);
       if (owner.state === "absent") {
         await this.#cardOnDisplayed("disappeared", this.#t("station.card.disappeared", { session }));
         return true;
       }
       if (owner.state !== "found") throw new Error(`owner ${owner.state}`);
+      if (owner.socketPath !== displayed.socketPath || !sameSessionIdentity(owner.session, displayed)) {
+        return this.#replacedOnReconnect(view, session);
+      }
       const link = await this.#link(owner.socketPath);
       const state = await link.client.state(view.sessionId);
+      if (!sameSessionIdentity(state, displayed)) return this.#replacedOnReconnect(view, session);
       if (state.status === "exited") {
         this.#logCrash(
           sessionExitCrashEntry(state, {
@@ -6631,9 +6647,10 @@ class Station {
         pid: this.#pid,
         tty: this.#tty,
       });
-      displayed.socketPath = link.socketPath;
-      displayed.generation = state.generation;
-      displayed.incarnation = state.incarnation;
+      if (!sameSessionIdentity(lease, displayed)) {
+        await link.client.releaseController(lease).catch(() => {});
+        return this.#replacedOnReconnect(view, session);
+      }
       await view.attachLease({ client: this.#viewClient(link), lease }, () => {
         view.enableOuterMouse();
         this.#panel.paint();

@@ -3064,7 +3064,7 @@ describe("Step 8 — no exit branch closes the station, except the three wanted 
     expect(h.of("closed")).toEqual([{ type: "closed", reason: "detach" }]);
   });
 
-  it("should reconnect after a host restart and take its leases again without force", async () => {
+  it("should reconnect to the same sessions and take their leases again without force", async () => {
     const h = new Harness();
     const host = h.fleet.host("/fake/host-1.sock");
     const api = h.fleet.session("h2a-api");
@@ -3073,14 +3073,16 @@ describe("Step 8 — no exit branch closes the station, except the three wanted 
       (x) => x.activate("h2a-tracker"),
       (x) => {
         expect(x.heldByStation()).toEqual(["h2a-api", "h2a-tracker"]);
-        host.restart("gen-restarted");
+        host.restart(host.generation);
         expect(x.heldByStation()).toEqual([]);
       },
       tick,
       tick,
+      (x) => { x.now += 2_000; },
+      h.waitUntil(x => x.of("reconnected").length > 0 && x.row("h2a-api").compatGuard === true, "refreshed guard row"),
       (x) => {
         expect(x.of("reconnected").map((e) => e.sessionId)).toEqual(["h2a-tracker"]);
-        // Active lease and compatibility guard are back, on the new generation.
+        // Active lease and compatibility guard are back on the same generation.
         expect(x.heldByStation()).toEqual(["h2a-api", "h2a-tracker"]);
         expect(x.row("h2a-api").compatGuard).toBe(true);
         x.stdin.type("after-restart");
@@ -3096,9 +3098,46 @@ describe("Step 8 — no exit branch closes the station, except the three wanted 
       ["reacquired", "h2a-api"],
     ]);
     expect(h.persisted().state.compatGuards).toEqual({
-      "h2a-api": { generation: "gen-restarted", incarnation: "inc-1" },
+      "h2a-api": { generation: host.generation, incarnation: "inc-1" },
     });
     expect(h.displayed()).toEqual(["h2a-api", "h2a-tracker"]);
+  });
+
+  it.each(["before owner resolution", "before acquire"])("discards reconnect keys when a session is replaced %s", async (when) => {
+    const h = new Harness();
+    const host = h.fleet.host("/fake/host-1.sock");
+    const api = h.fleet.session("h2a-api");
+    const pending = "keys for the original session";
+    h.step(
+      () => {
+        host.down = true;
+        host.restart(host.generation);
+      },
+      tick,
+      (x) => {
+        x.stdin.type(pending);
+        if (when === "before owner resolution") api.incarnation = "replacement";
+        else host.hooks.beforeAcquire = (session) => {
+          if (session === api) session.incarnation = "replacement";
+        };
+        host.down = false;
+      },
+      h.waitUntil(x => x.of("card").some(event => event.sessionId === api.id) || x.of("reconnected").length > 0, "reconnect result"),
+      (x) => {
+        expect(x.of("reconnected")).toEqual([]);
+        expect(x.of("input-purged")).toContainEqual({ type: "input-purged", bytes: pending.length, reason: "transition" });
+        expect(api.controllerId).toBeNull();
+        expect(api.writes).toEqual([]);
+        x.now += 2_000;
+      },
+      tick,
+      (x) => x.activate(api.id),
+      h.waitUntil(x => x.displayed().length === 2, "explicit fresh open"),
+      (x) => x.stdin.type("fresh keys"),
+      tick,
+    );
+    await h.run();
+    expect(api.writes).toEqual(["fresh keys"]);
   });
 
   it.each([
@@ -3121,7 +3160,7 @@ describe("Step 8 — no exit branch closes the station, except the three wanted 
     const api = h.fleet.session("h2a-api");
     h.step(
       () => {
-        host.restart("gen-restarted");
+        host.restart(host.generation);
         arrange(api);
       },
       tick,
@@ -3148,7 +3187,7 @@ describe("Step 8 — no exit branch closes the station, except the three wanted 
     h.step(
       () => {
         host.down = true;
-        host.restart("gen-restarted");
+        host.restart(host.generation);
       },
       tick,
       (x) => {

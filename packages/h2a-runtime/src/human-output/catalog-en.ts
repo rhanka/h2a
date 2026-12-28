@@ -88,6 +88,7 @@ export const strings: Record<string, string> = {
   "station.card.endedUnknown": "{session}: session ended (exit code unknown)",
   "station.card.stopped": "{session}: session stopped ({signal})",
   "station.card.disappeared": "{session}: session disappeared",
+  "station.card.replaced": "{session}: session replaced",
   "station.card.absent": "{session}: absent",
   "station.card.unknownView": "{session}: host view unknown, no switch",
   "station.card.ambiguousOwner": "{session}: present on several hosts, no switch",
