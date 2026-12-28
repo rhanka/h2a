@@ -264,26 +264,25 @@ function resolvePinnedOwner(id: string, inventory: NativeInventory, pinned?: str
  * Own these connections locally: an async caller must close them even when
  * another endpoint makes the inventory incomplete. */
 export async function probeNativeSession(id: string, socketPath?: string, ensureHost = false) {
-  // A run may prepare its host before the read-only guards. Otherwise every
-  // relauncher first queues multiple absence proofs, delaying the publisher
-  // until those same callers' publication/readiness budgets expire.
-  if (ensureHost) {
+  async function readOwner() {
+    const inventory = await collectNativeInventory(inventoryEndpoints(socketPath),
+      path => connectExisting(path, false), proveNativeTerminalEndpointAbsentReadOnly);
+    try { return resolvePinnedOwner(id, inventory, socketPath, ensureHost); }
+    finally { for (const host of inventory.hosts) host.client?.close(); }
+  }
+
+  let owner = await readOwner();
+  if (ensureHost && owner.state === "absent") {
     const client = socketPath ? await launchClient(socketPath) : (await selectLaunchClient(true)).client;
     client.close();
     openClients.delete(client);
+    owner = await readOwner();
   }
-  const inventory = await collectNativeInventory(inventoryEndpoints(socketPath),
-    path => connectExisting(path, false), proveNativeTerminalEndpointAbsentReadOnly);
-  try {
-    const owner = resolvePinnedOwner(id, inventory, socketPath);
-    if (owner.state === "found") return { verdict: owner.session.status === "running" ? "live" : "dead",
-      state: { ...owner.session, socketPath: owner.socketPath } };
-    if (owner.state === "absent") return { verdict: "dead" };
-    return { verdict: "unknown", code: owner.state,
-      ...(owner.state === "unknown" ? { reason: owner.reason } : { sockets: owner.sockets, reason: "ambiguous-owner" }) };
-  } finally {
-    for (const host of inventory.hosts) host.client?.close();
-  }
+  if (owner.state === "found") return { verdict: owner.session.status === "running" ? "live" : "dead",
+    state: { ...owner.session, socketPath: owner.socketPath } };
+  if (owner.state === "absent") return { verdict: "dead" };
+  return { verdict: "unknown", code: owner.state,
+    ...(owner.state === "unknown" ? { reason: owner.reason } : { sockets: owner.sockets, reason: "ambiguous-owner" }) };
 }
 
 async function owningClient(parsed: Parsed, id: string, requireComplete = false): Promise<{ client: NativeTerminalClient; socketPath: string }> {
@@ -3073,7 +3072,7 @@ export async function runNativeTerminalOp(
     case "create": {
       assertNativeTerminalLaunchSocket(socketPath);
       assertNativeTerminalDowngradeSafe(socketPath);
-      const client = parsed.flags.has("socket") ? await connectExisting(socketPath) : await ensureClient(socketPath);
+      const client = parsed.flags.has("socket") ? await connectExisting(socketPath) : await launchClient(socketPath);
       const id = required(parsed, "id");
       const rawMemoryPolicy = parsed.flags.get("memory-policy");
       const rawSessionClass = parsed.flags.get("session-class");
