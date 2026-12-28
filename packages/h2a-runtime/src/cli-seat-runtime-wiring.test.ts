@@ -14,6 +14,9 @@ import { destroyMaterializedSeat, materializeSeatBundle } from "./cli-seat-mater
 import { makeSyntheticConsumerBundle } from "./cli-seat-fixtures.js";
 
 let runtimeBase: string;
+const host = { hostPid: 1, socketPath: "/synthetic.sock", generation: "g", launchFence: true };
+const parent = { ...host, id: "h2a-review", incarnation: "parent", pid: 123, status: "running" };
+const reply = (payload: unknown) => ({ status: 0, stdout: JSON.stringify(payload), stderr: "" });
 beforeEach(() => { runtimeBase = mkdtempSync(join(tmpdir(), "seat-wiring-runtime-")); vi.stubEnv("XDG_RUNTIME_DIR", runtimeBase); });
 afterEach(() => { vi.unstubAllEnvs(); op.mockReset(); rmSync(runtimeBase, { recursive: true, force: true }); });
 
@@ -36,13 +39,17 @@ describe("review 348 finding 3: real runtime environment capture", () => {
       let captured: Record<string, string> | undefined;
       let created = false;
       op.mockImplementation((_command, argv: string[]) => {
-        let payload: unknown = created ? { verdict: "live", state: { pid: 123, id: "h2a-review.h2a", status: "running" } } : { verdict: "dead" };
+        if (argv[1] === "ensure-host") return reply(host);
+        if (argv[1] === "admit") return reply({ admitted: true });
+        const id = argv[argv.indexOf("--id") + 1];
+        let payload: unknown = kind === "mcp" && (id === parent.id || created)
+          ? { verdict: "live", state: { ...parent, id } } : { verdict: "dead" };
         if (argv[1] === "create") {
           captured = JSON.parse(readFileSync(argv[argv.indexOf("--env-file") + 1]!, "utf8"));
           payload = { pid: 123, id: "h2a-review", status: "running" };
           created = true;
         }
-        return { status: 0, stdout: JSON.stringify(payload), stderr: "" };
+        return reply(payload);
       });
       if (kind === "interactive") startNativeSession("codex", "codex", root, [], "review", { terminateOnAgentExit: true, seat });
       else if (kind === "headless") startNativeHeadlessSession("codex", "codex", root, [], join(root, "result"), join(root, "output"), "review", undefined, undefined, undefined, undefined, undefined, undefined, seat);
@@ -69,6 +76,8 @@ describe("review 348 finding 3: real runtime environment capture", () => {
     for (const [key, value] of Object.entries(original)) vi.stubEnv(key, value);
     let captured: Record<string, string> | undefined;
     op.mockImplementation((_command, argv: string[]) => {
+      if (argv[1] === "ensure-host") return reply(host);
+      if (argv[1] === "admit") return reply({ admitted: true });
       if (argv[1] !== "create") return { status: 0, stdout: JSON.stringify({ verdict: "dead" }), stderr: "" };
       captured = JSON.parse(readFileSync(argv[argv.indexOf("--env-file") + 1]!, "utf8"));
       return { status: 0, stdout: JSON.stringify({ pid: 123, id: "h2a-review", status: "running" }), stderr: "" };

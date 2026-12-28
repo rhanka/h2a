@@ -102,14 +102,32 @@ describe("ownership before native creation", () => {
     expect(op.mock.calls.some(([, argv]) => argv[1] === "create")).toBe(false);
   });
 
-  it("should mark an unfenced headless creation immediately before emitting create", () => {
+  it("should fence a headless creation without an ownership callback", () => {
     const events: string[] = [];
     op.mockImplementation((_command, argv) => {
       events.push(argv[1]);
-      return { status: 0, stdout: JSON.stringify(argv[1] === "probe" ? { verdict: "dead" } : { pid: 124 }), stderr: "" };
+      if (argv[1] === "create") {
+        expect(argv).toEqual(expect.arrayContaining(["--socket", "/test", "--generation", "g", "--incarnation"]));
+      }
+      return { status: 0, stdout: JSON.stringify(argv[1] === "probe" ? { verdict: "dead" }
+        : argv[1] === "ensure-host" ? { hostPid: 123, socketPath: "/test", generation: "g", launchFence: true }
+        : argv[1] === "admit" ? { admitted: true } : { pid: 124 }), stderr: "" };
     });
     startNativeHeadlessSession("codex", "codex", tmpdir(), [], join(tmpdir(), "result"), join(tmpdir(), "output"), "worker",
       undefined, true, undefined, () => { events.push("creation-attempted"); });
-    expect(events).toEqual(["probe", "creation-attempted", "create"]);
+    expect(events).toEqual(["probe", "ensure-host", "admit", "creation-attempted", "create"]);
+  });
+
+  it("refuses a companion on the December host before create", () => {
+    const host = { hostPid: 123, socketPath: "/test/native-terminal.sock", generation: "december", launchFence: false };
+    op.mockImplementation((_command, argv: string[]) => ({
+      status: 0, stderr: "", stdout: JSON.stringify(argv[1] === "ensure-host" ? host
+        : argv.includes("h2a-worker.h2a") ? { verdict: "dead" }
+        : { verdict: "live", state: { ...host, id: "h2a-worker", pid: 124, status: "running", incarnation: "parent" } }),
+    }));
+    const onCreateAttempt = vi.fn();
+    expect(() => startNativeH2aSidecar("h2a-worker", tmpdir(), "fixture", { onCreateAttempt }))
+      .toThrow(NativeHostCapabilityMismatchError);
+    expect(onCreateAttempt).not.toHaveBeenCalled();
   });
 });

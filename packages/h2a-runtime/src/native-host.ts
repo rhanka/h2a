@@ -519,7 +519,6 @@ export function preflightNativeLaunch(name: string, sidecar = nativeSidecarName(
 }
 
 function prepareNativeOwnership(name: string, beforeCreate?: (value: NativeLaunchOwnership) => void, sidecar?: string, ownerSocket?: string): string[] {
-  if (!beforeCreate) return [];
   const selected = sidecar !== undefined ? preflightNativeLaunch(name, sidecar, ownerSocket)
     : ownerSocket ? runOp(["ensure-host"], { socketPath: ownerSocket }).payload as ReturnType<typeof ensureNativeHost>
     : ensureNativeHost({ fenced: true });
@@ -530,7 +529,7 @@ function prepareNativeOwnership(name: string, beforeCreate?: (value: NativeLaunc
   }
   if (sidecar === undefined) admitNativeCreation(name, undefined, socketPath);
   const incarnation = randomUUID();
-  beforeCreate({ name, generation, incarnation, socketPath });
+  beforeCreate?.({ name, generation, incarnation, socketPath });
   return ["--socket", socketPath, "--generation", generation, "--incarnation", incarnation,
     ...(sidecar ? ["--sidecar", sidecar] : [])];
 }
@@ -1683,8 +1682,7 @@ export function startNativeH2aSidecar(
     writeFileSync(envFile, JSON.stringify(child), { mode: 0o600, flag: "wx" });
     runOp([
       "create",
-      ...(options.beforeCreate ? prepareNativeOwnership(sidecar, options.beforeCreate, undefined, ownerSocket)
-        : ownerSocket ? ["--socket", ownerSocket] : []),
+      ...prepareNativeOwnership(sidecar, options.beforeCreate, undefined, ownerSocket),
       "--id",
       sidecar,
       "--cwd",
@@ -1758,6 +1756,7 @@ export function startNativeH2aSidecar(
     const state = nativeSessionState(sidecar, ownerSocket);
     return state.state === "found" && state.session.status === "running";
   } catch (error) {
+    if (error instanceof NativeHostCapabilityMismatchError) throw error;
     return fail("probe-failed",
       `the ${sidecar} readiness probe failed: ${error instanceof Error ? error.message : String(error)}`);
   } finally {
