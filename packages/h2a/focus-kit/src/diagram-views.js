@@ -5,11 +5,11 @@ import { canonicalJson } from '@sentropic/focus/editing';
 // drawing for the narrow view, see below).
 import { FOCUS_NARROW_TARGET_WIDTH, diagramGeometryDiagnostics, prepareDossierDiagram } from '../node_modules/@sentropic/design-system-elements/dist/focus-diagrams/diagram-layout.js';
 import { resolveDossierScene } from '../node_modules/@sentropic/design-system-elements/dist/focus-diagrams/diagram-source.js';
-import { checkDiagramDrawing, checkDiagramGeometry, checkProcessActorFlow, checkR7Text, explainDiagramError, scopeSvgIds, svgViewBox } from './diagram-gates.js';
+import { checkDiagramDrawing, checkDiagramGeometry, checkR7Text, explainDiagramError, scopeSvgIds, svgViewBox } from './diagram-gates.js';
 
 export { renderDossierDiagramSvg } from '@sentropic/design-system-elements/diagram-svg';
 export { FOCUS_NARROW_TARGET_WIDTH, diagramGeometryDiagnostics };
-export { FocusDiagramGateError, checkDiagramDrawing, checkDiagramGeometry, checkProcessActorFlow, checkR7Text, diagramCards, svgViewBox, PHONE_MAX_WIDTH, NARROW_MAX_WIDTH, OWNER_NARROW_CHECK_WIDTH } from './diagram-gates.js';
+export { FocusDiagramGateError, checkDiagramDrawing, checkDiagramGeometry, checkR7Text, diagramCards, svgViewBox, PHONE_MAX_WIDTH, NARROW_MAX_WIDTH, OWNER_NARROW_CHECK_WIDTH } from './diagram-gates.js';
 
 /** The DS package that draws every dossier diagram (pinned in the kit lockfile). */
 export const DIAGRAM_RENDERER = { name: '@sentropic/design-system-elements', entry: './diagram-svg', version: __DS_ELEMENTS_VERSION__ };
@@ -30,7 +30,6 @@ export function resolveDiagramScene(section) {
     const dsSection = intentExts.length > 0 ? { ...section, scene: dsScene } : section;
     const raw = resolveDossierScene(dsSection);
     const resolved = JSON.parse(canonicalJson(intentExts.length > 0 ? { ...raw, extensions: [...(raw.extensions ?? []), ...intentExts] } : raw));
-    checkProcessActorFlow(section.id, resolved);
     return resolved;
   } catch (error) {
     throw explainDiagramError(section, error, FOCUS_NARROW_TARGET_WIDTH);
@@ -69,7 +68,6 @@ function layoutDiagram(section) {
  * the views.json entry.
  */
 export function drawDiagram(section) {
-  checkProcessActorFlow(section.id, section.scene);
   let laid;
   try {
     laid = layoutDiagram(section);

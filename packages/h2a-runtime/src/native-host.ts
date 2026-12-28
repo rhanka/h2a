@@ -28,6 +28,7 @@ import {
   HEADLESS_TERMINAL_SIZE,
   buildLocalWrapperCommand,
   headlessCommand,
+  interactiveExitRecordDir,
   localRelaunchCommand,
   localSessionName,
   procReaderDeps,
@@ -43,6 +44,7 @@ import { nativeAgentPid, type NativeLaunchForeground } from "./native-agent-pres
 import { applicationForeground, type NativePaneStopFence } from "./native-terminal/protocol.js";
 import type { NativeTerminalClient } from "./native-terminal/client.js";
 import type { NativeTerminalSessionState } from "./native-terminal/host.js";
+import { writeNativeExitTail } from "./native-terminal/exit-tail.js";
 import { coerceRegistryTool, finalizeOwnerStopIntent, recordOwnerStopIntent, type OwnerStopTarget } from "./registry.js";
 import {
   detectHostModal,
@@ -750,18 +752,7 @@ function launchNativeSession(
   if (metadata.sessionClass !== undefined) {
     env[SESSION_CLASS_ENV] = metadata.sessionClass;
   }
-  // Interactive end-record (muse-v0-wave2-fix): muse structured launches get a
-  // durable run-state dir; the wrapper writes exit.json + exit.tail there.
-  // Best-effort: a failed mkdir means no record, never a failed launch.
-  if (profile === "muse" && metadata.terminateOnAgentExit) {
-    try {
-      const dir = assertWorkPath(join(effectiveCwd, ".h2a", "runs", slug));
-      mkdirSync(dir, { recursive: true });
-      env["H2A_EXIT_RECORD_DIR"] = dir;
-    } catch {
-      // No record; the session still starts.
-    }
-  }
+  if (metadata.terminateOnAgentExit) prepareNativeExitRecord(env, effectiveCwd, slug, profile);
   const runCreate = () => {
     Object.assign(env, scopedLaunchEnv(env, effectiveCwd, name));
     const envDir = scopedMkdtemp("env-", effectiveCwd, name);
@@ -878,15 +869,7 @@ async function launchNativeSessionSingleShot(
   if (metadata.sessionClass !== undefined) {
     env[SESSION_CLASS_ENV] = metadata.sessionClass;
   }
-  if (profile === "muse" && metadata.terminateOnAgentExit) {
-    try {
-      const dir = assertWorkPath(join(effectiveCwd, ".h2a", "runs", slug));
-      mkdirSync(dir, { recursive: true });
-      env["H2A_EXIT_RECORD_DIR"] = dir;
-    } catch {
-      // No record; the session still starts.
-    }
-  }
+  if (metadata.terminateOnAgentExit) prepareNativeExitRecord(env, effectiveCwd, slug, profile);
   const runSingleShot = async () => {
     Object.assign(env, scopedLaunchEnv(env, effectiveCwd, name));
     const envDir = scopedMkdtemp("env-", effectiveCwd, name);
@@ -1297,6 +1280,7 @@ export function softRespawnNativeSessionIfIncarnation(
 
 export type NativeOutputSinceProbe = Readonly<{
   text: string;
+  gap?: boolean;
   latestSeq: number;
   status: "running" | "stopping" | "exited";
   pid: number;
@@ -1620,6 +1604,16 @@ export function startNativeHeadlessSession(
     : runHeadlessCreate().result;
 }
 
+function prepareNativeExitRecord(env: Record<string, string>, cwd: string, slug: string, profile: string): void {
+  try {
+    const dir = assertWorkPath(interactiveExitRecordDir(cwd, slug));
+    mkdirSync(dir, { recursive: true });
+    rmSync(join(dir, "exit.tail"), { force: true });
+    env["H2A_NATIVE_EXIT_TAIL_DIR"] = dir;
+    if (profile === "muse") env["H2A_EXIT_RECORD_DIR"] = dir;
+  } catch { /* Diagnostic I/O must not prevent launch. */ }
+}
+
 /**
  * startH2aWindow twin: the h2a MCP sidecar runs in a COMPANION native session
  * (`<name>.h2a`) instead of a tmux window. Lifecycle: killNativeSessionTree
@@ -1629,7 +1623,7 @@ export function startNativeH2aSidecar(
   name: string,
   cwd: string,
   h2aCommand: string,
-  options: { verified?: boolean; beforeCreate?: (value: NativeLaunchOwnership) => void; onCreateAttempt?: () => void; seat?: MaterializedSeat; onFailure?: (failure: StructuredReadinessFailure) => void } = {},
+  options: { verified?: boolean; beforeCreate?: (value: NativeLaunchOwnership) => void; onCreateAttempt?: () => void; seat?: MaterializedSeat; onFailure?: (failure: StructuredReadinessFailure) => void; exitTailPath?: string } = {},
 ): boolean {
   const fail = (step: StructuredReadinessFailure["step"], detail: string): false => {
     options.onFailure?.({ step, detail });
@@ -1672,7 +1666,19 @@ export function startNativeH2aSidecar(
     env["H2A_MCP_READY_FILE"] = challenge.file;
     env["H2A_MCP_READY_NONCE"] = challenge.nonce;
   }
+  const captureExitedOutput = (): NativeOutputSinceProbe | undefined => {
+    if (parent.state !== "found") return undefined;
+    try {
+      const output = probeNativeOutputSince(name, 0, ownerSocket, "last-line");
+      if (output?.status === "exited" && output.generation === parent.session.generation &&
+        output.incarnation === parent.session.incarnation) return output;
+    } catch { /* The confirmed exit still stands. */ }
+    return undefined;
+  };
   try {
+    // Sidecar admission can reclaim an already-exited agent's replay.
+    const earlyOutput = challenge && parent.state === "found" && parent.session.status === "exited"
+      ? captureExitedOutput() : undefined;
     const child = sanitizeEnvJson(env, []).env;
     writeFileSync(envFile, JSON.stringify(child), { mode: 0o600, flag: "wx" });
     runOp([
@@ -1704,17 +1710,14 @@ export function startNativeH2aSidecar(
         const current = nativeSessionState(name, ownerSocket);
         if (current.state === "absent" || (current.state === "found" && current.session.status === "exited")) {
           let detail = `the agent session ${name} exited during sidecar readiness`;
-          if (current.state === "found" && parent.state === "found") {
-            try {
-              const output = probeNativeOutputSince(name, 0, ownerSocket, "last-line");
-              if (output?.status === "exited" && output.generation === parent.session.generation &&
-                output.incarnation === parent.session.incarnation) {
-                const lastLine = redactCrashText(output.text, output.text.length).trim().slice(0, 160);
-                if (lastLine) detail += `: ${lastLine}`;
-              }
-            } catch {
-              // Best-effort diagnostic. Preserve the confirmed exit if capture fails.
-            }
+          const output = earlyOutput ?? (current.state === "found" ? captureExitedOutput() : undefined);
+          const line = output?.text;
+          const lastLine = line ? redactCrashText(line, line.length).trim().slice(0, 160) : "";
+          if (lastLine) detail += `: ${lastLine}`;
+          if (options.exitTailPath) {
+            const reason = output?.gap ? "output truncated" : current.state === "absent" ? "session gone" : "empty output";
+            const fallback = line?.trim() || reason;
+            if (writeNativeExitTail(options.exitTailPath, fallback, true)) detail += ` (exit output: ${options.exitTailPath})`;
           }
           return { step: "agent-exited", detail };
         }

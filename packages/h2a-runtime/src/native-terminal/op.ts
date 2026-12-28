@@ -74,7 +74,7 @@ import { proveNativeTerminalEndpointAbsent, withNativeTerminalStartupLock } from
 import { defaultNativeTerminalSocketPath, knownNativeTerminalSocketPaths,
   inspectPrivateNativeTerminalSocket, sameNativeTerminalSocket } from "./socket-path.js";
 import { collectNativeInventory, publicationContenderObserved, readNativeTerminalSuccessor, resolveNativeOwner, type NativeInventory } from "./fleet.js";
-import { renderTerminalScreen } from "./screen.js";
+import { renderTerminalLastLine, renderTerminalScreen } from "./screen.js";
 import { detectComposerDraft } from "../composer-draft.js";
 import { copyWithLocalTools, readPrimaryWithLocalTools } from "./clipboard.js";
 import { openLinkTarget } from "./link-opener.js";
@@ -3435,9 +3435,12 @@ export async function runNativeTerminalOp(
       const raw = replay.chunks.map((chunk) => chunk.data).join("");
       const budget = Number(parsed.flags.get("bytes") ?? 16384);
       const lastLineOnly = parsed.flags.get("format") === "last-line";
-      const screen = raw.length > 0 ? await renderTerminalScreen(raw, undefined, undefined, lastLineOnly) : "";
+      const screen = lastLineOnly
+        ? (raw ? await renderTerminalLastLine(raw, Boolean(replay.gap)) : "")
+        : (raw ? await renderTerminalScreen(raw) : "");
       emit({
         text: lastLineOnly ? screen : screen.slice(-budget),
+        ...(lastLineOnly && replay.gap ? { gap: true } : {}),
         latestSeq: replay.latestSeq,
         status: state.status,
         pid: state.pid,

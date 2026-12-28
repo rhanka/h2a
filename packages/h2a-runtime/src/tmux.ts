@@ -325,15 +325,17 @@ ${CREDENTIAL_HANDOFF_HELPERS}${nativePresence ? NATIVE_PRESENCE_PRELUDE : ""}cli
 ${nativePresence ? "" : `if [ "\${H2A_NATIVE_TERMINAL:-}" = 1 ]; then export ${APPLICATION_ROLE_ENV}=cli:$BASHPID; fi\n`}if [ -n "\${H2A_EXIT_RECORD_DIR:-}" ]; then
   ${nativePresence ? RUN_NATIVE_AGENT : '(h2a_cred_exec "$cli" "$@")'}; code=$?; h2a_cred_close
   tail=""
-  if [ -n "\${TMUX_PANE:-}" ] && command -v tmux >/dev/null 2>&1; then
+  if [ "\${H2A_NATIVE_TERMINAL:-}" != 1 ] && [ -n "\${TMUX_PANE:-}" ] && command -v tmux >/dev/null 2>&1; then
     tail="$(tmux capture-pane -p -t "$TMUX_PANE" -S -50 2>/dev/null | tail -n 50)"
   fi
   if [ -d "$H2A_EXIT_RECORD_DIR" ]; then
     stamp="$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null)"
     printf '{"state":"exited","exitCode":%s,"at":"%s"}\\n' "$code" "$stamp" > "$H2A_EXIT_RECORD_DIR/exit.json.tmp" 2>/dev/null || true
     mv -f "$H2A_EXIT_RECORD_DIR/exit.json.tmp" "$H2A_EXIT_RECORD_DIR/exit.json" 2>/dev/null || true
-    printf '%s\\n' "$tail" > "$H2A_EXIT_RECORD_DIR/exit.tail.tmp" 2>/dev/null || true
-    mv -f "$H2A_EXIT_RECORD_DIR/exit.tail.tmp" "$H2A_EXIT_RECORD_DIR/exit.tail" 2>/dev/null || true
+    if [ "\${H2A_NATIVE_TERMINAL:-}" != 1 ]; then
+      printf '%s\\n' "$tail" > "$H2A_EXIT_RECORD_DIR/exit.tail.tmp" 2>/dev/null || true
+      mv -f "$H2A_EXIT_RECORD_DIR/exit.tail.tmp" "$H2A_EXIT_RECORD_DIR/exit.tail" 2>/dev/null || true
+    fi
   fi
   exit "$code"
 fi

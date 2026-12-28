@@ -143,7 +143,7 @@ export interface ValidationModeOptions {
     readonly assetInventory?: AssetInventory;
 }
 /** Semantic layer on a structurally valid dossier. Empty means valid. */
-export declare const validateDecisionDossierSemantics: (doc: DecisionDossierDocument, _options?: ValidationModeOptions) => ValidationIssue[];
+export declare const validateDecisionDossierSemantics: (doc: DecisionDossierDocument, options?: ValidationModeOptions) => ValidationIssue[];
 /** Full validation: structure first, then semantics. */
 export declare const validateDecisionDossierDocument: (value: unknown, options?: ValidationModeOptions) => ValidationResult<DecisionDossierDocument>;
 /** Parse or throw {@link DecisionDossierValidationError}. */

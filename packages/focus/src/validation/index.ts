@@ -22,7 +22,7 @@ import { validateDecisionDossierReadability } from "./readability.js";
 import type { ReadabilityOptions } from "./readability.js";
 import { checkEvidence } from './evidence.js';
 import { admitApprovedSnapshot, buildValidationCtx, checkComponentBudgets, validateComponentProps, type ComponentValidationCtx } from './component-props.js';
-import { hasArchi2Records, validateDiagramIntent, validateState1NamedPseudoStates } from "./diagram-intent.js";
+import { hasArchi2Records, refuseLegacyWorkflow, validateDiagramIntent, validateState1NamedPseudoStates } from "./diagram-intent.js";
 export { PROSE_LIMITS, READABILITY_LIMITS, READABILITY_BUDGETS, validateDecisionDossierReadability } from "./readability.js";
 export type { ProseLimits, ProseLengthOptions, ReadabilityOptions, ReadabilityProfile } from "./readability.js";
 export { DIAGRAM_INTENTS, DIAGRAM_INTENT_CONTRACT, DIAGRAM_INTENT_NAMESPACE, FOCUS_STATE1_NAMED_PSEUDO_STATE, fnv1a64Hex, hasArchi2Records, validateDiagramIntent, validateState1NamedPseudoStates } from "./diagram-intent.js";
@@ -798,13 +798,19 @@ export interface ValidationModeOptions {
   readonly assetInventory?: AssetInventory;
 }
 
-const checkDiagramIntents = (sections: readonly FocusNode[], issues: ValidationIssue[]): void => {
+const checkDiagramIntents = (sections: readonly FocusNode[], issues: ValidationIssue[], mode: ValidationMode): void => {
   // Pre-L4 boundary (no advisory build flag): require intent immediately on any archi@2 scene
   // and strictly validate any declared intent on all scenes; flipping non-archi@2 sections to
   // requireIntent: true waits for L3–L4 (ds >= 0.22.x + template and parity-fixture migration).
   sections.forEach((section, index) => {
     if (section.kind !== "diagram") return;
-    const intent = validateDiagramIntent(section, `$.sections[${index}]`, { requireIntent: hasArchi2Records(section) });
+    const path = `$.sections[${index}]`;
+    const workflow = mode === "authoring" ? refuseLegacyWorkflow(section, path) : undefined;
+    if (workflow) {
+      issues.push(workflow);
+      return;
+    }
+    const intent = validateDiagramIntent(section, path, { requireIntent: hasArchi2Records(section), mode });
     if (!intent.ok) issues.push(...intent.issues);
   });
 };
@@ -819,9 +825,10 @@ const checkState1PseudoStates = (sections: readonly FocusNode[], issues: Validat
 
 const validateDocumentSemantics = (
   doc: DecisionDossierDocument,
+  mode: ValidationMode = "history",
 ): ValidationIssue[] => {
   const issues: ValidationIssue[] = [];
-  checkDiagramIntents(doc.sections, issues);
+  checkDiagramIntents(doc.sections, issues, mode);
   checkState1PseudoStates(doc.sections, issues);
   const seen = new Map<string, string>();
   const registerId = (id: string, path: string): void => {
@@ -943,8 +950,8 @@ const validateDocumentSemantics = (
 /** Semantic layer on a structurally valid dossier. Empty means valid. */
 export const validateDecisionDossierSemantics = (
   doc: DecisionDossierDocument,
-  _options?: ValidationModeOptions,
-): ValidationIssue[] => validateDocumentSemantics(doc);
+  options?: ValidationModeOptions,
+): ValidationIssue[] => validateDocumentSemantics(doc, options?.mode);
 
 const validateDocument = (
   value: unknown,
@@ -952,7 +959,7 @@ const validateDocument = (
 ): ValidationResult<DecisionDossierDocument> => {
   const structural = validateDecisionDossierStructure(value, options);
   if (!structural.ok) return structural;
-  const semantic = validateDocumentSemantics(structural.value);
+  const semantic = validateDocumentSemantics(structural.value, options?.mode);
   if (semantic.length > 0) return { ok: false, issues: semantic };
   return structural;
 };
@@ -1004,7 +1011,7 @@ export const validateFocusDocument = (
   if (!isRecord(value) || value.kind !== 'report') return validateDecisionDossierDocument(value, options);
   if (value.schemaVersion !== 2) return { ok: false, issues: [issue('$.schemaVersion', 'unsupported_version', 'Reports require the evidence envelope schemaVersion: 2.')] };
   const { kind: _kind, ...base } = value;
-  const result = validateDocument(base);
+  const result = validateDocument(base, { mode: options?.mode });
   if (!result.ok) return result;
   const issues: ValidationIssue[] = [];
   result.value.sections.forEach((section, i) => {
