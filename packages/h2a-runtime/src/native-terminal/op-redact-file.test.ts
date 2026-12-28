@@ -94,3 +94,22 @@ it.each(["admit", "create", "launch"])("refuses invalid companion arguments in %
   }
   expect(client.create).not.toHaveBeenCalled();
 });
+
+it.each(["create", "launch"])("fences %s by default and preserves caller fences", async (op) => {
+  client.ping.mockResolvedValue(ping({ launchFence: true }));
+  const run = (...flags: string[]) => runNativeTerminalOp(["node", "op.js", op, "--socket", "/private/h",
+    "--id", "target", "--cwd", "/private", ...flags, "--", "fixture"], vi.fn());
+  await run();
+  expect(client.create).toHaveBeenLastCalledWith(expect.objectContaining({
+    launchFence: { generation: "g", incarnation: expect.stringMatching(/^[a-f0-9-]{36}$/u) },
+  }));
+  const incarnation = "12345678-1234-1234-1234-123456789abc";
+  client.create.mockImplementation(async ({ launchFence }) => {
+    if (launchFence.generation !== "g") throw new Error("stale launch generation");
+    return { id: "target", pid: 7, status: "running" };
+  });
+  await expect(run("--generation", "stale")).rejects.toThrow("stale launch generation");
+  await expect(run("--generation", "stale", "--incarnation", incarnation)).rejects.toThrow("stale launch generation");
+  await run("--generation", "g", "--incarnation", incarnation);
+  expect(client.create).toHaveBeenLastCalledWith(expect.objectContaining({ launchFence: { generation: "g", incarnation } }));
+});

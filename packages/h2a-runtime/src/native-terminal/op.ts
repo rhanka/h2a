@@ -36,6 +36,7 @@
  *   host-stop                         SIGTERM the host process (sessions stop)
  */
 import { existsSync, readFileSync, readlinkSync } from "node:fs";
+import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -268,6 +269,14 @@ function creationCollisionCheck(parsed: Parsed) {
       return (session.id === id || (!companion && session.id === twin)) &&
         (session.status !== "exited" || otherSocket);
     });
+  };
+}
+
+function creationFence(parsed: Parsed, generation: string) {
+  const incarnation = parsed.flags.get("incarnation");
+  return {
+    generation: incarnation === undefined ? parsed.flags.get("generation") ?? generation : required(parsed, "generation"),
+    incarnation: incarnation ?? randomUUID(),
   };
 }
 
@@ -3117,7 +3126,7 @@ export async function runNativeTerminalOp(
         });
         return 1;
       }
-      if (parsed.flags.has("incarnation") && ping.launchFence !== true) {
+      if ((parsed.flags.has("incarnation") || parsed.flags.has("generation")) && ping.launchFence !== true) {
         client.close();
         throw new Error("selected native host does not provide launchFence");
       }
@@ -3142,9 +3151,7 @@ export async function runNativeTerminalOp(
         await refreshInteractiveDisplayEnv(env, parsed.flags.get("refresh-display-env") === "true");
         checkDeadline();
         const state = await client.create({
-          ...(parsed.flags.has("incarnation") ? { launchFence: {
-            generation: required(parsed, "generation"), incarnation: required(parsed, "incarnation"),
-          } } : {}),
+          ...(ping.launchFence === true ? { launchFence: creationFence(parsed, ping.generation) } : {}),
           id,
           command: parsed.command[0]!,
           args: parsed.command.slice(1),
@@ -3186,7 +3193,7 @@ export async function runNativeTerminalOp(
       // inventory still refuses, and a fenced create re-checks admission
       // atomically like "create" does. Emits the host identity together
       // with the session state so callers skip their pid re-probes.
-      const fenced = parsed.flags.has("incarnation") || parsed.flags.has("fenced");
+      const fenced = parsed.flags.has("incarnation") || parsed.flags.has("generation") || parsed.flags.has("fenced");
       const rawMemoryPolicy = parsed.flags.get("memory-policy");
       const rawSessionClass = parsed.flags.get("session-class");
       const memoryPolicy: NativeMemoryPolicy | undefined =
@@ -3268,9 +3275,7 @@ export async function runNativeTerminalOp(
         let state: Awaited<ReturnType<typeof client.create>>;
         try {
           state = await client.create({
-            ...(parsed.flags.has("incarnation") ? { launchFence: {
-              generation: required(parsed, "generation"), incarnation: required(parsed, "incarnation"),
-            } } : {}),
+            ...(ping.launchFence === true ? { launchFence: creationFence(parsed, ping.generation) } : {}),
             id,
             command: parsed.command[0]!,
             args: parsed.command.slice(1),
