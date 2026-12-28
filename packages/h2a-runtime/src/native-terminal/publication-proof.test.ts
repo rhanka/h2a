@@ -411,6 +411,10 @@ describe("publication proof v5", () => {
 
 
 describe("read-only endpoint observation", () => {
+  beforeEach(async () => {
+    vi.stubEnv("H2A_TEST_PROC_ROOT", dirname(await endpoint()));
+    cleanup.push(async () => vi.unstubAllEnvs());
+  });
   const missing = { code: "ENOENT" };
   const observe = async (path: string, signal?: AbortSignal, ownerProbe: Parameters<typeof proveNativeTerminalEndpointAbsent>[3] = vi.fn(() => "dead" as const)) =>
     (await import("./server.js")).observeNativeTerminalEndpoint(path, signal, () => current, ownerProbe);
@@ -444,6 +448,7 @@ describe("read-only endpoint observation", () => {
       await once(listener, "listening");
       cleanup.push(async () => { listener.close(); await once(listener, "close"); });
       await chmod(path, 0o600);
+      sidecar(path);
       // A synthetic proc entry attributes the private listener without inspecting real hosts.
       const proc = join(parent, "proc");
       const pid = join(proc, "424242");
@@ -453,8 +458,8 @@ describe("read-only endpoint observation", () => {
       writeFileSync(join(pid, "net", "unix"), `0: 0 0 0 1 01 42 ${path}\n`);
       symlinkSync("socket:[42]", join(pid, "fd", "1"));
       vi.stubEnv("H2A_TEST_PROC_ROOT", proc);
-      cleanup.push(async () => vi.unstubAllEnvs());
       vi.mocked(readProcessStartTime).mockReturnValueOnce(1);
+      if (lost !== "directory") await rm(path + ".owner");
       if (lost === "directory") await rm(dir, { recursive: true });
       if (lost === "socket and owner") await rm(path);
       expect(await observe(path, undefined, vi.fn(() => "alive" as const))).not.toMatchObject({ state: "absent" });
@@ -467,6 +472,29 @@ describe("read-only endpoint observation", () => {
     await boundSocket(path);
     expect(await observe(path)).toMatchObject({ state: "unknown" });
     expect(createConnection).not.toHaveBeenCalled();
+  });
+
+  it("observes all five refusals for a stale-boot sidecar without changing files", async () => {
+    const path = await endpoint();
+    await boundSocket(path, true);
+    sidecar(path, stale);
+    const dir = dirname(path);
+    const before = readdirSync(dir);
+    const mtimes = [dir, path, path + ".owner"].map(file => statSync(file).mtimeMs);
+    expect(await observe(path)).toMatchObject({ state: "absent" });
+    expect(createConnection).toHaveBeenCalledTimes(5);
+    expect(readdirSync(dir)).toEqual(before);
+    expect([dir, path, path + ".owner"].map(file => statSync(file).mtimeMs)).toEqual(mtimes);
+  });
+
+  it("stops the repeated refusal sequence when the remote proof budget expires", async () => {
+    const path = await endpoint();
+    await boundSocket(path, true);
+    sidecar(path, stale);
+    const started = performance.now();
+    expect(await observe(path, AbortSignal.timeout(250))).toMatchObject({ state: "unknown" });
+    expect(performance.now() - started).toBeLessThan(500);
+    expect(createConnection).toHaveBeenCalledTimes(1);
   });
 
   it("only attempts absence proof for an absent or refused connection", async () => {

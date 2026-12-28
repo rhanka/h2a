@@ -1,8 +1,9 @@
 import { reserveChat, type Command } from "./chat-control.js";
 import { assertWorkPath } from "../scoped-temp.mjs";
 import { createHash, randomUUID } from "node:crypto";
-import { closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, readFileSync, readlinkSync, realpathSync, statSync, unlinkSync } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, readFileSync, readlinkSync, realpathSync, statSync, unlinkSync, type Stats } from "node:fs";
 import { chmod, link, lstat, mkdir, open, readFile, rename, unlink, writeFile, type FileHandle } from "node:fs/promises";
+import { setImmediate as yieldToEventLoop } from "node:timers/promises";
 import { createConnection, createServer, type Server, type Socket } from "node:net";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 
@@ -963,7 +964,7 @@ export async function observeNativeTerminalEndpoint(
     const absent = await proveEndpointAbsent(socketPath, signal, readPublicationFrame(readFrame), ownerProbe, "observe");
     return { state: absent ? "absent" : "unknown" };
   } catch (error) {
-    return { state: (error as NodeJS.ErrnoException).code === "H2A_ENDPOINT_LIVE_OWNER" ? "live" : "unknown" };
+    return { state: (error as NodeJS.ErrnoException | undefined)?.code === "H2A_ENDPOINT_LIVE_OWNER" ? "live" : "unknown" };
   }
 }
 
@@ -997,11 +998,12 @@ type ActiveHostScan =
   | { state: "live"; pid: number; startTime: number }
   | { state: "unknown"; reason: string };
 
-function findActiveHostServingSocket(
+async function findActiveHostServingSocket(
   socketPath: string,
   procRoot = process.env.H2A_TEST_PROC_ROOT ?? "/proc",
   ownerProbe: NativeTerminalOwnerHostProbe = defaultOwnerHostProbe,
-): ActiveHostScan {
+  signal?: AbortSignal,
+): Promise<ActiveHostScan> {
   if (process.env.H2A_TEST_PROC_UNAVAILABLE) {
     return { state: "unknown", reason: "simulated /proc observation unavailable" };
   }
@@ -1032,7 +1034,9 @@ function findActiveHostServingSocket(
   try { targetSocket = statSync(targetCanonical); }
   catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
 
-  for (const entry of entries) {
+  for (const [index, entry] of entries.entries()) {
+    if (signal && index % 16 === 0) await yieldToEventLoop(undefined, { signal });
+    signal?.throwIfAborted();
     if (!/^\d+$/.test(entry)) continue;
     const pid = Number(entry);
     if (pid === process.pid) continue;
@@ -1114,7 +1118,8 @@ function findActiveHostServingSocket(
     let hasSocketFd = false;
     const descriptorLinks = new Map<string, string>();
     let unreadableDescriptor: string | undefined;
-    for (const fd of fds) {
+    for (const [index, fd] of fds.entries()) {
+      if (signal && index % 32 === 0) await yieldToEventLoop(undefined, { signal });
       try { descriptorLinks.set(fd, readlinkSync(join(fdDir, fd))); }
       catch (err) {
         if ((err as NodeJS.ErrnoException).code === "ENOENT" || (err as NodeJS.ErrnoException).code === "ESRCH") continue;
@@ -1280,7 +1285,8 @@ async function proveEndpointAbsent(
   // candidate must never unlink or republish over it.
   // Seam symmetry (F4): the scan liveness probe is the INJECTED ownerProbe so
   // the "zero probes for stale-boot sources" assertions observe this path too.
-  const activeScan = findActiveHostServingSocket(socketPath, undefined, ownerProbe);
+  const activeScan = await findActiveHostServingSocket(socketPath, undefined, ownerProbe, mode === "observe" ? signal : undefined);
+  signal?.throwIfAborted();
   if (activeScan.state === "live") throw new NativeTerminalPublicationRefusal("H2A_ENDPOINT_LIVE_OWNER");
   if (activeScan.state === "unknown") {
     // The frozen literal carries the sense (T8); the scan's own reason (e.g.
@@ -1291,9 +1297,11 @@ async function proveEndpointAbsent(
     });
   }
   let sidecar: EndpointOwner | undefined;
+  let ownerInfo: Stats | undefined;
   const ownerPath = `${socketPath}.owner`;
   try {
     const info = await abortable(lstat(ownerPath), signal);
+    ownerInfo = info;
     if (!info.isFile() || info.uid !== process.getuid?.() || (info.mode & 0o777) !== 0o600) {
       throw new NativeTerminalPublicationRefusal("H2A_ENDPOINT_OWNER_MALFORMED");
     }
@@ -1380,7 +1388,16 @@ async function proveEndpointAbsent(
   // inode proof (R3 combo 4): an inode created during this boot may have a
   // live, unattributed holder that refused every connect probe.
   if (socket && !sidecarProvesDeath && currentDead === undefined && !preBootInode) return false;
-  if (mode === "observe") return true;
+  if (mode === "observe") {
+    try {
+      const finalOwner = await abortable(lstat(ownerPath), signal);
+      return !!ownerInfo && sameNativeTerminalSocket(ownerInfo, finalOwner)
+        && ownerInfo.ctimeMs === finalOwner.ctimeMs;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      return !ownerInfo;
+    }
+  }
   if (socket && currentDead !== undefined) {
     await recordEndpointOwner(socketPath, socket, { pid: currentDead.pid, startTime: currentDead.startTime }, signal, currentFrame);
   } else if (socket && !sidecarProvesDeath && staleProof !== undefined) {

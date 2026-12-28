@@ -2,7 +2,7 @@ import { resolveRegistryPath } from "../registry.js";
 import { NativeTerminalClient } from "./client.js";
 import { collectNativeInventory, type NativeInventoryClient } from "./fleet.js";
 import type { NativeTerminalSessionState } from "./host.js";
-import { proveNativeTerminalEndpointAbsent } from "./server.js";
+import { proveNativeTerminalEndpointAbsentReadOnly } from "./server.js";
 import { knownNativeTerminalSocketPaths } from "./socket-path.js";
 
 export const REMOTE_NATIVE_INVENTORY_CONNECT_TIMEOUT_MS = 250 as const;
@@ -53,9 +53,7 @@ function cloneSession(
  * In-process asynchronous native terminal inventory reader for the remote
  * agent (LH-06). Never calls `spawnSync`, enforces short per-socket budgets
  * (250 ms connect + 250 ms list), closes every acquired client on completion,
- * error or cancellation (including late-resolving connects), and lets an
- * already-started native absence proof release its lock without blocking
- * `watch.stop()`.
+ * error or cancellation (including late-resolving connects).
  */
 export async function listNativeInventoryForRemote(
   options: RemoteNativeInventoryOptions = {},
@@ -76,8 +74,11 @@ export async function listNativeInventoryForRemote(
       NativeTerminalClient.connect(socketPath, opts));
   const baseProveAbsent =
     options.proveAbsent ??
-    ((socketPath: string, failure: unknown) =>
-      proveNativeTerminalEndpointAbsent(socketPath, failure));
+    ((socketPath: string, failure: unknown) => {
+      const budget = AbortSignal.timeout(connectTimeoutMs);
+      return proveNativeTerminalEndpointAbsentReadOnly(socketPath, failure,
+        signal ? AbortSignal.any([signal, budget]) : budget);
+    });
 
   const acquiredClients = new Set<NativeInventoryClient>();
   let aborted = false;
@@ -198,14 +199,7 @@ export async function listNativeInventoryForRemote(
     if (aborted || finished || signal?.aborted) {
       throw makeAbortError(signal);
     }
-    // Start read-only absence proof; if aborted while it holds its publication
-    // lock, let it settle and release its lock in the background while the
-    // caller returns immediately.
-    const proofPromise = baseProveAbsent(socketPath, failure);
-    proofPromise.catch(() => {
-      // Ignore late rejection after abort so the lock release is clean.
-    });
-    const verdict = await raceAbort(proofPromise);
+    const verdict = await raceAbort(baseProveAbsent(socketPath, failure));
     if (aborted || finished || signal?.aborted) {
       throw makeAbortError(signal);
     }

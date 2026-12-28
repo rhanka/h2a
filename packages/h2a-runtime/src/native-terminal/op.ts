@@ -70,7 +70,7 @@ import type {
   NativeTerminalSessionState,
 } from "./host.js";
 import { NativeTerminalHostSupervisor } from "./supervisor.js";
-import { proveNativeTerminalEndpointAbsent, withNativeTerminalStartupLock } from "./server.js";
+import { proveNativeTerminalEndpointAbsent, proveNativeTerminalEndpointAbsentReadOnly, withNativeTerminalStartupLock } from "./server.js";
 import { assertNativeTerminalDowngradeSafe, assertNativeTerminalLaunchSocket, defaultNativeTerminalSocketPath, knownNativeTerminalSocketPaths, launchNativeTerminalSocketPaths,
   inspectPrivateNativeTerminalSocket, sameNativeTerminalSocket } from "./socket-path.js";
 import { collectNativeInventory, publicationContenderObserved, readNativeTerminalSuccessor, resolveNativeOwner, type NativeInventory } from "./fleet.js";
@@ -249,7 +249,7 @@ function inventoryEndpoints(pinned?: string): readonly string[] {
 }
 
 async function inventoryFor(parsed: Parsed): Promise<NativeInventory> {
-  return collectNativeInventory(inventoryEndpoints(parsed.flags.get("socket")), connectExisting, proveNativeTerminalEndpointAbsent);
+  return collectNativeInventory(inventoryEndpoints(parsed.flags.get("socket")), connectExisting, proveNativeTerminalEndpointAbsentReadOnly);
 }
 
 function resolvePinnedOwner(id: string, inventory: NativeInventory, pinned?: string, requireComplete = false) {
@@ -273,7 +273,7 @@ export async function probeNativeSession(id: string, socketPath?: string, ensure
     openClients.delete(client);
   }
   const inventory = await collectNativeInventory(inventoryEndpoints(socketPath),
-    path => connectExisting(path, false), proveNativeTerminalEndpointAbsent);
+    path => connectExisting(path, false), proveNativeTerminalEndpointAbsentReadOnly);
   try {
     const owner = resolvePinnedOwner(id, inventory, socketPath);
     if (owner.state === "found") return { verdict: owner.session.status === "running" ? "live" : "dead",
@@ -608,7 +608,7 @@ function defaultStationRuntime(pinnedSocket?: string): StationRuntime {
     ...defaultTerminalRuntime(),
     endpoints: () => (pinnedSocket ? [pinnedSocket] : knownNativeTerminalSocketPaths()),
     connect: (socketPath) => connectExisting(socketPath, false),
-    proveAbsent: proveNativeTerminalEndpointAbsent,
+    proveAbsent: proveNativeTerminalEndpointAbsentReadOnly,
     execH2a: stationExecH2a,
     copyToClipboard: (text) => copyWithLocalTools(text),
     readPrimarySelection: () => readPrimaryWithLocalTools(),
