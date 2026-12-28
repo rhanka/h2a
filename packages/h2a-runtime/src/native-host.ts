@@ -1618,19 +1618,54 @@ function prepareNativeExitRecord(env: Record<string, string>, cwd: string, slug:
  * (`<name>.h2a`) instead of a tmux window. Lifecycle: killNativeSessionTree
  * stops it with its main session.
  */
+type NativeParentReceipt = Pick<NativeLaunchOwnership, "socketPath" | "generation" | "incarnation">;
+
 export function startNativeH2aSidecar(
   name: string,
   cwd: string,
   h2aCommand: string,
-  options: { verified?: boolean; beforeCreate?: (value: NativeLaunchOwnership) => void; onCreateAttempt?: () => void; seat?: MaterializedSeat; onFailure?: (failure: StructuredReadinessFailure) => void; exitTailPath?: string } = {},
+  options: { parent?: NativeParentReceipt | null; verified?: boolean; beforeCreate?: (value: NativeLaunchOwnership) => void; onCreateAttempt?: () => void; seat?: MaterializedSeat; onFailure?: (failure: StructuredReadinessFailure) => void; exitTailPath?: string } = {},
 ): boolean {
   const fail = (step: StructuredReadinessFailure["step"], detail: string): false => {
     options.onFailure?.({ step, detail });
     return false;
   };
   const sidecar = nativeSidecarName(name);
-  const parent = nativeSessionState(name);
-  const ownerSocket = parent.state === "found" ? parent.session.socketPath : undefined;
+  const parent = nativeSessionState(name, options.parent?.socketPath);
+  const matches = (session: NativeSessionState, receipt: NativeParentReceipt) =>
+    !!session.socketPath && resolve(session.socketPath) === resolve(receipt.socketPath) &&
+    session.generation === receipt.generation && session.incarnation === receipt.incarnation;
+  if (parent.state !== "found" || !parent.session.socketPath || !parent.session.generation || !parent.session.incarnation ||
+    options.parent === null || (options.parent && !matches(parent.session, options.parent))) {
+    return fail("probe-failed", `could not verify the parent session ${name}`);
+  }
+  const ownerSocket = parent.session.socketPath;
+  const receipt = { socketPath: ownerSocket, generation: parent.session.generation, incarnation: parent.session.incarnation };
+  const checkAgent = (current = nativeSessionState(name, ownerSocket)): StructuredReadinessFailure | undefined => {
+    if (current.state === "absent" || (current.state === "found" && matches(current.session, receipt) && current.session.status === "exited")) {
+      let detail = `the agent session ${name} exited during sidecar readiness`;
+      let output: NativeOutputSinceProbe | undefined;
+      if (options.verified && current.state === "found") {
+        try {
+          const replay = probeNativeOutputSince(name, 0, ownerSocket, "last-line");
+          if (replay?.status === "exited" && replay.generation === receipt.generation && replay.incarnation === receipt.incarnation) output = replay;
+        } catch { /* The confirmed exit still stands. */ }
+      }
+      const line = output?.text;
+      const lastLine = line ? redactCrashText(line, line.length).trim().slice(0, 160) : "";
+      if (lastLine) detail += `: ${lastLine}`;
+      if (options.exitTailPath) {
+        const reason = output?.gap ? "output truncated" : current.state === "absent" ? "session gone" : "empty output";
+        if (writeNativeExitTail(options.exitTailPath, line?.trim() || reason, true)) detail += ` (exit output: ${options.exitTailPath})`;
+      }
+      return { step: "agent-exited", detail };
+    }
+    if (current.state !== "found" || current.session.status !== "running" || !matches(current.session, receipt)) {
+      return { step: "probe-failed", detail: `could not verify the agent session ${name} during sidecar readiness` };
+    }
+  };
+  const initialAgentFailure = checkAgent(parent);
+  if (initialAgentFailure) return fail(initialAgentFailure.step, initialAgentFailure.detail);
   const existing = nativeSessionState(sidecar, ownerSocket);
   if (existing.state === "unknown") {
     // Unprovable sidecar state: report failure without creating a possible
@@ -1639,7 +1674,8 @@ export function startNativeH2aSidecar(
   }
   if (existing.state === "found" && existing.session.status === "running") {
     if (options.beforeCreate) return false; // Never claim an existing sidecar.
-    return true;
+    const agent = checkAgent();
+    return agent ? fail(agent.step, agent.detail) : true;
   }
   const env: Record<string, string> = {};
   for (const [key, value] of Object.entries(options.seat?.mcpEnv ?? process.env)) {
@@ -1665,24 +1701,15 @@ export function startNativeH2aSidecar(
     env["H2A_MCP_READY_FILE"] = challenge.file;
     env["H2A_MCP_READY_NONCE"] = challenge.nonce;
   }
-  const captureExitedOutput = (): NativeOutputSinceProbe | undefined => {
-    if (parent.state !== "found") return undefined;
-    try {
-      const output = probeNativeOutputSince(name, 0, ownerSocket, "last-line");
-      if (output?.status === "exited" && output.generation === parent.session.generation &&
-        output.incarnation === parent.session.incarnation) return output;
-    } catch { /* The confirmed exit still stands. */ }
-    return undefined;
-  };
   try {
-    // Sidecar admission can reclaim an already-exited agent's replay.
-    const earlyOutput = challenge && parent.state === "found" && parent.session.status === "exited"
-      ? captureExitedOutput() : undefined;
     const child = sanitizeEnvJson(env, []).env;
     writeFileSync(envFile, JSON.stringify(child), { mode: 0o600, flag: "wx" });
+    const ownershipArgs = prepareNativeOwnership(sidecar, options.beforeCreate, undefined, ownerSocket);
+    const agentBeforeCreate = checkAgent();
+    if (agentBeforeCreate) return fail(agentBeforeCreate.step, agentBeforeCreate.detail);
     runOp([
       "create",
-      ...prepareNativeOwnership(sidecar, options.beforeCreate, undefined, ownerSocket),
+      ...ownershipArgs,
       "--id",
       sidecar,
       "--cwd",
@@ -1704,26 +1731,6 @@ export function startNativeH2aSidecar(
       // Readiness is the correlated post-identity ACK, not an arbitrary crash
       // observation window. Pin the component owner throughout the wait.
       const deadline = Date.now() + 20_000;
-      const checkAgent = (): StructuredReadinessFailure | undefined => {
-        const current = nativeSessionState(name, ownerSocket);
-        if (current.state === "absent" || (current.state === "found" && current.session.status === "exited")) {
-          let detail = `the agent session ${name} exited during sidecar readiness`;
-          const output = earlyOutput ?? (current.state === "found" ? captureExitedOutput() : undefined);
-          const line = output?.text;
-          const lastLine = line ? redactCrashText(line, line.length).trim().slice(0, 160) : "";
-          if (lastLine) detail += `: ${lastLine}`;
-          if (options.exitTailPath) {
-            const reason = output?.gap ? "output truncated" : current.state === "absent" ? "session gone" : "empty output";
-            const fallback = line?.trim() || reason;
-            if (writeNativeExitTail(options.exitTailPath, fallback, true)) detail += ` (exit output: ${options.exitTailPath})`;
-          }
-          return { step: "agent-exited", detail };
-        }
-        if (current.state !== "found" || current.session.status !== "running" || parent.state !== "found" ||
-          current.session.generation !== parent.session.generation || current.session.incarnation !== parent.session.incarnation) {
-          return { step: "probe-failed", detail: `could not verify the agent session ${name} during sidecar readiness` };
-        }
-      };
       const initial = nativeSessionState(sidecar, ownerSocket);
       if (initial.state !== "found" || initial.session.status !== "running") {
         const agent = checkAgent();
@@ -1754,7 +1761,8 @@ export function startNativeH2aSidecar(
       return agent ? fail(agent.step, agent.detail) : fail("ack-timeout", `the ${sidecar} sidecar did not acknowledge readiness in time`);
     }
     const state = nativeSessionState(sidecar, ownerSocket);
-    return state.state === "found" && state.session.status === "running";
+    const agent = checkAgent();
+    return agent ? fail(agent.step, agent.detail) : state.state === "found" && state.session.status === "running";
   } catch (error) {
     if (error instanceof NativeHostCapabilityMismatchError) throw error;
     return fail("probe-failed",

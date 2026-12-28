@@ -13,7 +13,9 @@ describe("ownership before native creation", () => {
       op.mockImplementation((_command, argv) => {
         const operation = argv[1];
         let payload: unknown;
-        if (operation === "probe") payload = ownership
+        if (operation === "probe") payload = sidecar && argv.includes("h2a-worker")
+          ? { verdict: "live", state: { id: "h2a-worker", generation: "g", incarnation: "parent", socketPath: "/test", pid: 122, status: "running" } }
+          : ownership
           ? { verdict: "live", state: { ...ownership, id: ownership.name, pid: 123, status: "running" } }
           : { verdict: "dead" };
         if (operation === "ensure-host") payload = { hostPid: 1, socketPath: "/test", generation: "g", launchFence: true };
@@ -76,7 +78,9 @@ describe("ownership before native creation", () => {
       const events: string[] = [];
       op.mockImplementation((_command, argv) => {
         events.push(argv[1]);
-        return { status: 0, stdout: JSON.stringify(argv[1] === "probe" ? { verdict: "dead" }
+        return { status: 0, stdout: JSON.stringify(argv[1] === "probe" ? sidecar && argv.includes("h2a-worker")
+          ? { verdict: "live", state: { id: "h2a-worker", generation: "g", incarnation: "parent", socketPath: "/test", pid: 122, status: "running" } }
+          : { verdict: "dead" }
           : argv[1] === "ensure-host" ? { hostPid: 123, socketPath: "/test", generation: "g", launchFence: true }
           : argv[1] === "admit" ? { admitted: true }
           : { pid: 124 }), stderr: "" };
@@ -84,7 +88,8 @@ describe("ownership before native creation", () => {
       const metadata = { beforeCreate: () => { events.push("ownership"); }, onCreateAttempt: () => { events.push("creation-attempted"); } };
       if (sidecar) startNativeH2aSidecar("h2a-worker", tmpdir(), "h2a", metadata);
       else startNativeSession("codex", "codex", tmpdir(), [], "worker", metadata);
-      const expected = ["probe", ...(sidecar ? ["probe"] : []), "ensure-host", "admit", "ownership", "creation-attempted", "create"];
+      const expected = ["probe", ...(sidecar ? ["probe"] : []), "ensure-host", "admit", "ownership",
+        ...(sidecar ? ["probe"] : []), "creation-attempted", "create"];
       expect(events.slice(0, expected.length)).toEqual(expected);
     });
   }

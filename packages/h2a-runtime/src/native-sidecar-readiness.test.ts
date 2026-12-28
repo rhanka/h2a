@@ -137,8 +137,42 @@ describe("native sidecar readiness", () => {
         const expectedTail = replayGap ? "output truncated\n" : emptyOutput ? "empty output\n" : "session gone\n";
         expect(readFileSync(exitTailPath, "utf8")).toBe(exitedWithOutput ? raw : expectedTail);
       }
-      expect(challengeFile).toBeDefined();
-      expect(() => readFileSync(challengeFile!, "utf8")).toThrow();
+      if (reclaimed) expect(created).toBe(false);
+      else {
+        expect(challengeFile).toBeDefined();
+        expect(() => readFileSync(challengeFile!, "utf8")).toThrow();
+      }
     });
   }
 });
+
+it.each(["absent", "receipt-mismatch", "replaced-after-create", "same-parent"])(
+  "checks the parent for an unverified companion (%s)", scenario => {
+    const cwd = mkdtempSync(join(tmpdir(), "companion-parent-"));
+    const parent = { socketPath: join(cwd, "fake.sock"), generation: "g", incarnation: "parent" };
+    let created = false;
+    op.mockImplementation((_command, argv: string[]) => {
+      const id = argv[argv.indexOf("--id") + 1];
+      const running = (incarnation: string) => ({ verdict: "live", state: { ...parent, id, incarnation, pid: 123, status: "running" } });
+      let payload: unknown;
+      switch (argv[1]) {
+        case "probe":
+          payload = id === "h2a-worker"
+            ? scenario === "absent" ? { verdict: "dead" }
+              : running(created && scenario === "replaced-after-create" ? "replacement" : "parent")
+            : created ? running("companion") : { verdict: "dead" };
+          break;
+        case "ensure-host": payload = { ...parent, hostPid: 1, launchFence: true }; break;
+        case "admit": payload = { admitted: true }; break;
+        case "create": created = true; break;
+      }
+      return { status: 0, stdout: JSON.stringify(payload), stderr: "" };
+    });
+    try {
+      expect(startNativeH2aSidecar("h2a-worker", cwd, "fixture", {
+        parent: { ...parent, incarnation: scenario === "receipt-mismatch" ? "stale" : "parent" },
+      })).toBe(scenario === "same-parent");
+      expect(created).toBe(scenario === "replaced-after-create" || scenario === "same-parent");
+    } finally { rmSync(cwd, { recursive: true, force: true }); }
+  },
+);
