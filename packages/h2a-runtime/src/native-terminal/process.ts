@@ -16,6 +16,7 @@ import {
 } from "./protocol.js";
 import { startNativeTerminalHostServer, type NativeTerminalListenerFailure } from "./server.js";
 import { NativeTerminalPublicationRefusal } from "./publication-refusal.js";
+import { assertNativeTerminalLaunchSocket } from "./socket-path.js";
 import { isolateNativeTerminalHost } from "./host-scope.js";
 
 type ProcessOptions = {
@@ -106,6 +107,7 @@ export function parseNativeTerminalHostArgs(argv: ReadonlyArray<string>): Proces
     }
   }
   if (!socketPath) throw new Error("--socket is required");
+  assertNativeTerminalLaunchSocket(socketPath);
   return {
     socketPath,
     generation,

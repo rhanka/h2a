@@ -71,7 +71,7 @@ import type {
 } from "./host.js";
 import { NativeTerminalHostSupervisor } from "./supervisor.js";
 import { proveNativeTerminalEndpointAbsent, withNativeTerminalStartupLock } from "./server.js";
-import { defaultNativeTerminalSocketPath, knownNativeTerminalSocketPaths, launchNativeTerminalSocketPaths,
+import { assertNativeTerminalLaunchSocket, defaultNativeTerminalSocketPath, knownNativeTerminalSocketPaths, launchNativeTerminalSocketPaths,
   inspectPrivateNativeTerminalSocket, sameNativeTerminalSocket } from "./socket-path.js";
 import { collectNativeInventory, publicationContenderObserved, readNativeTerminalSuccessor, resolveNativeOwner, type NativeInventory } from "./fleet.js";
 import { renderTerminalLastLine, renderTerminalScreen } from "./screen.js";
@@ -312,6 +312,7 @@ async function selectLaunchClient(fenced: boolean): Promise<{ client: NativeTerm
 }
 
 async function launchClient(socketPath: string): Promise<NativeTerminalClient> {
+  assertNativeTerminalLaunchSocket(socketPath);
   let failure: unknown;
   try { return await connectExisting(socketPath); }
   catch (error) { failure = error; }
@@ -3004,6 +3005,7 @@ export async function runNativeTerminalOp(
     case "ensure-host": {
       let selected: { client: NativeTerminalClient; socketPath: string };
       try {
+        assertNativeTerminalLaunchSocket(socketPath);
         selected = parsed.flags.has("socket") ? { client: await connectExisting(socketPath), socketPath }
           : await selectLaunchClient(parsed.flags.get("fenced") === "true");
       } catch (error) {
@@ -3052,6 +3054,9 @@ export async function runNativeTerminalOp(
       return 0;
     }
     case "admit": {
+      assertNativeTerminalLaunchSocket(socketPath);
+      const launchSocket = parsed.flags.get("launch-socket");
+      if (launchSocket !== undefined) assertNativeTerminalLaunchSocket(launchSocket);
       const inventory = await inventoryFor({ ...parsed, flags: new Map() });
       const ids = [required(parsed, "id"), parsed.flags.get("sidecar")].filter((id): id is string => !!id);
       const collision = inventory.sessions.find(session => ids.includes(session.id) &&
@@ -3062,6 +3067,7 @@ export async function runNativeTerminalOp(
       return 0;
     }
     case "create": {
+      assertNativeTerminalLaunchSocket(socketPath);
       const client = parsed.flags.has("socket") ? await connectExisting(socketPath) : await ensureClient(socketPath);
       const id = required(parsed, "id");
       const rawMemoryPolicy = parsed.flags.get("memory-policy");
@@ -3149,6 +3155,7 @@ export async function runNativeTerminalOp(
       }
     }
     case "launch": {
+      assertNativeTerminalLaunchSocket(socketPath);
       // R3 P1 single-fork fast path: ensure-host + admit + probe + create
       // share ONE client and ONE inventory in ONE Node process. Admission
       // and identity proofs stay under the host lock: an incomplete

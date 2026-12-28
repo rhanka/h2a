@@ -4,6 +4,7 @@ import { once } from "node:events";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { assertNativeTerminalLaunchSocket } from "./socket-path.js";
 import { NativeTerminalClient } from "./client.js";
 import { HOST_FAULT_COUNTERS, recordHostFault } from "./fault-counters.js";
 import {
@@ -370,6 +371,7 @@ export class NativeTerminalHostSupervisor {
     /** Diagnostic sink for the orphan-reconcile pass; defaults to prefixed stderr. */
     log?: (line: string) => void;
   }) {
+    assertNativeTerminalLaunchSocket(options.socketPath);
     if (
       !Number.isSafeInteger(options.replayBytesPerSession)
       || options.replayBytesPerSession <= 0
