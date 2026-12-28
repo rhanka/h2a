@@ -207,6 +207,7 @@ import { buildLaunchContext } from "./launch-context.js";
 import {
   checkCallerOwnsTargetSession,
   cleanupFailedSessionIdentityLaunch,
+  describeVerifiedCaller,
   findActiveSessionKey,
   ForeignResumeRefusedError,
   prepareSessionIdentityLaunch,
@@ -3502,6 +3503,13 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
   const operatorBreak = (lockPath: string, token: string, assertDead: boolean): void => {
     operatorBreakToCore(lockPath, token, assertDead, (code) => { process.exitCode = code; });
   };
+
+  identityCommand
+    .command("status")
+    .description("Print the verified identity of the calling session (agents: --as <own instance>; works without the MCP)")
+    .action(() => {
+      process.stdout.write(`${JSON.stringify(describeVerifiedCaller())}\n`);
+    });
 
   identityCommand
     .command("unlock")

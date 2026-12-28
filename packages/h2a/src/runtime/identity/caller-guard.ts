@@ -24,6 +24,7 @@ import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 
 import {
+  isMcpFallbackVerb,
   resolveVerbAgentPolicy,
   type OwnerGrantActId,
   type ResolvedAgentVerbPolicy,
@@ -165,6 +166,8 @@ export interface AuditRecord {
   readonly scopeUnit: string | null;
   readonly isTty: boolean;
   readonly exitCode?: number | undefined;
+  /** Agent call of a no-MCP fallback verb (`H2A_MCP_FALLBACK_VERBS`). */
+  readonly channel?: "mcp-fallback" | undefined;
 }
 
 export interface CallerGuardSuccess {
@@ -893,6 +896,10 @@ export function verifyCallerIdentity(
       leaderPid: input.fiche?.leaderPid ?? null,
       scopeUnit: input.fiche?.scopeUnit ?? null,
       isTty: stdinIsTTY,
+      // A refused fallback call is traced on the same channel as an allowed one.
+      ...((input.fiche || input.claimedLogin) && isMcpFallbackVerb(input.policyVerb)
+        ? { channel: "mcp-fallback" as const }
+        : {}),
     };
     const skip = input.skipPersist ?? false;
     const auditWritten = writeCliIdentityAudit(record, env, stderrWrite, skip);
@@ -1997,6 +2004,7 @@ export function verifyCallerIdentity(
     return fail({
       reasonCode: "cli-identity-mismatch",
       message: `--as "${asParse.asLogin}" does not match verified session actor "${validFiche.actorId}"`,
+      hint: `a session acts only as its own instance (--as ${validFiche.actorId}); anything else goes through the h2a_* MCP tools`,
       alert: true,
       policyVerb: effectivePolicy.commandVerb,
       verificationMode,
@@ -2231,6 +2239,7 @@ export function verifyCallerIdentity(
     leaderPid: validFiche.leaderPid,
     scopeUnit: validFiche.scopeUnit,
     isTty: stdinIsTTY,
+    ...(isMcpFallbackVerb(effectivePolicy.commandVerb) ? { channel: "mcp-fallback" as const } : {}),
   };
   writeCliIdentityAudit(baseAudit, env, stderrWrite, false);
 
