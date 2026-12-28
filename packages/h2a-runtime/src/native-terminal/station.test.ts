@@ -1415,6 +1415,22 @@ const LAZY_LISTING_CONFIG: RemoteCliConfig = {
 const tick: Step = () => {};
 
 describe("S1.2 lease: hold B before leaving A, one active lease, A→A is a no-op", () => {
+  it.each(["initial open", "switch"])("releases a replacement lease during %s", async (operation) => {
+    const h = new Harness();
+    const host = h.fleet.host("/fake/host-1.sock");
+    const id = operation === "initial open" ? "h2a-api" : "h2a-tracker";
+    host.hooks.beforeAcquire = (session) => {
+      if (session.id === id) session.incarnation = "replacement";
+    };
+    if (operation === "switch") h.step((x) => x.activate(id));
+    h.step(h.waitUntil((x) => x.of("switch-refused").some((event) => event.sessionId === id), "identity refusal"));
+    await h.run();
+    expect(h.displayed()).not.toContain(id);
+    if (operation === "switch") expect(h.displayed()).toEqual(["h2a-api"]);
+    expect(host.log).toContain(`release:${id}`);
+    expect(h.fleet.session(id).writes).toEqual([]);
+  });
+
   it("should release A on a host that announces the composer broker, adapter or not", async () => {
     const h = new Harness({ brokerProtected: true });
     const host = h.fleet.host("/fake/host-1.sock");

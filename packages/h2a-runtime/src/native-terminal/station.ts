@@ -138,6 +138,7 @@ import {
   createSessionView,
   isDefinitiveNativeTerminalAbsence,
   isStateRequestTimeout,
+  sameSessionIdentity,
   sessionExitCrashEntry,
   type NativeSessionView,
   type NativeTerminalAttachClient,
@@ -1320,12 +1321,12 @@ class Station {
     return this.#inventory!;
   }
 
-  async #resolveOwner(sessionId: string, fresh = false) {
+  async #resolveOwner(sessionId: string, fresh = false, requireComplete = false) {
     if (!fresh && this.#inventory) {
-      const cached = resolveNativeOwner(sessionId, this.#inventory);
+      const cached = resolveNativeOwner(sessionId, this.#inventory, requireComplete);
       if (cached.state === "found" && cached.session.status === "running") return cached;
     }
-    return resolveNativeOwner(sessionId, await this.#freshInventory());
+    return resolveNativeOwner(sessionId, await this.#freshInventory(), requireComplete);
   }
 
   // --- compatibility guards (hosts without the composer broker) -------------
@@ -1383,7 +1384,7 @@ class Station {
         if (isDefinitiveNativeTerminalAbsence(error)) this.#dropGuard(sessionId, "dropped");
         continue;
       }
-      if (state.status !== "running" || state.incarnation !== persisted.incarnation) {
+      if (state.status !== "running" || !sameSessionIdentity(state, persisted)) {
         this.#dropGuard(sessionId, "dropped");
         continue;
       }
@@ -1393,6 +1394,11 @@ class Station {
           pid: this.#pid,
           tty: this.#tty,
         });
+        if (!sameSessionIdentity(state, lease)) {
+          await link.client.releaseController(lease).catch(() => {});
+          this.#dropGuard(sessionId, "dropped");
+          continue;
+        }
         this.#setGuard(sessionId, lease, link.socketPath);
         this.#persist(
           withCompatGuard(this.#state, sessionId, {
@@ -5602,7 +5608,7 @@ class Station {
     let activationFailed = false;
     try {
       // t1 — read B at its owner.
-      const owner = await this.#resolveOwner(sessionId);
+      const owner = await this.#resolveOwner(sessionId, false, true);
       // The detach byte closes the station even in the middle of a switch.
       if (this.#ended) return "refused";
       if (deferFreeze && (this.#humanActivatedLine || this.#request !== undefined)) {
@@ -5625,6 +5631,7 @@ class Station {
       if (deferFreeze && (this.#humanActivatedLine || this.#request !== undefined)) {
         return "refused";
       }
+      if (!sameSessionIdentity(owner.session, state)) return this.#refuse(sessionId, "unknown-view");
       if (state.status !== "running") return this.#refuse(sessionId, "ended", state);
 
       // t2 — hold B before leaving A.
@@ -5634,6 +5641,20 @@ class Station {
         return "refused";
       }
       if (!held.ok) return this.#refuse(sessionId, held.reason, held.state ?? state);
+      if (!sameSessionIdentity(state, held.lease)) {
+        await this.#giveBack(link, held);
+        return this.#refuse(sessionId, "unknown-view");
+      }
+      let fresh = state;
+      try {
+        fresh = await link.client.state(sessionId);
+      } catch {
+        /* the follow loop reports what happens next */
+      }
+      if (this.#ended || !sameSessionIdentity(fresh, held.lease)) {
+        await link.client.releaseController(held.lease).catch(() => {});
+        return this.#ended ? "refused" : this.#refuse(sessionId, "unknown-view");
+      }
 
       // Freeze only for the brief terminal paint + sentinel when initial acquisition deferred it.
       if (deferFreeze) {
@@ -5663,12 +5684,6 @@ class Station {
       }
 
       // t5 — paint B.
-      let fresh = state;
-      try {
-        fresh = await link.client.state(sessionId);
-      } catch {
-        /* the follow loop reports what happens next */
-      }
       await this.#paint(link, held.lease, fresh);
 
       // t6 — sentinel, focus-in, open the input for B.
