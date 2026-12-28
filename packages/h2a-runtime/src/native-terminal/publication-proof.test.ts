@@ -3,9 +3,9 @@ import { createPrivateTestDirectory, setupNativeTestEnvironment, spawnIsolatedNa
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { once } from "node:events";
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { chmod, mkdtemp, rm } from "node:fs/promises";
-import { createConnection, Socket } from "node:net";
+import { createConnection, createServer, Socket } from "node:net";
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
@@ -409,3 +409,71 @@ describe("publication proof v5", () => {
 
 });
 
+
+describe("read-only endpoint observation", () => {
+  const missing = { code: "ENOENT" };
+  const observe = async (path: string, signal?: AbortSignal, ownerProbe: Parameters<typeof proveNativeTerminalEndpointAbsent>[3] = vi.fn(() => "dead" as const)) =>
+    (await import("./server.js")).observeNativeTerminalEndpoint(path, signal, () => current, ownerProbe);
+
+  it("proves a fresh missing directory absent without creating state", async () => {
+    const parent = dirname(await endpoint());
+    const path = join(parent, "new", "nested", "h");
+    const before = statSync(parent);
+    expect(await observe(path)).toMatchObject({ state: "absent" });
+    expect(readdirSync(parent)).toEqual([]);
+    expect(statSync(parent).mtimeMs).toBe(before.mtimeMs);
+  });
+
+  it("preserves a missing directory with a live durable owner", async () => {
+    const path = join(dirname(await endpoint()), "deleted", "h");
+    rows(path, current);
+    const probe = vi.fn(() => "alive" as const);
+    expect(await observe(path, undefined, probe)).not.toMatchObject({ state: "absent" });
+    expect(probe).toHaveBeenCalledWith({ pid: 424242, startTime: 1 });
+  });
+
+  it.each(["owner", "socket and owner", "directory"])(
+    "does not report absence after losing the %s of a live listener",
+    async lost => {
+      const parent = dirname(await endpoint());
+      const dir = join(parent, "host");
+      mkdirSync(dir, { mode: 0o700 });
+      const path = join(dir, "h");
+      const listener = createServer();
+      listener.listen(path);
+      await once(listener, "listening");
+      cleanup.push(async () => { listener.close(); await once(listener, "close"); });
+      await chmod(path, 0o600);
+      // A synthetic proc entry attributes the private listener without inspecting real hosts.
+      const proc = join(parent, "proc");
+      const pid = join(proc, "424242");
+      mkdirSync(join(pid, "fd"), { recursive: true });
+      mkdirSync(join(pid, "net"));
+      writeFileSync(join(pid, "cmdline"), ["node", "process.js", "--socket", path].join("\0"));
+      writeFileSync(join(pid, "net", "unix"), `0: 0 0 0 1 01 42 ${path}\n`);
+      symlinkSync("socket:[42]", join(pid, "fd", "1"));
+      vi.stubEnv("H2A_TEST_PROC_ROOT", proc);
+      cleanup.push(async () => vi.unstubAllEnvs());
+      vi.mocked(readProcessStartTime).mockReturnValueOnce(1);
+      if (lost === "directory") await rm(dir, { recursive: true });
+      if (lost === "socket and owner") await rm(path);
+      expect(await observe(path, undefined, vi.fn(() => "alive" as const))).not.toMatchObject({ state: "absent" });
+      expect(createConnection).not.toHaveBeenCalled();
+    },
+  );
+
+  it("does not dial an unowned endpoint", async () => {
+    const path = await endpoint();
+    await boundSocket(path);
+    expect(await observe(path)).toMatchObject({ state: "unknown" });
+    expect(createConnection).not.toHaveBeenCalled();
+  });
+
+  it("only attempts absence proof for an absent or refused connection", async () => {
+    const path = await endpoint();
+    const { proveNativeTerminalEndpointAbsentReadOnly } = await import("./server.js");
+    expect(await proveNativeTerminalEndpointAbsentReadOnly(path, { code: "EACCES" })).toBe(false);
+    expect(await proveNativeTerminalEndpointAbsentReadOnly(path, missing, AbortSignal.abort())).toBe(false);
+    expect(createConnection).not.toHaveBeenCalled();
+  });
+});

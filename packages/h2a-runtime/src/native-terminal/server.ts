@@ -934,7 +934,7 @@ async function recordEndpointOwner(socketPath: string, socket: NativeTerminalSoc
  * ENOENT/ECONNREFUSED are candidates, never proof by themselves. Serialize
  * with publication and re-read both the socket and its durable process
  * identity. A live or unreadable owner keeps the endpoint unknown.
- * Inventories use the read-only default. A launch can explicitly reclaim the
+ * A launch can explicitly reclaim the
  * proven-dead inode under this same lock, so subsequent starters do not each
  * repeat the one-second stale-inode proof ahead of the new publisher.
  */
@@ -949,21 +949,45 @@ export async function proveNativeTerminalEndpointAbsent(
   if (code !== "ENOENT" && code !== "ECONNREFUSED") return false;
   await ensurePrivateSocketDirectory(socketPath);
   return withSocketPublicationLock(socketPath,
-    signal => proveEndpointAbsentUnderLock(socketPath, signal, readPublicationFrame(readFrame), ownerProbe, reclaimStaleSocket));
+    signal => proveEndpointAbsent(socketPath, signal, readPublicationFrame(readFrame), ownerProbe, reclaimStaleSocket ? "reclaim" : "verify"));
+}
+
+export async function observeNativeTerminalEndpoint(
+  socketPath: string,
+  signal?: AbortSignal,
+  readFrame: ReadProcessFrame = readProcessFrame,
+  ownerProbe: NativeTerminalOwnerHostProbe = defaultOwnerHostProbe,
+): Promise<{ state: "absent" | "live" | "unknown" }> {
+  try {
+    signal?.throwIfAborted();
+    const absent = await proveEndpointAbsent(socketPath, signal, readPublicationFrame(readFrame), ownerProbe, "observe");
+    return { state: absent ? "absent" : "unknown" };
+  } catch (error) {
+    return { state: (error as NodeJS.ErrnoException).code === "H2A_ENDPOINT_LIVE_OWNER" ? "live" : "unknown" };
+  }
+}
+
+export async function proveNativeTerminalEndpointAbsentReadOnly(
+  socketPath: string,
+  failure: unknown,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  const code = (failure as NodeJS.ErrnoException | undefined)?.code;
+  if (code !== "ENOENT" && code !== "ECONNREFUSED") return false;
+  return (await observeNativeTerminalEndpoint(socketPath, signal)).state === "absent";
 }
 
 function canonicalizePath(targetPath: string): string | undefined {
-  const resolved = resolve(targetPath);
-  try {
-    return realpathSync(resolved);
-  } catch {
-    const dir = dirname(resolved);
-    const base = basename(resolved);
-    try {
-      const realDir = realpathSync(dir);
-      return join(realDir, base);
-    } catch {
-      return undefined;
+  let ancestor = resolve(targetPath);
+  const suffix: string[] = [];
+  for (;;) {
+    try { return join(realpathSync(ancestor), ...suffix); }
+    catch (error) {
+      const parent = dirname(ancestor);
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT" || parent === ancestor
+        || lstatSync(ancestor, { throwIfNoEntry: false })?.isSymbolicLink()) return undefined;
+      suffix.unshift(basename(ancestor));
+      ancestor = parent;
     }
   }
 }
@@ -1001,7 +1025,9 @@ function findActiveHostServingSocket(
       reason: `cannot canonicalize target socket path: ${socketPath}`,
     };
   }
-  const targetDirectory = statSync(dirname(targetCanonical));
+  let targetDirectory: NativeTerminalSocketIdentity | undefined;
+  try { targetDirectory = statSync(dirname(targetCanonical)); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
   let targetSocket: NativeTerminalSocketIdentity | undefined;
   try { targetSocket = statSync(targetCanonical); }
   catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
@@ -1145,8 +1171,8 @@ function findActiveHostServingSocket(
           }
         } catch { /* Missing directory evidence remains unknown below. */ }
       }
-      if (boundDirectory && !sameNativeTerminalSocket(boundDirectory, targetDirectory)) continue;
-      if (boundDirectory && (stagedForTarget || basename(boundPath) === basename(targetCanonical))) {
+      if (boundDirectory && targetDirectory && !sameNativeTerminalSocket(boundDirectory, targetDirectory)) continue;
+      if (boundDirectory && targetDirectory && (stagedForTarget || basename(boundPath) === basename(targetCanonical))) {
         hasSocketFd = true;
         break;
       }
@@ -1158,7 +1184,7 @@ function findActiveHostServingSocket(
         hasSocketFd = true;
         break;
       }
-      if (canonicalBound !== undefined && !candidateAliased) continue;
+      if (canonicalBound !== undefined && !candidateAliased && targetDirectory) continue;
       return { state: "unknown", reason: `cannot attribute bound socket directory for host pid ${pid}` };
     }
     if (!hasSocketFd && unreadableDescriptor) return { state: "unknown", reason: unreadableDescriptor };
@@ -1236,14 +1262,13 @@ async function repeatedlyRefusesConnection(socketPath: string, socketPresent: bo
   } finally { clearTimeout(timer); }
 }
 
-/** Caller holds withSocketPublicationLock through classification, probes,
- * inode recheck, reclamation, link and owner stamping (R2). */
-async function proveEndpointAbsentUnderLock(
+/** Verification and reclamation require the publication lock. Observation only reads. */
+async function proveEndpointAbsent(
   socketPath: string,
   signal: AbortSignal | undefined,
   currentFrame: DurableProcFrame,
   ownerProbe: NativeTerminalOwnerHostProbe = defaultOwnerHostProbe,
-  reclaimStaleSocket = false,
+  mode: "observe" | "verify" | "reclaim" = "verify",
 ): Promise<boolean> {
   signal?.throwIfAborted();
   let socket: NativeTerminalSocketIdentity | undefined;
@@ -1295,6 +1320,7 @@ async function proveEndpointAbsentUnderLock(
       throw new NativeTerminalPublicationRefusal("H2A_ENDPOINT_OWNER_MALFORMED");
     }
   } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+  if (mode === "observe" && socket && !sidecar) return false;
   const snapshot = listNativeTerminalPgidEntries();
   const registry = loadRegistry();
   if (!snapshot.known && snapshot.reason !== "registry is absent") throw new NativeTerminalPublicationRefusal("H2A_ENDPOINT_REGISTRY_UNKNOWN");
@@ -1332,7 +1358,8 @@ async function proveEndpointAbsentUnderLock(
   // an unknown identity into this fast path. Read-only proofs keep the inode.
   const provenDeadOwner = socket !== undefined && sidecar !== undefined &&
     sidecarVerdict === "current" && ownersDead && sameNativeTerminalSocket(socket, sidecar);
-  if (!await repeatedlyRefusesConnection(socketPath, socket !== undefined, signal, provenDeadOwner)) return false;
+  if (!ownersDead && mode === "observe") return false;
+  if ((mode !== "observe" || socket) && !await repeatedlyRefusesConnection(socketPath, socket !== undefined, signal, provenDeadOwner)) return false;
   let preBootInode = false;
   try {
     const final = await abortable(lstat(socketPath), signal);
@@ -1353,13 +1380,14 @@ async function proveEndpointAbsentUnderLock(
   // inode proof (R3 combo 4): an inode created during this boot may have a
   // live, unattributed holder that refused every connect probe.
   if (socket && !sidecarProvesDeath && currentDead === undefined && !preBootInode) return false;
+  if (mode === "observe") return true;
   if (socket && currentDead !== undefined) {
     await recordEndpointOwner(socketPath, socket, { pid: currentDead.pid, startTime: currentDead.startTime }, signal, currentFrame);
   } else if (socket && !sidecarProvesDeath && staleProof !== undefined) {
     await recordEndpointOwner(socketPath, socket, { pid: staleProof.ownerHostPid!, startTime: staleProof.ownerHostStartTime }, signal, currentFrame,
       { bootId: staleProof.pgidBootId, pidNamespace: staleProof.pgidPidNamespace, machineId: staleProof.pgidMachineId });
   }
-  if (socket && reclaimStaleSocket) {
+  if (socket && mode === "reclaim") {
     unlinkOwnedPath(socketPath, socket);
     try { await abortable(lstat(socketPath), signal); return false; }
     catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
@@ -1382,7 +1410,7 @@ async function removeStaleSocket(
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
       throw error;
     }
-    if (!await proveEndpointAbsentUnderLock(socketPath, signal, frame, ownerProbe)) {
+    if (!await proveEndpointAbsent(socketPath, signal, frame, ownerProbe)) {
       throw new NativeTerminalPublicationRefusal("H2A_STALE_SOCKET_UNPROVEN");
     }
     try {
@@ -1496,7 +1524,7 @@ async function publishSocket(
   try { await abortable(inspectPrivateNativeTerminalSocket(socketPath), signal); }
   catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-    if (!await proveEndpointAbsentUnderLock(socketPath, signal, frame, ownerProbe)) {
+    if (!await proveEndpointAbsent(socketPath, signal, frame, ownerProbe)) {
       throw new NativeTerminalPublicationRefusal("H2A_ENDPOINT_OWNER_UNPROVEN");
     }
   }
