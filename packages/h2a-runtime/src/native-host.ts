@@ -1482,22 +1482,37 @@ export function driveNativeInstruction(
  * free because the sidecar is a window inside the killed session).
  */
 export function killNativeSessionTree(name: string): boolean {
-  const main = nativeSessionState(name);
+  const main = nativeSessionState(name, undefined, true);
   if (main.state === "unknown") {
     process.stderr.write(`[h2a] cannot stop native session ${name}: ${main.reason}\n`);
     return false;
   }
   if (main.state === "absent") {
     process.stderr.write(`[h2a] cannot stop native session ${name}: session is absent from the native hosts\n`);
+    return false;
   }
-  const killed = main.state === "found" && killNativeSession(name, main.session.socketPath);
-  // Best-effort companion cleanup: only a POSITIVELY-found sidecar is
-  // killed; absent needs nothing and unknown proves nothing to act on.
-  const sidecar = nativeSessionState(nativeSidecarName(name));
-  if (sidecar.state === "found") {
-    killNativeSession(nativeSidecarName(name), sidecar.session.socketPath);
+  const sidecarName = nativeSidecarName(name);
+  const sidecar = nativeSessionState(sidecarName, undefined, true);
+  if (sidecar.state === "unknown") {
+    process.stderr.write(`[h2a] cannot stop native session ${name}: ${sidecar.reason}\n`);
+    return false;
   }
-  return killed;
+  const owner = nativeParentReceipt(main.session);
+  const companion = sidecar.state === "found" ? nativeParentReceipt(sidecar.session) : undefined;
+  if (!owner || (sidecar.state === "found" && !companion)) return false;
+  const stop = (id: string, receipt: NativeParentReceipt) => {
+    try {
+      return killNativeSessionIfIncarnation(id, receipt.generation, receipt.incarnation, receipt.socketPath);
+    } catch (error) {
+      process.stderr.write(`[h2a] cannot stop native session ${id}: ${error instanceof Error ? error.message : String(error)}\n`);
+      return false;
+    }
+  };
+  if (!stop(name, owner)) return false;
+  if (companion && companion.generation === owner.generation && resolve(companion.socketPath) === resolve(owner.socketPath)) {
+    stop(sidecarName, companion);
+  }
+  return true;
 }
 
 /**

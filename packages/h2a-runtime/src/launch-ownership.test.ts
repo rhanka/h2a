@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 
 const { op } = vi.hoisted(() => ({ op: vi.fn() }));
 vi.mock("node:child_process", () => ({ spawnSync: op }));
-import { NativeHostCapabilityMismatchError, startNativeHeadlessSession, startNativeH2aSidecar, startNativeSession } from "./native-host.js";
+import { killNativeSessionTree, NativeHostCapabilityMismatchError, startNativeHeadlessSession, startNativeH2aSidecar, startNativeSession } from "./native-host.js";
 
 describe("ownership before native creation", () => {
   for (const sidecar of [false, true]) {
@@ -136,3 +136,36 @@ describe("ownership before native creation", () => {
     expect(onCreateAttempt).not.toHaveBeenCalled();
   });
 });
+
+it.each(["same-host", "unknown-companion", "different-host", "replaced-companion", "replaced-main"])(
+  "stops only the sampled pair (%s)", scenario => {
+    const main = "h2a-worker", companion = `${main}.h2a`;
+    const generation = "g", socketPath = "/fake/terminal.sock";
+    const live = new Map([[main, "main-inc"], [companion, "companion-inc"]]);
+    const attempts: string[] = [];
+    op.mockImplementation((_command, argv: string[]) => {
+      const flag = (name: string) => argv[argv.indexOf(name) + 1]!;
+      const id = flag("--id");
+      if (argv[1] === "probe") {
+        const payload = id === companion && scenario === "unknown-companion" ? { verdict: "unknown" }
+          : { verdict: "live", state: { id, generation, status: "running", pid: 123, incarnation: live.get(id),
+              socketPath: id === companion && scenario === "different-host" ? "/fake/other.sock" : socketPath } };
+        return { status: 0, stdout: JSON.stringify(payload), stderr: "" };
+      }
+      expect(argv[1]).toBe("kill-if-incarnation");
+      attempts.push(id);
+      expect(flag("--socket")).toBe(socketPath);
+      expect(flag("--generation")).toBe(generation);
+      if (id === main && scenario === "replaced-main") live.set(main, "new-main");
+      if (id === main && scenario === "replaced-companion") live.set(companion, "new-companion");
+      if (flag("--incarnation") !== live.get(id)) return { status: 1, stdout: "", stderr: "stale incarnation" };
+      live.delete(id);
+      return { status: 0, stdout: "", stderr: "" };
+    });
+    expect(killNativeSessionTree(main)).toBe(scenario !== "unknown-companion" && scenario !== "replaced-main");
+    expect(live.get(main)).toBe(scenario === "unknown-companion" ? "main-inc" : scenario === "replaced-main" ? "new-main" : undefined);
+    expect(live.get(companion)).toBe(scenario === "same-host" ? undefined : scenario === "replaced-companion" ? "new-companion" : "companion-inc");
+    expect(attempts).toEqual(scenario === "unknown-companion" ? []
+      : scenario === "same-host" || scenario === "replaced-companion" ? [main, companion] : [main]);
+  },
+);
