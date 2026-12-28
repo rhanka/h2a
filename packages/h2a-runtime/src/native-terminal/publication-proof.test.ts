@@ -115,7 +115,7 @@ describe("publication proof v5", () => {
       expect(health.mock.calls.length).toBeLessThanOrEqual(80);
     } finally { release(); await holder; }
   });
-  it("should let waiting launchers adopt a healthy publisher without queueing behind another health check", async () => {
+  it("should let waiting launchers adopt a healthy publisher through an alternate socket spelling", async () => {
     const path = await endpoint();
     let release!: () => void;
     let entered!: () => void;
@@ -124,7 +124,7 @@ describe("publication proof v5", () => {
     await ready;
     const launch = vi.fn(async () => 0);
     try {
-      expect(await withNativeTerminalStartupLock(path, launch, async () => 42)).toBe(42);
+      expect(await withNativeTerminalStartupLock(`${dirname(path)}/./h`, launch, async () => 42)).toBe(42);
       expect(launch).not.toHaveBeenCalled();
     } finally { release(); await holder; }
   }, 8000);

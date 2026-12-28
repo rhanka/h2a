@@ -1,12 +1,16 @@
 /** #1140 inc 3a: `--redact-file` forwarding on `create`/`launch`, fail-closed against a host without the capability. */
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { isAbsolute, relative } from "node:path";
 import { NATIVE_TERMINAL_PROTOCOL_VERSION } from "./protocol.js";
 
 const client = vi.hoisted(() => ({ ping: vi.fn(), list: vi.fn(), create: vi.fn(), close: vi.fn() }));
 vi.mock("./client.js", () => ({ NativeTerminalClient: { connect: async () => client } }));
 vi.mock("./socket-path.js", async original => ({ ...await original<object>(),
   knownNativeTerminalSocketPaths: () => ["/private/h"],
-  inspectPrivateNativeTerminalSocket: async () => ({ dev: 1, ino: 1 }),
+  inspectPrivateNativeTerminalSocket: async (path: string) => {
+    if (!isAbsolute(path)) throw new Error("terminal host socket path must be absolute");
+    return { dev: 1, ino: 1 };
+  },
   sameNativeTerminalSocket: () => true,
 }));
 const { runNativeTerminalOp, closeAllNativeTerminalOpClients } = await import("./op.js");
@@ -73,6 +77,27 @@ it("admits, creates and launches a companion beside its running parent", async (
     expect(client.create).toHaveBeenLastCalledWith(expect.objectContaining({ id: "target.h2a" }));
     client.create.mockClear();
   }
+});
+
+it.each(["create", "launch"])("uses the same admission rules for a relative %s socket", async (op) => {
+  client.ping.mockResolvedValue(ping());
+  const socket = relative(process.cwd(), "/private/h");
+  const run = (emit: (value: unknown) => void) => runNativeTerminalOp([
+    "node", "op.js", op, "--socket", socket, "--id", "target.h2a", "--cwd", "/private", "--", "fixture",
+  ], emit);
+  client.list.mockResolvedValue([{ id: "target", status: "running" }]);
+  expect(await run(vi.fn())).toBe(0);
+  expect(client.create).toHaveBeenCalledOnce();
+  client.create.mockClear();
+  client.list.mockResolvedValue([{ id: "target.h2a", status: "running" }]);
+  const emit = vi.fn();
+  if (op === "launch") {
+    expect(await run(emit)).toBe(0);
+    expect(emit).toHaveBeenCalledWith(expect.objectContaining({ code: "native-name-collision", socketPath: "/private/h" }));
+  } else {
+    await expect(run(emit)).rejects.toThrow(/possible name collision/);
+  }
+  expect(client.create).not.toHaveBeenCalled();
 });
 
 it("checks the companion name for a base admission even without --sidecar", async () => {

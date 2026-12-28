@@ -725,6 +725,7 @@ function acquireSocketPublicationLock<T>(socketPath: string, signal: AbortSignal
   readReady: (signal?: AbortSignal) => Promise<T>): Promise<Server | { ready: T }>;
 async function acquireSocketPublicationLock<T>(socketPath: string, signal?: AbortSignal, startup = false,
   readReady?: (signal?: AbortSignal) => Promise<T>): Promise<Server | { ready: T }> {
+  socketPath = resolve(socketPath);
   const secret = await socketPublicationLockSecret(socketPath, signal);
   const address = `\0h2a-terminal-lock-${createHash("sha256")
     .update(`${process.getuid?.() ?? "unknown"}:${socketPath}:${secret}${startup ? ":startup" : ""}`)

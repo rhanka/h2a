@@ -199,7 +199,7 @@ export function stripAnsi(text: string): string {
 function socketPathFromEnv(): string {
   const override = process.env["H2A_NATIVE_SOCKET"];
   return override !== undefined && override.length > 0
-    ? override
+    ? resolve(override)
     : defaultNativeTerminalSocketPath();
 }
 
@@ -247,7 +247,8 @@ class NativeOwnerError extends Error {
 }
 
 function inventoryEndpoints(pinned?: string): readonly string[] {
-  return knownNativeTerminalSocketPaths(pinned ? { H2A_NATIVE_SOCKET: pinned } : process.env);
+  const socketPath = pinned || process.env["H2A_NATIVE_SOCKET"];
+  return knownNativeTerminalSocketPaths(socketPath ? { H2A_NATIVE_SOCKET: resolve(socketPath) } : process.env);
 }
 
 async function inventoryFor(parsed: Parsed, pinned = parsed.flags.get("socket")): Promise<NativeInventory> {
@@ -3038,7 +3039,9 @@ export async function runNativeTerminalOp(
   };
   checkDeadline();
   const parsed = parseArgv(argv);
-  const socketPath = parsed.flags.get("socket") ?? socketPathFromEnv();
+  const explicitSocket = parsed.flags.get("socket");
+  const socketPath = explicitSocket === undefined ? socketPathFromEnv() : resolve(explicitSocket);
+  if (explicitSocket !== undefined) parsed.flags.set("socket", socketPath);
 
   switch (parsed.op) {
     case "ensure-host": {
@@ -3095,7 +3098,8 @@ export async function runNativeTerminalOp(
     }
     case "admit": {
       assertNativeTerminalLaunchSocket(socketPath);
-      const launchSocket = parsed.flags.get("launch-socket");
+      const launchPin = parsed.flags.get("launch-socket");
+      const launchSocket = launchPin === undefined ? undefined : resolve(launchPin);
       if (launchSocket !== undefined) assertNativeTerminalLaunchSocket(launchSocket);
       assertNativeTerminalDowngradeSafe(socketPath);
       if (launchSocket !== undefined && launchSocket !== socketPath) assertNativeTerminalDowngradeSafe(launchSocket);
@@ -3252,20 +3256,6 @@ export async function runNativeTerminalOp(
         if (!inventory.complete) {
           emit({ code: "native-inventory-unknown",
             hosts: inventory.hosts.map(({ socketPath: p, reason }) => ({ socketPath: p, reason })),
-            hostPid: ping.hostPid, generation: ping.generation, launchFence: ping.launchFence === true });
-          return 0;
-        }
-        const existing = inventory.sessions.find(session => session.id === id && session.status !== "exited" &&
-          session.socketPath === launchSocket);
-        // A credential launch never adopts: the existing session holds neither this handoff nor its scrubber.
-        if (existing && parsed.flags.get("refuse-existing") !== "true" && redactFile === undefined) {
-          const { socketPath: _droppedSocket, ...existingRest } = existing;
-          emit({ ...existingRest, hostPid: ping.hostPid, socketPath: launchSocket, generation: ping.generation,
-            launchFence: ping.launchFence === true, adopted: true });
-          return 0;
-        }
-        if (existing) {
-          emit({ code: "native-name-collision", id: existing.id, socketPath: launchSocket,
             hostPid: ping.hostPid, generation: ping.generation, launchFence: ping.launchFence === true });
           return 0;
         }
