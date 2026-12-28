@@ -3,10 +3,6 @@
   "codeCommit": "3aa11533d6308349bc252e86b28320f2aba6df5d",
   "files": [
     {
-      "file": "central-mcp-0980.test.ts-green-runtime-legacy.log",
-      "sha256": "7c8974cc4a183be068d5f08b70c384886deab8aa769ff5cf60d0418e02ab80a3"
-    },
-    {
       "file": "central-mcp.test.ts-green-runtime.log",
       "sha256": "ac340511208b4a6c080a33b19af237d067c43358fa4ac8ac6fb95f1118f8aac4"
     },

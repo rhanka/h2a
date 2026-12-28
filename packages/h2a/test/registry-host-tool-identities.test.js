@@ -36,7 +36,7 @@ async function withTempDir(fn) {
 const LEGACY_FILE_CONFIG = `{
   "theme": "dark",
   "mcpServers": {
-    "graphify-ts": { "command": "npx", "args": ["graphify-ts"] },
+    "sample-graph": { "command": "npx", "args": ["sample-graph"] },
     "h2a": { "command": "h2a", "args": ["mcp-serve", "--auto-open", "--host", "claude", "--wake", "auto"] }
   }
 }
@@ -99,7 +99,7 @@ test("R5 identities: claude file migration preserves the qualified tool set", as
     const postSet = await migratedQualifiedSet(config, "claude", "file");
     assert.deepEqual([...postSet].sort(), [...preSet].sort());
     const installed = JSON.parse(readFileSync(config, "utf8"));
-    assert.deepEqual(Object.keys(installed.mcpServers).sort(), ["graphify-ts", "h2a"]);
+    assert.deepEqual(Object.keys(installed.mcpServers).sort(), ["h2a", "sample-graph"]);
   });
 });
 

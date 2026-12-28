@@ -159,7 +159,6 @@ export function registerAgentStatsCommands(program: Command): void {
         aliases: [
           { name: "sentropic", pathPrefixes: ["~/src/sentropic"], remote: "rhanka/sentropic" },
           { name: "engram", pathPrefixes: ["~/src/engram"], remote: "rhanka/engram" },
-          { name: "reengram", pathPrefixes: ["/tmp/reengram", "/tmp/reengram-brigham"] },
         ],
         repoRootForRegistry: repoRoot,
       };

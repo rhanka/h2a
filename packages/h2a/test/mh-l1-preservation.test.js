@@ -9,7 +9,7 @@ test('C03 should preserve every foreign byte and create an exact backup on expli
   const dir = mkdtempSync(join(tmpdir(), 'mh-l1-config-'));
   try {
     const path = join(dir, '.mcp.json');
-    const before = '{\r\n "mcpServers" : { "graphify-ts" : {"command":"npx"}, "track-mcp" : {"command":"track-mcp"}, "h2a" : ';
+    const before = '{\r\n "mcpServers" : { "sample-graph" : {"command":"npx"}, "track-mcp" : {"command":"track-mcp"}, "h2a" : ';
     const after = ' }, "theme" : "雪"\r\n}\r\n';
     const original = before + '{"command":"old-h2a"}' + after;
     writeFileSync(path, original, { mode: 0o600 });

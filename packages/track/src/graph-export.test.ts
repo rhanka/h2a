@@ -56,7 +56,7 @@ afterEach(() => {
 })
 
 describe('graph export', () => {
-  it('exports a engram Extraction fragment with EVIDENCED_BY commit edges derived from TestRun.commit', () => {
+  it('exports an engram Extraction fragment with EVIDENCED_BY commit edges derived from TestRun.commit', () => {
     const feature = track.createItem({ kind: 'feature', title: 'Login', workspace: 'ws' })
     const criterion = track.addCriterion(feature, 'user can log in')
     const evidence = track.linkEvidence(criterion, 'e2e', 'tests/login.spec.ts')

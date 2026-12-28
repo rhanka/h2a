@@ -52,8 +52,8 @@ const fixtureDir = resolve(import.meta.dirname, "../../h2a/test/fixtures");
 const endpoint = `http://127.0.0.1:${47_000 + process.getuid!() % 10_000}/mcp`;
 // Exact owner-supplied git HEAD:.mcp.json from pilot-repo at pinned.
 const original = readFileSync(join(fixtureDir, "pilot-mcp.json.pre-incident"));
-const originalHash = "4cb2e5d3186cb16665c91b69f7e93be1d9bc9eda61b5bab8a7adfcea8eb50f41";
-const graphify = JSON.parse(original.toString("utf8")).mcpServers["graphify-ts"];
+const originalHash = "51ee038c1d07c8354c3de1992e7b698d363388de32fe136cc7640d11ad19a303";
+const foreign = JSON.parse(original.toString("utf8")).mcpServers["sample-graph"];
 let scratch: string;
 let historical: typeof import("./central-mcp.js");
 let savedEnv: NodeJS.ProcessEnv;
@@ -93,7 +93,7 @@ async function extract(archive: string, hash: string, leaf: string) {
 
 beforeAll(async () => {
   expect(createHash("sha256").update(original).digest("hex")).toBe(originalHash);
-  expect(graphify.command).toBe("npx.cmd");
+  expect(foreign.command).toBe("npx.cmd");
   mkdirSync(qual, { recursive: true });
   scratch = mkdtempSync(join(qual, "central-0980-"));
   symlinkSync(resolve(import.meta.dirname, "../../../node_modules"), join(scratch, "node_modules"), "dir");
@@ -133,12 +133,12 @@ it("R6 published 0.98.0 restore preparation alone leaves the exact incident file
   expect(readFileSync(path)).toEqual(original);
   expect(projectWrites(workspace)).toEqual([]);
   expect(core.runCli).not.toHaveBeenCalled();
-  console.log("R6 0.98.0 restore-only: projectWrites=0 bytesEqual=true graphifyDestroyed=false");
+  console.log("R6 0.98.0 restore-only: projectWrites=0 bytesEqual=true foreignDestroyed=false");
 });
 
 for (const restored of [false, true]) {
   const route = restored ? "restore-reentered-run" : "run";
-  it(`R6 published 0.98.0 ${route} modifies the exact tracked incident file but does not destroy graphify-ts`, async () => {
+  it(`R6 published 0.98.0 ${route} modifies the exact tracked incident file but does not destroy sample-graph`, async () => {
     const { workspace, path } = repo(route);
     selectCentral();
     if (restored) expect(await historical.prepareCentralMcpForRestore({ root: workspace })).toMatchObject({ status: "central" });
@@ -148,7 +148,7 @@ for (const restored of [false, true]) {
     );
     const written = readFileSync(path);
     const parsed = JSON.parse(written.toString("utf8"));
-    expect(parsed.mcpServers["graphify-ts"]).toEqual(graphify);
+    expect(parsed.mcpServers["sample-graph"]).toEqual(foreign);
     expect(parsed.mcpServers.h2a).toEqual({ command: "h2a", args: ["mcp-central-connect", "--endpoint", endpoint, "--runtime-base", process.env.XDG_RUNTIME_DIR] });
     expect(written).not.toEqual(original);
     expect(statSync(path).mode & 0o777).toBe(0o600);
@@ -156,13 +156,13 @@ for (const restored of [false, true]) {
     expect(projectWrites(workspace).map(call => call.operation)).toEqual(["writeFileSync", "chmodSync"]);
     const diff = execFileSync("git", ["-C", workspace, "diff", "--no-ext-diff"], { encoding: "utf8" });
     expect(diff).toContain('+    "h2a": {');
-    expect(diff).not.toContain('-    "graphify-ts": {');
-    console.log(`R6 0.98.0 ${route}: projectWrites=2 bytesEqual=false mode=600 backups=0 servers=${JSON.stringify(Object.keys(parsed.mcpServers))} graphifyDestroyed=false`);
+    expect(diff).not.toContain('-    "sample-graph": {');
+    console.log(`R6 0.98.0 ${route}: projectWrites=2 bytesEqual=false mode=600 backups=0 servers=${JSON.stringify(Object.keys(parsed.mcpServers))} foreignDestroyed=false`);
     console.log(diff);
     // Repeated launches also retain the foreign server and are byte-idempotent.
     expect(await historical.prepareCentralMcpForLaunch({ root: workspace, profile: "claude", cwd: workspace })).toMatchObject({ status: "central" });
     expect(readFileSync(path)).toEqual(written);
-    console.log(`R6 0.98.0 ${route} repeat: bytesEqualToFirstWrite=true graphifyDestroyed=false`);
+    console.log(`R6 0.98.0 ${route} repeat: bytesEqualToFirstWrite=true foreignDestroyed=false`);
   });
 }
 

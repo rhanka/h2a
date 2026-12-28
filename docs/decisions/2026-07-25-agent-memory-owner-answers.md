@@ -10,7 +10,8 @@ first pass over the Focus decision dossier `/dossier/agent-memory`
 - The machine-readable answer set is `2026-07-25-agent-memory-owner-answers.json`
   (same directory), keyed by decision id and option key so it can be loaded back into the page.
 - Notes are reproduced **verbatim, in the owner's words (French)**. Paraphrasing them would
-  corrupt the capital: the note is the reasoning, the selection is only its label.
+  corrupt the capital: the note is the reasoning, the selection is only its label. The former product name was
+  later replaced by `engram` inside the notes, at the owner's request; nothing else changed.
 
 ## The target model this dossier serves
 
