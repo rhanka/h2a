@@ -35,7 +35,7 @@ import { movedPath, readMoved } from "../../../scripts/moved-source.mjs";
 //   bd1fc12021aa943157372bf5a77f6c537d5ff516be5af455ccf5ec13bbb31d57
 // sha256 of the declaration compiled from that source.
 const PINNED_DECLARATION_DIGEST =
-  "30704e5a37dcca756e57eaf7bca433619bb8e1158df6a1d538fe3a5f1b233144";
+  "32f3933639aab34cee4b832380f7b594cfc84aaf6021a437bba98f48f3236121";
 
 const CONTRACT = "runtime/memory/engram-contracts-v2.vendored";
 const declarationPath = movedPath(`${CONTRACT}.d.ts`).replace(/\.d\.js$/, ".d.ts");
