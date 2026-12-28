@@ -21,7 +21,7 @@ async function fixture(t, presenceOnly = false, liveChat = true) {
     pid: 4321, startedAt: 9000, status: "running", cols: 90, rows: 24, holderKind: "none", latestSeq: 0
   };
   const sid = nativeCatalogueSid(native.id);
-  const share = () => setShareOptIn({ liveChat, sid, hostGeneration: native.generation, incarnation: native.incarnation, configDir: root });
+  const share = () => setShareOptIn({ liveChat, historyConsent: "masked-history-v3", sid, hostGeneration: native.generation, incarnation: native.incarnation, configDir: root });
   const { shareRevision } = share().entry;
   const presence = {
     sessionId: "presence-a", instance: "fixture", host: "claude", name: "same", state: "live",
@@ -34,7 +34,10 @@ async function fixture(t, presenceOnly = false, liveChat = true) {
   const capabilities = JSON.parse(readFileSync(vector)).positive[0].value;
   const { originAgentSessionId, hostKind, cliVersion, providerDialect, cliExecutableDigest, pluginDigest,
     pluginIdentity, pluginVersion, matrixDigest, capabilityRevision, sourceRef } = capabilities;
-  const observed = { pid: native.pid, startedAt: native.startedAt, originAgentSessionId, threadId: "thread-a", name: "same" };
+  const observed = {
+    pid: native.pid, startedAt: native.startedAt, originAgentSessionId, threadId: "thread-a", name: "same",
+    ownerPid: native.pid, ownerStart: "9000", bootId: "11111111-1111-4111-8111-111111111111"
+  };
   const launch = {
     ...observed, nativeId: native.id, generation: native.generation, incarnation: native.incarnation,
     socketPath: native.socketPath, shareRevision, hostKind, cliVersion, providerDialect, cliExecutableDigest,
@@ -94,10 +97,10 @@ test("H1 rejects reused native IDs and PIDs after a soft respawn", async t => {
 test("H1 rejects old receipts, including superseded digests before expiry", async t => {
   const f = await fixture(t);
   f.capabilities.bits.ptyBytes.receiptDigest = "c".repeat(64);
-  assert.equal(await f.project(), null);
+  assert.deepEqual(await f.project(), { ...expected, ptyBytes: "unavailable" });
   f.capabilities.bits.ptyBytes.receiptDigest = f.receipts.ptyBytes.receiptDigest;
   f.receipts.ptyBytes.expiresAt = Date.now() - 1;
-  assert.equal(await f.project(), null);
+  assert.deepEqual(await f.project(), { ...expected, ptyBytes: "unavailable" });
 });
 
 test("H1 rejects mismatched versions at the launch and per-bit boundary", async t => {
@@ -106,7 +109,7 @@ test("H1 rejects mismatched versions at the launch and per-bit boundary", async 
   assert.equal(await f.project(), null);
   f.launch.cliVersion = f.capabilities.cliVersion;
   f.capabilities.bits.structuredDeltas.cliVersion = "other";
-  assert.equal(await f.project(), null);
+  assert.deepEqual(await f.project(), { ...expected, structuredDeltas: "unavailable" });
 });
 
 test("H1 rejects presence-only rows even when they name the native allocation", async t => {
@@ -141,7 +144,7 @@ test("H1 qualifies permission response only with all three witnessed choices", a
   Object.assign(bit, { state: "installed-qualified", producerRef: "rpc", sourceGap: null, receiptDigest: "d".repeat(64) });
   const decisions = ["allow-once", "deny"];
   f.receipts.permissionResponse = { ...bit, expiresAt: Date.now() + 60000, decisions };
-  assert.equal(await f.project(), null);
+  assert.deepEqual(await f.project(), expected);
   decisions.push("allow-always");
   assert.deepEqual(await f.project(), { ...expected, permissionResponse: "installed-qualified" });
 });
@@ -159,7 +162,7 @@ test("H1 refuses missing host proof, producer substitution and invalid capabilit
   assert.equal(await f.project(), null);
   f.evidence.push(proof);
   f.receipts.ptyBytes.producerRef = "other";
-  assert.equal(await f.project(), null);
+  assert.deepEqual(await f.project(), { ...expected, ptyBytes: "unavailable" });
   f.receipts.ptyBytes.producerRef = f.capabilities.bits.ptyBytes.producerRef;
   f.capabilities.bits.extra = "private";
   assert.equal(await f.project(), null);
