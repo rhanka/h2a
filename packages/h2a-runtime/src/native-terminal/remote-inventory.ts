@@ -1,3 +1,4 @@
+import { resolveRegistryPath } from "../registry.js";
 import { NativeTerminalClient } from "./client.js";
 import { collectNativeInventory, type NativeInventoryClient } from "./fleet.js";
 import type { NativeTerminalSessionState } from "./host.js";
@@ -224,6 +225,7 @@ export async function listNativeInventoryForRemote(
       endpoints,
       guardedConnect,
       guardedProveAbsent,
+      resolveRegistryPath(options.env),
     );
     collectPromise.then(
       (lateInventory) => {

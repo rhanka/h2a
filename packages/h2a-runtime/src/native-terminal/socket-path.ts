@@ -1,7 +1,8 @@
 import { assertWorkPath, scopedTempPath, socketRuntimePath } from "../scoped-temp.mjs";
-import type { Stats } from "node:fs";
+import { lstatSync, type Stats } from "node:fs";
 import { lstat } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join } from "node:path";
+import { resolveRegistryPath } from "../registry.js";
 
 export type NativeTerminalSocketIdentity = Readonly<{
   dev: number;
@@ -63,7 +64,7 @@ export function knownNativeTerminalSocketPaths(
     assertWorkPath(explicit);
     // A canonical endpoint override constrains launch selection, not the
     // ownership inventory of the two generations in that private directory.
-    if (["native-terminal.sock", "native-terminal.lf1.sock"].includes(basename(explicit))) {
+    if (isCanonicalNativeTerminalSocket(explicit)) {
       const historical = join(dirname(explicit), "native-terminal.sock");
       return [historical, compatibleNativeTerminalSocketPath(historical)];
     }
@@ -74,6 +75,22 @@ export function knownNativeTerminalSocketPaths(
 }
 
 const RESERVE_SOCKET = "native-terminal.lf2.sock";
+
+export function isCanonicalNativeTerminalSocket(path: string): boolean {
+  return ["native-terminal.sock", "native-terminal.lf1.sock"].includes(basename(path));
+}
+
+export function assertNativeTerminalDowngradeSafe(socketPath: string, registryPath = resolveRegistryPath()): void {
+  const reserve = join(dirname(socketPath), RESERVE_SOCKET);
+  for (const path of [join(dirname(registryPath), ".h2a-native-terminal-locks", "activation.json"), reserve, `${reserve}.owner`]) {
+    try { lstatSync(path); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+      throw error;
+    }
+    throw new Error(`native terminal downgrade refused: ${path} exists`);
+  }
+}
 
 export function assertNativeTerminalLaunchSocket(socketPath: string): void {
   if (basename(socketPath) === RESERVE_SOCKET) {

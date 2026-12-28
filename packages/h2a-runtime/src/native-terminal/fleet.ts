@@ -1,3 +1,4 @@
+import { assertNativeTerminalDowngradeSafe, isCanonicalNativeTerminalSocket } from "./socket-path.js";
 import type { NativeTerminalClient } from "./client.js";
 import type { NativeTerminalSessionState } from "./host.js";
 import { NATIVE_TERMINAL_HEALTH_TIMEOUT_MS } from "./protocol.js";
@@ -44,7 +45,15 @@ export async function collectNativeInventory<C extends NativeInventoryClient = N
   endpoints: readonly string[],
   connect: (socketPath: string) => Promise<C>,
   proveAbsent?: (socketPath: string, failure: unknown) => Promise<boolean>,
+  registryPath?: string,
 ): Promise<NativeInventory<C>> {
+  try {
+    for (const socketPath of endpoints.filter(isCanonicalNativeTerminalSocket)) {
+      assertNativeTerminalDowngradeSafe(socketPath, registryPath);
+    }
+  } catch (error) {
+    return { complete: false, sessions: [], hosts: endpoints.map(socketPath => ({ socketPath, reason: String(error) })) };
+  }
   const results = await Promise.all(
     endpoints.map(async (socketPath) => {
       try {

@@ -1322,6 +1322,7 @@ class Station {
             return absent;
           }
         : undefined,
+      this.#options.panel?.snapshotOptions?.registryPath,
     );
     // A slower, older collection never overwrites a newer one.
     if (this.#inventory === undefined || this.#inventory.started < started) {
