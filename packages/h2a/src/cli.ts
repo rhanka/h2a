@@ -590,7 +590,7 @@ export function renderCliHelp(
           `    ${REMOTE_AUTOSTART_HELP}`,
           "  h2a remote down [--root <path>]   (remote control: stop the per-account agent)",
           "  h2a remote status [--root <path>]   (remote control: report link, agent and kill-flag state)",
-          "  h2a remote off <session> [--root <path>]   (remote control: stop sharing a session from the site; exclusive legacy alias: --session <id>)",
+          "  h2a remote off <session> [--root <path>]   (remote control: stop sharing a session from the site; while an older agent runs, it stops every shared session and says so; exclusive legacy alias: --session <id>)",
           "  h2a remote on <session> --confirm on [--live-chat] [--root <path>]   (remote control: share the terminal with the site. --live-chat also shares live prompts, replies, tool arguments and results; exclusive legacy alias: --session <id>; interactive terminal + typed confirmation required — site-side approval is the human boundary)",
           "  h2a remote kill [--root <path>]   (remote control: release remote leases, close the link, stop the agent and set the local kill flag)",
           "  h2a remote reactivate [--root <path>] [--confirm reactivate]   (remote control: clear the local kill flag and resume serving; reports whether a kill was actually lifted; interactive terminal + typed confirmation required — site-side approval is the human boundary)",

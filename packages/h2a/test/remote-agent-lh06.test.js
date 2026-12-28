@@ -2177,6 +2177,7 @@ for (const caller of ["runCli", "runRemoteSessionVerb", "h2a_remote_off"]) {
       assert.equal(result.stoppedAll, true);
       assert.equal(result.stoppedCount, 2);
       assert.equal(result.acked, false);
+      assert.equal(result.enforcement, "committed-cleanup-unconfirmed");
       assert.deepEqual(readShareAllowlist({ configDir, env: fx.env }).file.entries, []);
     } finally {
       cleanupFixture(fx);

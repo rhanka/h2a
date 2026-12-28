@@ -358,7 +358,7 @@ test("RC-3/B3: a non-positive or non-finite timeoutMs still bounds the wait", { 
   try {
     // `exec` so the killed pid IS the sleeper (a surviving shell would hold the
     // stdio pipes open and make the timeout look unbounded).
-    writeShim(lab, `case "$3" in rev-list) exec sleep 9;; esac\nexec "${lab.realGit}" "$@"\n`);
+    writeShim(lab, `case "$*" in *--max-parents=0*) exec sleep 9;; esac\nexec "${lab.realGit}" "$@"\n`);
     const started = Date.now();
     await assert.rejects(withShimmedPath(lab, () => durableWorkspaceIdAsync(lab.repo, { timeoutMs: 0 })),
       /durable workspace id unavailable/,

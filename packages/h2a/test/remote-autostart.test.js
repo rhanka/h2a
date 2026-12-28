@@ -75,6 +75,7 @@ function ownerActivation(t) {
           return { format: "module", shortCircuit: true, source:
             'export * from ' + JSON.stringify(url + '?original') + '; ' +
             'export function enableRemoteAutoStart({ root, configDir, clusterId, env, confirm }) {' +
+            'if (clusterId === "site-refused") throw new Error("h2a remote autostart: refused for an older agent"); ' +
             'return JSON.stringify({ root, configDir, clusterId, confirm, liveEnv: env === process.env }); }' };
         }
         return next(url, context);
@@ -109,6 +110,15 @@ test("autostart passes the only saved ceremony and absolute store paths to clust
   assert.equal(unknown.status, 1);
   assert.match(unknown.stderr, /remote-pairing-unavailable/);
   assert.equal(unknown.stdout, "");
+});
+
+test("autostart shows a cluster-mesh refusal as is, without a fatal prefix", (t) => {
+  const { configDir, activate } = ownerActivation(t);
+  saveSite(configDir, "site-refused");
+  const refused = activate();
+  assert.equal(refused.status, 1);
+  assert.equal(refused.stderr, "h2a remote autostart: refused for an older agent\n");
+  assert.equal(refused.stdout, "");
 });
 
 test("autostart requires an explicit choice among saved ceremonies and lists only site names", (t) => {
