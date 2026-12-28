@@ -3,8 +3,9 @@ import { NATIVE_TERMINAL_PROTOCOL_VERSION } from "./protocol.js";
 
 const state = vi.hoisted(() => ({ clients: [] as Array<{ close: ReturnType<typeof vi.fn> }>, hung: false, pings: 0,
   electionTimeout: false, connectFailures: 0, blackHole: false, readOutput: vi.fn(),
-  readOnlyAbsent: false, launchAbsent: false, steps: [] as string[] }));
-vi.mock("./client.js", () => ({ NativeTerminalClient: { connect: async () => {
+  readOnlyAbsent: false, launchAbsent: false, incompleteDrive: false, acquireDrive: vi.fn(), steps: [] as string[] }));
+vi.mock("./client.js", () => ({ NativeTerminalClient: { connect: async (path: string) => {
+  if (state.incompleteDrive && path === "/private/b") throw new Error("inventory endpoint unreachable");
   if (state.connectFailures > 0) { state.connectFailures--; throw Object.assign(new Error("not published"), { code: "ENOENT" }); }
   let rejectPing: ((error: Error) => void) | undefined;
   const client = { ping: async () => {
@@ -13,7 +14,8 @@ vi.mock("./client.js", () => ({ NativeTerminalClient: { connect: async () => {
     if (state.hung) throw Object.assign(new Error("terminal host ping request timed out after 5000ms"), { code: "ETIMEDOUT" });
     return { protocolVersion: NATIVE_TERMINAL_PROTOCOL_VERSION, generation: "g", hostPid: 123, launchFence: true };
   },
-    list: async () => state.readOutput.getMockImplementation() ? [exited] : [],
+    list: async () => state.incompleteDrive ? [{ ...exited, status: "running" }] : state.readOutput.getMockImplementation() ? [exited] : [],
+    acquireAutomationControllerIfNoRecentHuman: state.acquireDrive,
     readOutput: state.readOutput, close: vi.fn(() => rejectPing?.(new Error("terminal host client closed"))) };
   state.clients.push(client);
   return client;
@@ -46,6 +48,23 @@ vi.mock("./supervisor.js", () => ({
 }));
 const { probeNativeSession, runNativeTerminalOp, closeAllNativeTerminalOpClients } = await import("./op.js");
 const exited = { id: "target", generation: "g", incarnation: "i", status: "exited", pid: 123 };
+
+it("defers drive when a reachable owner is part of an incomplete inventory", async () => {
+  vi.stubEnv("H2A_NATIVE_SOCKET", "");
+  state.incompleteDrive = true;
+  const before = state.clients.length;
+  try {
+    const emit = vi.fn();
+    expect(await runNativeTerminalOp(["node", "op.js", "drive", "--id", "target", "--b64", "aGVsbG8="], emit)).toBe(0);
+    expect(emit).toHaveBeenCalledWith({ outcome: "deferred", guard: "unavailable" });
+    expect(state.acquireDrive).not.toHaveBeenCalled();
+  } finally {
+    state.incompleteDrive = false;
+    closeAllNativeTerminalOpClients();
+    state.clients.splice(before);
+    vi.unstubAllEnvs();
+  }
+});
 
 it.each([
   { raw: "partial credential suffix\r\nFailure: opaque-first\r\nopaque-second expired\r\n", text: "Failure: [REDACTED] expired" },

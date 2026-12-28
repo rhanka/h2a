@@ -3341,7 +3341,7 @@ export async function runNativeTerminalOp(
       }
       let client: NativeTerminalClient;
       try {
-        ({ client } = await owningClient(parsed, target.id));
+        ({ client } = await owningClient(parsed, target.id, true));
       } catch (error) {
         // An ambiguous owner stays a structured refusal; only an unreachable owner is a guard.
         if (!parsed.flags.has("wake") && error instanceof NativeOwnerError && error.refusal.code === "ambiguous-owner") throw error;
@@ -3425,7 +3425,7 @@ export async function runNativeTerminalOp(
     case "write":
     case "paste": {
       const id = required(parsed, "id");
-      const { client } = await owningClient(parsed, id);
+      const { client } = await owningClient(parsed, id, true);
       const text = Buffer.from(required(parsed, "b64"), "base64").toString("utf8");
       await withController(client, id, async (lease) => {
         if (parsed.op === "paste") {
@@ -3440,7 +3440,7 @@ export async function runNativeTerminalOp(
       return 0;
     }
     case "enter": {
-      const { client } = await owningClient(parsed, required(parsed, "id"));
+      const { client } = await owningClient(parsed, required(parsed, "id"), true);
       await withController(client, required(parsed, "id"), (lease) =>
         client.write(lease, "\r"),
       );
@@ -3494,7 +3494,7 @@ export async function runNativeTerminalOp(
     }
     case "resize": {
       const id = required(parsed, "id");
-      const { client } = await owningClient(parsed, id);
+      const { client } = await owningClient(parsed, id, true);
       await withController(client, id, lease => client.resize(lease, Number(required(parsed, "cols")), Number(required(parsed, "rows"))));
       emit({ ok: true });
       return 0;
@@ -3659,7 +3659,7 @@ export async function runNativeTerminalOp(
       const id = required(parsed, "id");
       let owner: Awaited<ReturnType<typeof owningClient>>;
       try {
-        owner = await owningClient(parsed, id);
+        owner = await owningClient(parsed, id, true);
       } catch (error) {
         const refusal = error instanceof NativeOwnerError ? error.refusal : undefined;
         appendCrashLog("attach", { event: "refusal", sessionId: id, reason: refusal?.code ?? "owner-unproven", detail: refusal?.reason });
