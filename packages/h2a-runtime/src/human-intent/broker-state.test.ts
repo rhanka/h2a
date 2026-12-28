@@ -290,6 +290,19 @@ describe("CONCURRENT_CONSUME_ONCE", () => {
     expect(retry.detail).toBe("already_consumed");
   });
 
+  it("CONCURRENT_CONSUME_ONCE: a consumer that arrives before the winner drops the pending name is refused as already_consumed", async () => {
+    const stateRoot = createFictitiousStateRoot("midway-");
+    const opened = openBrokerStateStore(makePolicy(stateRoot), makeDeps({ value: BASE_TIME_MS }));
+    expect(opened.ok).toBe(true);
+    if (!opened.ok) return;
+    const operationDigest = computeHumanIntentOperationDigest(makeOperation());
+    expect((await opened.store.issue({ operationDigest, ownerUid: OWNER_UID })).ok).toBe(true);
+    // The winner has linked the grant into consumed/ and has not unlinked it from pending/ yet.
+    linkSync(join(stateRoot, "pending", `${NONCE_1}.json`), join(stateRoot, "consumed", `${NONCE_1}.json`));
+    const late = await opened.store.consume({ nonce: NONCE_1, operationDigest, ownerUid: OWNER_UID });
+    expect(late).toMatchObject({ ok: false, status: "refused", reason: "authorization_replayed", detail: "already_consumed" });
+  });
+
   it("CONCURRENT_CONSUME_ONCE: exactly one winner among independent worker processes", async () => {
     const stateRoot = createFictitiousStateRoot("workers-");
     const scriptDir = dirname(stateRoot);
