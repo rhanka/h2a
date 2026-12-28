@@ -44,7 +44,7 @@ export const ROOT_COMMITS_LOG_ARGS = [
 /**
  * Root commits used for the workspace id, from the output of {@link ROOT_COMMITS_LOG_ARGS}:
  * a rewritten root counts as its original one, then ids are de-duplicated, sorted and joined.
- * Anything but exactly one full lower-case SHA-1 in the trailer is ignored.
+ * Anything but exactly one full lower-case commit id (40 or 64 digits) in the trailer is ignored.
  */
 export function rootCommitsFromLog(log: string): string {
   const roots = new Set<string>()
@@ -52,7 +52,7 @@ export function rootCommitsFromLog(log: string): string {
     const [, commit, trailer] = /^([0-9a-f]{64}|[0-9a-f]{40})(?: (.*))?$/.exec(line.trim()) ?? []
     if (!commit) continue
     const original = (trailer ?? '').trim()
-    roots.add(/^[0-9a-f]{40}$/.test(original) ? original : commit)
+    roots.add(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(original) ? original : commit)
   }
   return [...roots].sort().join(',')
 }

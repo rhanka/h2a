@@ -64,6 +64,7 @@ describe('rootCommitsFromLog — vectors shared with h2a and cluster-mesh', () =
     const own = 'd'.repeat(64)
     expect(rootCommitsFromLog(`${own} \n`)).toBe(own)
     expect(rootCommitsFromLog(`${own} ${'a'.repeat(40)}\n`)).toBe('a'.repeat(40))
+    expect(rootCommitsFromLog(`${own} ${'a'.repeat(64)}\n`)).toBe('a'.repeat(64))
   })
   it('counts two roots with the same origin once, and reads Windows line ends', () => {
     const [a, b, c] = ['a', 'b', 'c'].map((x) => x.repeat(40))
