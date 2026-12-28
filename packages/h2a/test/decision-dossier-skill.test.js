@@ -8,6 +8,7 @@ import test from "node:test";
 import { checkFocusArtifact } from "@sentropic/focus/artifact";
 import { fnv1a64Hex, validateDiagramIntent } from "@sentropic/focus/validate";
 import { canonicalJson } from "@sentropic/focus/editing";
+import { atlasWorkflowDiagram } from "../focus-kit/test/diagram-fixtures.mjs";
 import { runCli } from "../dist/index.js";
 import { parseNativeToml } from "../dist/hosts/native-toml.js";
 
@@ -327,11 +328,13 @@ test("decision-dossier skill documents diagram profiles, R6 intent table, R10 pr
   assert.match(dossierSkill, /generic@2.*archimate@2.*AVAILABLE/i);
   assert.match(dossierSkill, /archi@2.*PENDING.*0\.22/i);
   assert.doesNotMatch(dossierSkill, /archi@2[^\n]*\*\*AVAILABLE/i);
-  assert.match(dossierSkill, /sequence@1.*AVAILABLE.*Required profile when diagramming actor-to-actor exchanges/i);
+  assert.match(dossierSkill, /sequence@1.*AVAILABLE \(existing dossiers only\).*Do not propose it in a new dossier/i);
   assert.match(dossierSkill, /state@1.*AVAILABLE/i);
   assert.match(dossierSkill, /erd@1.*AVAILABLE/i);
   assert.doesNotMatch(dossierSkill, /upcoming lot/i);
-  assert.match(dossierSkill, /process@1.*FORBIDDEN.*actor-to-actor.*sequence@1/i);
+  assert.match(dossierSkill, /generic@2.*sentropic:diagram-presentation@2.*process-flow.*AVAILABLE/i);
+  assert.doesNotMatch(dossierSkill, /process@1|owner decision 10\/12/i);
+  assert.match(presentSkill, /generic@2.*sentropic:diagram-presentation@2/);
   assert.match(presentSkill, /sequence@1/);
   assert.match(presentSkill, /state@1/);
 
@@ -397,10 +400,8 @@ test("decision-dossier skill documents diagram profiles, R6 intent table, R10 pr
   // A 0.21.0 non-architecture scene carrying sentropic:diagram-intent@1 must also compile and keep its intent.
   const intentPayload = canonicalJson({ contract: "engram-diagram-intents-1", justification: "Flux métier séquentiel autonome sans composant d'architecture.", purpose: "process-flow" });
   const procIntentExt = { namespace: "sentropic:diagram-intent", schemaVersion: "1", scope: { kind: "document" }, validation: "validated", contentHash: fnv1a64Hex(intentPayload), source: intentPayload };
-  const procSection = {
-    kind: "diagram", id: "proc-intent", targetRef: "proc-intent", syntax: "mermaid", source: 'flowchart LR\n  a["Semer"] -->|puis| b["Arroser"]', alt: "Flux métier avec intention.",
-    scene: { documentId: "document:proc-intent", schemaVersion: { major: 1, minor: 1 }, revision: 0, profileRefs: ["process@1"], typeDefinitions: {}, entities: { "entity:a": { id: "entity:a", profile: "process@1", type: "step", attributes: { name: { kind: "text", value: "Semer" } } }, "entity:b": { id: "entity:b", profile: "process@1", type: "step", attributes: { name: { kind: "text", value: "Arroser" } } } }, relations: { "relation:r1": { id: "relation:r1", profile: "process@1", type: "transition", endpoints: [{ role: "source", target: "entity:a" }, { role: "target", target: "entity:b" }], attributes: { label: { kind: "text", value: "puis" } } } }, ports: {}, resources: {}, extensions: [procIntentExt] },
-  };
+  const procSection = atlasWorkflowDiagram();
+  procSection.scene.extensions.push(procIntentExt);
   const procResolved = resolveDiagramScene(procSection);
   assert.ok(procResolved.extensions.some((e) => e.namespace === "sentropic:diagram-intent"), "resolved scene preserves sentropic:diagram-intent");
   const { drawing: procDrawing, entry: procEntry } = drawDiagram({ ...procSection, scene: procResolved });

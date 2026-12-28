@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { chromium } from 'playwright';
 import { buildFocusDossier } from '../../dist/focus-build.js';
+import { atlasWorkflowDiagram } from './diagram-fixtures.mjs';
 
 const kit = new URL('../', import.meta.url);
 const readJson = rel => JSON.parse(readFileSync(new URL(rel, kit), 'utf8'));
@@ -96,6 +97,12 @@ function measureMountClips(diagramId) {
   return { innerWidth, scrollWidth, clips };
 }
 
+/** The frozen dossier still holds the refused process@1 drawing: show those steps with the atlas presentation. */
+function withAtlasSteps(doc, id) {
+  return { ...doc, sections: doc.sections.map(section => section.id === id
+    ? { ...atlasWorkflowDiagram(), id, targetRef: section.targetRef } : section) };
+}
+
 test('h2a-built dossiers mount DS 0.25.0 live diagrams with folding, arrows, no clipping, phone safety and answer line', async () => {
   const root = mkdtempSync(join(tmpdir(), 'focus-ds-mount-'));
   if (screenshotDir) mkdirSync(screenshotDir, { recursive: true });
@@ -105,9 +112,9 @@ test('h2a-built dossiers mount DS 0.25.0 live diagrams with folding, arrows, no 
     const cases = [
       {
         name: 'mujoco',
-        doc: readJson('test/fixtures/dossier-mujoco.json'),
+        doc: withAtlasSteps(readJson('test/fixtures/dossier-mujoco.json'), 'parcours'),
         fold: { diagramId: 'archi', zone: 'entity:node', child: 'entity:mjrec' },
-        expectedEdges: { archi: 2, parcours: 5 },
+        expectedEdges: { archi: 2, parcours: 2 },
       },
       {
         name: 'r7-components',

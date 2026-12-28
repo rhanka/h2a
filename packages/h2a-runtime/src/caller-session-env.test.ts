@@ -5,11 +5,13 @@
  * marker", so it had no session entry and no conversation id).
  *
  * The caller environment below is fabricated: invented values, a throwaway
- * HOME under `.tmp/`, a mocked native host operation. Nothing is launched.
+ * HOME under the test temp directory, a mocked native host operation. Nothing is launched.
  */
 import { spawnSync } from "node:child_process";
-import { mkdirSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { writeNativeExitTail } from "./native-terminal/exit-tail.js";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -65,6 +67,7 @@ const CALLER_MARKERS: Record<string, string> = {
   H2A_NATIVE_PTY_SESSION: "h2a-caller",
   H2A_NATIVE_TARGET_SESSION: "h2a-caller",
   H2A_NATIVE_FOREGROUND_ROLE: "cli:1",
+  H2A_NATIVE_EXIT_TAIL_DIR: "/caller/exit-record",
 };
 
 /** Legitimate configuration the launched CLI keeps (fabricated values). */
@@ -88,10 +91,7 @@ const KEPT_CONFIG: Record<string, string> = {
 
 let root: string;
 beforeEach(() => {
-  const base = join(process.cwd(), ".tmp", "caller-session-env-tests");
-  mkdirSync(base, { recursive: true });
-  root = join(base, `t-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
-  mkdirSync(root, { recursive: true });
+  root = mkdtempSync(join(tmpdir(), "caller-session-env-"));
   for (const key of ["HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "REMOTE_CLI_CONFIG_HOME"]) vi.stubEnv(key, root);
   vi.clearAllMocks();
 });
@@ -202,6 +202,27 @@ describe("tmux pane command unsets caller markers present in the caller env", ()
 });
 
 describe("native h2a run launch from a fake caller environment", () => {
+  it("replaces a stale tail when a same-name launch uses an older host", async () => {
+    const dir = join(root, ".h2a", "runs", "reused");
+    const exitTailPath = join(dir, "exit.tail");
+    const exitRecordPath = join(dir, "exit.json");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(exitTailPath, "previous failure\n", { mode: 0o600 });
+    writeFileSync(exitRecordPath, '{"exitCode":1}\n');
+    vi.stubEnv("H2A_NATIVE_EXIT_TAIL_DIR", CALLER_MARKERS.H2A_NATIVE_EXIT_TAIL_DIR!);
+    native.operation.mockImplementation(async (argv: string[], emit: (v: unknown) => void) => {
+      const env = JSON.parse(readFileSync(argv[argv.indexOf("--env-file") + 1]!, "utf8"));
+      expect(env.H2A_NATIVE_EXIT_TAIL_DIR).toBe(dir);
+      emit({ pid: 321, generation: "g", socketPath: join(root, "h") });
+      return 0;
+    });
+
+    await startNativeSessionSingleShot("muse", "muse", root, [], "reused", { terminateOnAgentExit: true });
+    expect(writeNativeExitTail(exitTailPath, "latest failure", true)).toBe(true);
+    expect(readFileSync(exitTailPath, "utf8")).toBe("latest failure\n");
+    expect(readFileSync(exitRecordPath, "utf8")).toBe('{"exitCode":1}\n');
+  });
+
   it.each(["claude", "codex", "opencode", "gemini", "vibe"] as const)(
     "writes no caller marker into the %s child env file, and stamps the new session identity",
     async (cli) => {

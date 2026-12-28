@@ -1,5 +1,5 @@
 import type { DiagramNode } from "../model.js";
-import type { ValidationIssue } from "./index.js";
+import type { ValidationIssue, ValidationMode } from "./index.js";
 export declare const DIAGRAM_INTENT_NAMESPACE = "sentropic:diagram-intent";
 export declare const DIAGRAM_INTENT_CONTRACT = "engram-diagram-intents-1";
 export declare const DIAGRAM_INTENTS: {
@@ -21,7 +21,7 @@ export declare const DIAGRAM_INTENTS: {
     readonly "process-flow": {
         readonly kind: "non-architecture";
         readonly viewKind: null;
-        readonly allowedProfiles: readonly ["process@1", "bpmn@2"];
+        readonly allowedProfiles: readonly ["generic@2", "bpmn@2"];
     };
     readonly "actor-sequence": {
         readonly kind: "non-architecture";
@@ -61,6 +61,8 @@ export type DiagramIntentResult = {
     readonly issues: readonly ValidationIssue[];
 };
 export declare const fnv1a64Hex: (input: string) => string;
+/** The DS lowers untyped Mermaid to process@1 or to generic@1 with its legacy flowchart flag. */
+export declare function refuseLegacyWorkflow(section: DiagramNode, path: string): ValidationIssue | undefined;
 export declare const hasArchi2Records: (section: DiagramNode) => boolean;
 /** Diagnostic code of the `state@1` named-pseudo-state refusal (ruling named-pseudo-state). */
 export declare const FOCUS_STATE1_NAMED_PSEUDO_STATE = "FOCUS_STATE1_NAMED_PSEUDO_STATE";
@@ -75,4 +77,5 @@ export declare const FOCUS_STATE1_NAMED_PSEUDO_STATE = "FOCUS_STATE1_NAMED_PSEUD
 export declare const validateState1NamedPseudoStates: (section: DiagramNode, path: string) => readonly ValidationIssue[];
 export declare const validateDiagramIntent: (section: DiagramNode, path: string, options?: {
     requireIntent?: boolean;
+    mode?: ValidationMode;
 }) => DiagramIntentResult;

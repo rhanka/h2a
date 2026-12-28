@@ -19,95 +19,6 @@ export const OWNER_NARROW_CHECK_WIDTH = 412;
 export const NARROW_MAX_WIDTH = 900;
 /** Geometry diagnostics reported by DS `diagramGeometryDiagnostics`. */
 const GEOMETRY_DIAGNOSTIC_CODES = new Set(['card-outside-zone', 'zone-outside-viewbox', 'label-outside-viewbox']);
-/** Actor role terms (FR + EN) that indicate an actor-to-actor sequence instead of a step workflow. */
-const WORKFLOW_ACTOR_TERMS = new Set([
-  'actor', 'actors', 'acteur', 'acteurs',
-  'user', 'users', 'utilisateur', 'utilisateurs',
-  'owner', 'owners', 'proprietaire', 'proprietaires',
-  'client', 'clients', 'agent', 'agents',
-  'operator', 'operators', 'operateur', 'operateurs',
-  'conductor', 'conductors', 'conducteur', 'conducteurs',
-  'reviewer', 'reviewers', 'relecteur', 'relecteurs',
-  'builder', 'builders', 'worker', 'workers',
-  'human', 'humain', 'browser', 'navigateur',
-  'participant', 'participants', 'admin', 'administrateur',
-  'approver', 'approbateur',
-]);
-/** Message-exchange verbs (FR + EN) typical of actor-to-actor sequences. */
-const WORKFLOW_EXCHANGE_VERBS = new Set([
-  'envoie', 'envoyer', 'send', 'sends',
-  'repond', 'repondre', 'reply', 'replies', 'respond', 'responds',
-  'demande', 'demander', 'ask', 'asks', 'request', 'requests',
-  'notifie', 'notifier', 'notify', 'notifies',
-  'transmet', 'transmettre', 'forward', 'forwards',
-  'ping', 'pings', 'ack', 'acks', 'acquitte', 'acquitter',
-  'handover', 'delegue', 'deleguer', 'delegate', 'delegates',
-]);
-
-function normalizeTokens(value) {
-  if (typeof value !== 'string' || value.length === 0) return [];
-  const normalized = value.normalize('NFD').replace(/\p{Diacritic}/gu, '').toLowerCase()
-    .replace(/[^a-z0-9]+/gu, ' ').trim();
-  return normalized === '' ? [] : normalized.split(' ');
-}
-
-function textAttr(attributes) {
-  for (const key of ['name', 'label']) {
-    const attr = attributes?.[key];
-    if (attr?.kind === 'text' && typeof attr.value === 'string' && attr.value !== '') return attr.value;
-  }
-  return '';
-}
-
-/**
- * Refuse a `process@1` workflow whose steps/edges represent actor-to-actor
- * exchanges rather than a sequence of steps (must use `sequence@1`).
- */
-export function checkProcessActorFlow(sectionId, scene) {
-  const profiles = Array.isArray(scene?.profileRefs) ? scene.profileRefs : [];
-  if (profiles.length !== 1 || profiles[0] !== 'process@1') return;
-  const steps = Object.values(scene.entities ?? {}).filter(entity => entity && entity.type !== 'lane');
-  const relations = Object.values(scene.relations ?? {}).filter(Boolean);
-  if (steps.length < 2) return;
-  const actorSteps = new Set();
-  for (const step of steps) {
-    if (normalizeTokens(textAttr(step.attributes)).some(token => WORKFLOW_ACTOR_TERMS.has(token))) {
-      actorSteps.add(step.id);
-    }
-  }
-  const majorityActors = actorSteps.size * 2 > steps.length;
-  const edges = new Map();
-  let actorExchangeEdge = false;
-  for (const rel of relations) {
-    const source = rel.endpoints?.find(ep => ep.role === 'source')?.target;
-    const target = rel.endpoints?.find(ep => ep.role === 'target')?.target;
-    if (!source || !target) continue;
-    const hasVerb = normalizeTokens(textAttr(rel.attributes)).some(token => WORKFLOW_EXCHANGE_VERBS.has(token));
-    if ((actorSteps.has(source) && actorSteps.has(target)) || (hasVerb && (actorSteps.has(source) || actorSteps.has(target)))) {
-      actorExchangeEdge = true;
-    }
-    edges.set(`${source}->${target}`, hasVerb);
-  }
-  let roundTripExchange = false;
-  for (const [key, hasVerb] of edges) {
-    const [source, target] = key.split('->');
-    const reverseKey = `${target}->${source}`;
-    if (source !== target && edges.has(reverseKey)) {
-      if (hasVerb || edges.get(reverseKey) || actorSteps.has(source) || actorSteps.has(target)) {
-        roundTripExchange = true;
-        break;
-      }
-    }
-  }
-  if (!majorityActors && !actorExchangeEdge && !roundTripExchange) return;
-  const reason = majorityActors
-    ? `${actorSteps.size}/${steps.length} nodes are actors`
-    : 'relations describe actor-to-actor exchanges';
-  throw new FocusDiagramGateError(sectionId, 'diagram-process-actor-flow',
-    `Diagram "${sectionId}": Workflow (process@1) describes actor-to-actor exchanges (${reason}); use sequence@1 instead.`,
-    [{ code: 'diagram-process-actor-flow', message: `process@1 actor-to-actor flow (${reason})` }]);
-}
-
 /**
  * Refuse any geometry diagnostic returned by DS `diagramGeometryDiagnostics`
  * with a typed error naming the figure and the narrow width (412 px check).
@@ -344,7 +255,10 @@ export function explainDiagramError(section, error, narrowWidth) {
       `Diagram "${section.id}": the DS refuses labels that overflow their card or zone: ${labels.join('; ')}. Shorten these labels and rebuild.`,
       diagnostics);
   }
-  const message = error instanceof Error ? error.message : String(error);
+  const message = (error instanceof Error ? error.message : String(error))
+    .replace(/(Unsupported diagram-core document: expected [^\n]*?), process@1(?=,| or)/, '$1')
+    .replace(/use (?:ecosystem:<scene> or the documented Mermaid flowchart profile|Mermaid flowcharts or ecosystem references)/,
+      'use an embedded scene with an explicit profile or an ecosystem reference. For actor exchanges, use a sequence@1 scene');
   const named = message.startsWith(`Diagram "${section.id}"`) ? message : `Diagram "${section.id}": ${message}`;
   return new FocusDiagramGateError(section.id, typeof error?.code === 'string' ? error.code : 'diagram-refused', named, diagnostics);
 }

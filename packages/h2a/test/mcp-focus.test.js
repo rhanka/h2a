@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { withEcosystemDiagram } from "../focus-kit/test/diagram-fixtures.mjs";
+import { atlasWorkflowDiagram, withEcosystemDiagram } from "../focus-kit/test/diagram-fixtures.mjs";
 import { spawnSync } from "node:child_process";
 import {
   existsSync,
@@ -609,11 +609,11 @@ test("h2a_focus_build refuses the removed diagramType and keeps DS layout diagno
     const wfInput = join(workspace, "workflow.json");
     const wfOutput = join(workspace, "workflow.html");
     writeFileSync(wfInput, JSON.stringify(wfDoc), "utf8");
-    // R6: a standalone workflow is accepted without forcing an architecture diagram.
     const wfChecked = await server.callTool("h2a_focus_check", { input: wfInput });
-    assert.equal(wfChecked.ok, true, JSON.stringify(wfChecked));
+    assert.equal(wfChecked.ok, false, JSON.stringify(wfChecked));
+    assert.equal(wfChecked.refusals[0].code, "diagram-workflow-profile-refused");
 
-    // R6 through MCP: missing intent on archi@2 and tampered intent on process@1 refuse; valid intent on process@1 builds on 0.21.0.
+    // R6 also checks missing architecture intent and the atlas workflow intent.
     const archiNoIntent = structuredClone(base);
     archiNoIntent.sections.find((s) => s.kind === "diagram").scene = {
       documentId: "document:a2-no-intent", schemaVersion: { major: 1, minor: 1 }, revision: 0, profileRefs: ["archi@2"],
@@ -628,13 +628,11 @@ test("h2a_focus_build refuses the removed diagramType and keeps DS layout diagno
 
     const procIntentSrc = "{\"contract\":\"engram-diagram-intents-1\",\"justification\":\"Flux métier séquentiel autonome vérifié par empreinte JCS.\",\"purpose\":\"process-flow\"}";
     const procIntentDoc = structuredClone(base);
-    procIntentDoc.sections.find((s) => s.kind === "diagram").scene = {
-      documentId: "document:proc-intent", schemaVersion: { major: 1, minor: 1 }, revision: 0, profileRefs: ["process@1"],
-      entities: { "entity:s1": { id: "entity:s1", profile: "process@1", type: "step", attributes: { name: { kind: "text", value: "Réception" } } }, "entity:s2": { id: "entity:s2", profile: "process@1", type: "step", attributes: { name: { kind: "text", value: "Tri" } } } },
-      relations: { "relation:r1": { id: "relation:r1", profile: "process@1", type: "transition", endpoints: [{ role: "source", target: "entity:s1" }, { role: "target", target: "entity:s2" }], attributes: { label: { kind: "text", value: "puis" } } } },
-      ports: {}, typeDefinitions: {}, resources: {},
-      extensions: [{ namespace: "sentropic:diagram-intent", schemaVersion: "1", scope: { kind: "document" }, validation: "validated", contentHash: "fnv1a64:0000000000000000", source: procIntentSrc }]
-    };
+    const workflow = atlasWorkflowDiagram();
+    const intent = { namespace: "sentropic:diagram-intent", schemaVersion: "1", scope: { kind: "document" },
+      validation: "validated", contentHash: "fnv1a64:0000000000000000", source: procIntentSrc };
+    workflow.scene.extensions.push(intent);
+    procIntentDoc.sections.splice(1, 1, workflow);
     const procTamperedPath = join(workspace, "proc-tampered.json");
     writeFileSync(procTamperedPath, JSON.stringify(procIntentDoc), "utf8");
     const procTamperedRes = await server.callTool("h2a_focus_check", { input: procTamperedPath });
@@ -642,20 +640,21 @@ test("h2a_focus_build refuses the removed diagramType and keeps DS layout diagno
     assert.match(procTamperedRes.error, /archi_intent_invalid/);
 
     const { fnv1a64Hex } = await import("@sentropic/focus/validate");
-    procIntentDoc.sections.find((s) => s.kind === "diagram").scene.extensions[0].contentHash = fnv1a64Hex(procIntentSrc);
+    intent.contentHash = fnv1a64Hex(procIntentSrc);
     const procValidPath = join(workspace, "proc-valid.json");
     const procValidHtml = join(workspace, "proc-valid.html");
     writeFileSync(procValidPath, JSON.stringify(procIntentDoc), "utf8");
     const procBuildRes = await server.callTool("h2a_focus_build", { input: procValidPath, output: procValidHtml });
     assert.equal(procBuildRes.ok, true, JSON.stringify(procBuildRes));
 
-    // The same workflow is accepted once a component diagram carries the architecture.
+    // An architecture figure does not make the untyped workflow acceptable.
     const wfWithArchitecture = structuredClone(wfDoc);
     wfWithArchitecture.sections.unshift(readFixture("test/fixtures/r7-components.section.json"));
     writeFileSync(wfInput, JSON.stringify(wfWithArchitecture), "utf8");
     const wfRes = await server.callTool("h2a_focus_build", { input: wfInput, output: wfOutput });
-    assert.equal(wfRes.ok, true, JSON.stringify(wfRes));
-    assert.deepEqual(wfRes.warnings, []);
+    assert.equal(wfRes.ok, false, JSON.stringify(wfRes));
+    assert.match(wfRes.error, /diagram-workflow-profile-refused|step workflow drawing/);
+    assert.equal(existsSync(wfOutput), false);
 
     const archDoc = structuredClone(base);
     Object.assign(archDoc.sections.find((s) => s.kind === "diagram"), {
