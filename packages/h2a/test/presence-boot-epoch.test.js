@@ -115,7 +115,7 @@ test("hasLivePresenceOwner, isSessionExpired and reapDeadPresenceBatch close pre
     assert.equal(isSessionExpired(preRc16, { now, expiryMs: 60_000, bootId: CURR_BOOT, bootTimeMs }), true);
     assert.equal(isSessionExpired(mirrored, { now, expiryMs: 60_000, bootId: CURR_BOOT, bootTimeMs }), false);
 
-    const { reaped } = await reapDeadPresenceBatch(root, { isAlive: () => true, bootId: CURR_BOOT, bootTimeMs });
+    const { reaped } = await reapDeadPresenceBatch(root, { budgetMs: 10_000, isAlive: () => true, bootId: CURR_BOOT, bootTimeMs });
     assert.deepEqual(reaped.map((r) => r.sessionId).sort(), ["r-legacy", "r-prev"]);
   } finally {
     rmSync(root, { recursive: true, force: true });
