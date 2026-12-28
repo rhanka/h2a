@@ -31,6 +31,7 @@ import {
 import { createInterface } from "node:readline/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { computeDurableWorkspaceId } from "@sentropic/track";
+import { rootCommitsFromLog, rootCommitsLogArgs } from "./root-commits.js";
 import { Command } from "commander";
 
 import {
@@ -768,9 +769,9 @@ function derivePresenceWorkspaceIdSync(
   if (!topLevel || !gitDir || !commonDir || (enclosing !== undefined && canon(topLevel) !== enclosing)) {
     return fail(`damaged or mismatched git metadata (${topLevel || "empty toplevel"})`);
   }
-  const revListRes = runScrubbedGitSync(workspaceReal, ["rev-list", "--max-parents=0", "HEAD"], env);
-  if (revListRes.error || revListRes.signal) return fail(`git rev-list unavailable (${gitFailureDetail(revListRes)})`);
-  if (revListRes.status !== 0) {
+  const rootLogRes = runScrubbedGitSync(workspaceReal, rootCommitsLogArgs(), env);
+  if (rootLogRes.error || rootLogRes.signal) return fail(`git log unavailable (${gitFailureDetail(rootLogRes)})`);
+  if (rootLogRes.status !== 0) {
     const symRef = runScrubbedGitSync(workspaceReal, ["symbolic-ref", "-q", "HEAD"], env);
     const headRef = String(symRef.stdout ?? "").trim();
     if (!symRef.error && !symRef.signal && symRef.status === 0 && headRef.startsWith("refs/heads/")) {
@@ -779,12 +780,12 @@ function derivePresenceWorkspaceIdSync(
         return fallbackWorkspaceId;
       }
     }
-    return fail(`git rev-list failed (${gitFailureDetail(revListRes)})`);
+    return fail(`git log failed (${gitFailureDetail(rootLogRes)})`);
   }
-  const roots = String(revListRes.stdout ?? "").split(/\r?\n/).map((line) => line.trim()).filter(Boolean).sort();
-  if (roots.length === 0) return fail("git rev-list returned no root commits");
+  const roots = rootCommitsFromLog(String(rootLogRes.stdout ?? ""));
+  if (!roots) return fail("git log returned no root commits");
   const worktreeRelPath = canon(gitDir) === canon(commonDir) ? "" : basename(gitDir.replace(/[\\/]+$/, ""));
-  return computeDurableWorkspaceId(roots.join(","), worktreeRelPath);
+  return computeDurableWorkspaceId(roots, worktreeRelPath);
 }
 
 interface ConductorPresence {

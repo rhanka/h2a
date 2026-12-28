@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import {
   mkdirSync,
   mkdtempSync,
@@ -12,7 +13,6 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   buildConductorTask,
   computeDurableWorkspaceId,
-  normalizeRootCommits,
   detectAvailableHosts,
   freshestLaunchEnvelope,
   h2aReportsLiveConductor,
@@ -25,6 +25,7 @@ import {
   shouldLaunch,
   type ConductorLaunchRequest,
 } from "./conductor-launch.js";
+import { rootCommitsFromLog } from "./root-commits.js";
 
 const baseRequest = (
   over: Partial<ConductorLaunchRequest> = {},
@@ -364,14 +365,21 @@ describe("computeDurableWorkspaceId", () => {
   });
 });
 
-describe("normalizeRootCommits", () => {
-  it("collapses a mono-root repo to its single SHA", () => {
-    expect(normalizeRootCommits(["abc"])).toBe("abc");
-    expect(normalizeRootCommits([" abc \n"])).toBe("abc");
+describe("rootCommitsFromLog", () => {
+  type RootScenario = { rawLogOutput: string; effectiveRoots: string[]; worktreeName: string; expectedWorkspaceId: string };
+  // Same file as cluster-mesh: packages/cluster-mesh/tests/workstation/fixtures/rewritten-root-identity.json
+  const { scenarios } = JSON.parse(readFileSync(new URL("./fixtures/rewritten-root-identity.json", import.meta.url), "utf8")) as { scenarios: Record<string, RootScenario> };
+  it.each(Object.entries(scenarios))("%s", (_name, { rawLogOutput, effectiveRoots, worktreeName, expectedWorkspaceId }) => {
+    expect(rootCommitsFromLog(rawLogOutput)).toBe(effectiveRoots.join(","));
+    expect(computeDurableWorkspaceId(rootCommitsFromLog(rawLogOutput), worktreeName)).toBe(expectedWorkspaceId);
+  });
+  it("counts two roots with the same origin once, and reads Windows line ends", () => {
+    const [a, b, c] = ["a", "b", "c"].map((x) => x.repeat(40));
+    expect(rootCommitsFromLog(`${b} ${a}\r\n${c} ${a}\r\n`)).toBe(a);
   });
 
-  it("sorts ascending, de-dupes and drops blanks, joins with ','", () => {
-    expect(normalizeRootCommits(["c", "a", "b", "a", "  "])).toBe("a,b,c");
+  it("gives no root for an empty log", () => {
+    expect(rootCommitsFromLog("")).toBe("");
   });
 });
 

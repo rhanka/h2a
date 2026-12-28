@@ -27,6 +27,35 @@ export function computeDurableWorkspaceId(rootCommitSHA: string, worktreeRelPath
 }
 
 /**
+ * Git arguments that list the root commits of HEAD with their `Rewritten-From` trailer.
+ * A history rewrite records the previous id of each root commit there, so the workspace id survives it.
+ */
+export const ROOT_COMMITS_LOG_ARGS = [
+  'log',
+  '--no-show-signature',
+  '--no-color',
+  '--max-parents=0',
+  '--format=%H %(trailers:key=Rewritten-From,valueonly,separator=%x2C)',
+  'HEAD',
+]
+
+/**
+ * Root commits used for the workspace id, from the output of {@link ROOT_COMMITS_LOG_ARGS}:
+ * a rewritten root counts as its original one, then ids are de-duplicated, sorted and joined.
+ * Anything but exactly one full lower-case SHA-1 in the trailer is ignored.
+ */
+export function rootCommitsFromLog(log: string): string {
+  const roots = new Set<string>()
+  for (const line of log.split(/\r?\n/)) {
+    const [, commit, trailer] = /^([0-9a-f]{40}|[0-9a-f]{64}) ?(.*)$/.exec(line) ?? []
+    if (!commit) continue
+    const original = (trailer ?? '').trim()
+    roots.add(/^[0-9a-f]{40}$/.test(original) ? original : commit)
+  }
+  return [...roots].sort().join(',')
+}
+
+/**
  * Canonicalize a git-reported dir (relative-to-`cwd` or absolute) to a comparable absolute path. Falls
  * back to the lexically-resolved path when the dir cannot be realpath'd (it always exists for a live
  * repo, but staying total keeps the equality check from throwing on an exotic layout).
@@ -56,7 +85,8 @@ function git(cwd: string, args: string[]): string {
 /**
  * Resolve the durable workspace id for the repo containing `cwd`, doing the git I/O via execFileSync.
  *
- * rootCommitSHA = `git rev-list --max-parents=0 HEAD`; if a repo has MULTIPLE root commits (merged
+ * rootCommitSHA = the root commits of HEAD, a rewritten one counting as its original (`Rewritten-From`
+ * trailer); if a repo has MULTIPLE root commits (merged
  * unrelated histories / grafts) ALL of them are taken, sorted ASCENDING, and joined with ','.
  *
  * worktreeRelPath = '' for the MAIN worktree (detected when `--git-dir` equals `--git-common-dir`),
@@ -68,12 +98,8 @@ function git(cwd: string, args: string[]): string {
  */
 export function durableWorkspaceId(cwd: string): string | undefined {
   try {
-    const roots = git(cwd, ['rev-list', '--max-parents=0', 'HEAD'])
-      .split('\n')
-      .map((l) => l.trim())
-      .filter(Boolean)
-    if (roots.length === 0) return undefined
-    const rootCommitSHA = [...roots].sort().join(',')
+    const rootCommitSHA = rootCommitsFromLog(git(cwd, ROOT_COMMITS_LOG_ARGS))
+    if (!rootCommitSHA) return undefined
 
     const gitDir = git(cwd, ['rev-parse', '--git-dir'])
     const commonDir = git(cwd, ['rev-parse', '--git-common-dir'])
