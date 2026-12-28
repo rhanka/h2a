@@ -196,7 +196,9 @@ for (const rollback of [false, true]) {
     } else {
       const [reader] = registry.list();
       assert.ok(allowed());
-      writePresenceSuperseding(root, { ...reader, pid: provider, sessionId: "sess:second" });
+      const stat = fs.readFileSync(`/proc/${provider}/stat`, "utf8");
+      const startTime = Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19]);
+      writePresenceSuperseding(root, { ...reader, pid: provider, startTime, sessionId: "sess:second" });
       await registry.reassertPresenceAsync(id);
       assert.equal(registry.retainedInbox(), reader.instance);
       controller.abort();
