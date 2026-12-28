@@ -39,7 +39,7 @@ import {
 
 const MESH = "remote-test";
 const TENANT = "tenant-a";
-const ENDPOINT = "wss://remote.sent-tech.ca/trunk/v1";
+const ENDPOINT = "wss://remote.example.invalid/trunk/v1";
 
 class AsyncFakeClock {
   #now;
