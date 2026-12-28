@@ -121,6 +121,7 @@ import {
   createSessionView,
   isDefinitiveNativeTerminalAbsence,
   isStateRequestTimeout,
+  NativeTerminalSessionReplacedError,
   sessionExitCrashEntry,
   type NativeTerminalAttachClient,
 } from "./session-view.js";
@@ -313,7 +314,7 @@ export async function probeNativeSession(id: string, socketPath?: string, ensure
     ...(owner.state === "unknown" ? { reason: owner.reason } : { sockets: owner.sockets, reason: "ambiguous-owner" }) };
 }
 
-async function owningClient(parsed: Parsed, id: string, requireComplete = false): Promise<{ client: NativeTerminalClient; socketPath: string }> {
+async function owningClient(parsed: Parsed, id: string, requireComplete = false) {
   const owner = resolvePinnedOwner(id, await inventoryFor(parsed), parsed.flags.get("socket"), requireComplete);
   if (owner.state !== "found") throw new NativeOwnerError({ code: owner.state, id,
     ...(owner.state === "unknown" ? { reason: owner.reason } : {}),
@@ -2384,6 +2385,7 @@ export async function runAttach(
   runtime: NativeTerminalAttachRuntime = defaultAttachRuntime(socketPathFromEnv()),
   options: {
     takeover?: boolean;
+    expectedSession?: Pick<NativeTerminalSessionState, "generation" | "incarnation">;
     statusBar?: boolean | NativeAttachStatusBarOptions;
     rightPanel?: boolean | NativeAttachRightPanelOptions;
   } = {},
@@ -2627,7 +2629,7 @@ export async function runAttach(
   };
   runtime.onResize(resize);
 
-  const connectAndAcquire = (): Promise<NativeTerminalSessionState> =>
+  const connectAndAcquire = (expected = options.expectedSession): Promise<NativeTerminalSessionState> =>
     view.connectAndAcquire(
       () => runtime.connect(),
       () => {
@@ -2637,6 +2639,7 @@ export async function runAttach(
           void rightPanelRefresher?.maybeRefresh(true);
         }
       },
+      expected,
     );
 
   // Paint the existing scrollback once, then follow the stream.
@@ -2732,7 +2735,7 @@ export async function runAttach(
         for (;;) {
           if (view.detached) break;
           try {
-            const state = await connectAndAcquire();
+            const state = await connectAndAcquire(initial);
             const durationMs = Math.max(0, runtime.now() - disconnectStartedAt);
             view.interruptedAt = undefined;
             if (state.status === "exited") {
@@ -2761,6 +2764,14 @@ export async function runAttach(
             break;
           } catch (error) {
             const durationMs = Math.max(0, runtime.now() - disconnectStartedAt);
+            if (error instanceof NativeTerminalSessionReplacedError) {
+              view.purgePendingInput();
+              view.restoreBarForNotice();
+              stdout.write("\r\n[h2a] session replaced. Open a fresh attachment to continue.\r\n");
+              view.exitCode = 1;
+              view.terminalEnded = true;
+              break;
+            }
             if (error instanceof NativeTerminalRemoteError && error.message.includes("already has a controller")) {
               view.restoreBarForNotice();
               stdout.write(`\r\n[h2a] ${error.message}; attach detached\r\n`);
@@ -3667,7 +3678,10 @@ export async function runNativeTerminalOp(
       }
       owner.client.close();
       // Reconnects retain this owner for the entire interactive operation.
-      return runAttach(id, defaultAttachRuntime(owner.socketPath), { takeover: parsed.flags.get("takeover") === "true" });
+      return runAttach(id, defaultAttachRuntime(owner.socketPath), {
+        takeover: parsed.flags.get("takeover") === "true",
+        expectedSession: owner.session,
+      });
     }
     case "station": {
       // Internal entry of `h2a restore --station` (no new CLI verb).

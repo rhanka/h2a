@@ -741,7 +741,7 @@ describe("PANEL L1 Étape 2 — delegated names in bottom bar & F9-provenanced e
       const lease: NativeTerminalControllerLease = {
         role: "controller",
         id: "h2a-alpha",
-        generation: "g-l1",
+        generation: "gen-l1",
         incarnation: 1,
         controllerId: "ctrl-l1",
         epoch: 1,
@@ -785,7 +785,7 @@ describe("PANEL L1 Étape 2 — delegated names in bottom bar & F9-provenanced e
             pid: 4242,
             status: "running",
             exit: null,
-            generation: "g-l1",
+            generation: "gen-l1",
             incarnation: 1,
             controllerEpoch: 1,
             controlled: true,

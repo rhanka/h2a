@@ -38,6 +38,18 @@ export const ATTACH_PENDING_INPUT_MAX_BYTES = 64 * 1024;
 export const REMOTE_OBSERVER_BANNER =
   "remote control active — remote.sent-tech.ca — type to take back";
 
+type SessionIdentity = Pick<NativeTerminalSessionState, "generation" | "incarnation">;
+
+export function sameSessionIdentity(a: SessionIdentity, b: SessionIdentity): boolean {
+  return a.generation === b.generation && a.incarnation === b.incarnation;
+}
+
+export class NativeTerminalSessionReplacedError extends Error {
+  constructor(id: string) {
+    super(`terminal session was replaced: ${id}`);
+  }
+}
+
 /** The host answered "no such session", or its endpoint is provably gone. */
 export function isDefinitiveNativeTerminalAbsence(error: unknown): boolean {
   if (
@@ -1169,11 +1181,15 @@ export class NativeSessionView {
   async connectAndAcquire(
     connect: () => Promise<NativeTerminalAttachClient>,
     afterAcquire?: () => void,
+    expected?: SessionIdentity,
   ): Promise<NativeTerminalSessionState> {
     this.#afterAcquire = afterAcquire;
     const client = await connect();
     try {
       const state = await client.state(this.sessionId);
+      if (expected && !sameSessionIdentity(expected, state)) {
+        throw new NativeTerminalSessionReplacedError(this.sessionId);
+      }
       if (state.status === "exited") {
         client.close();
         return state;
@@ -1204,6 +1220,10 @@ export class NativeSessionView {
             tty: this.#tty,
           },
         );
+        if (!sameSessionIdentity(state, lease)) {
+          await client.releaseController(lease).catch(() => {});
+          throw new NativeTerminalSessionReplacedError(this.sessionId);
+        }
         // A reconnect must never take the terminal back from a newer attach.
         this.takeoverPending = false;
         this.wasObservingBeforeReconnect = false;
@@ -1224,6 +1244,9 @@ export class NativeSessionView {
           acquireError.message.includes("already has a controller")
         ) {
           const reread = await client.state(this.sessionId);
+          if (!sameSessionIdentity(state, reread)) {
+            throw new NativeTerminalSessionReplacedError(this.sessionId);
+          }
           if (
             reread.status === "running" &&
             reread.stopSignal === null &&

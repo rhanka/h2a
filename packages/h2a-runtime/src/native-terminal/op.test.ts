@@ -108,7 +108,7 @@ describe("native terminal attach recovery", () => {
     let seq = 0;
     const chunks = ["\x1b[?1004h", NATIVE_TERMINAL_RESET_MARKER.slice(0, 5),
       NATIVE_TERMINAL_RESET_MARKER.slice(5) + "prompt"];
-    const lease = { role: "controller", id: "h2a-alpha", generation: "g", incarnation: "i", controllerId: "test", epoch: 1 } as const;
+    const lease = { role: "controller", id: "h2a-alpha", generation: running().generation, incarnation: running().incarnation, controllerId: "test", epoch: 1 } as const;
     const client: AttachClient = {
       async acquireController() { return lease; },
       async releaseController() { return { controlled: false, controllerEpoch: 1 }; },
@@ -347,6 +347,50 @@ describe("native terminal attach recovery", () => {
     },
   );
 
+  it.each(["before state", "before acquire"])("discards reconnect input when the session is replaced %s", async (when) => {
+    const stdin = new FakeInput();
+    const original = running();
+    const replacement = { ...original, incarnation: "replacement" };
+    const acquire = vi.fn(async () => ({
+      role: "controller" as const, id: original.id, generation: replacement.generation,
+      incarnation: replacement.incarnation, controllerId: "attach", epoch: 1,
+    }));
+    const release = vi.fn(async () => ({ ...replacement, controlled: false, controllerEpoch: 2 }));
+    const write = vi.fn(async () => {});
+    const successor: AttachClient = {
+      state: async () => when === "before state" ? replacement : original,
+      acquireController: acquire,
+      releaseController: release,
+      readOutput: async () => {
+        stdin.emit("data", Buffer.from([0x1c]));
+        return replay(1, "");
+      },
+      write, resize: async () => {}, close: vi.fn(),
+    };
+    const connect = vi.fn()
+      .mockResolvedValueOnce({
+        ...successor,
+        state: async () => original,
+        acquireController: async () => ({ ...await acquire(), incarnation: original.incarnation }),
+        readOutput: async () => { throw new Error("connection lost"); },
+      })
+      .mockImplementationOnce(async () => {
+        acquire.mockClear();
+        stdin.emit("data", Buffer.from("keys for the original session"));
+        return successor;
+      });
+    const code = await runAttach(original.id, {
+      connect, stdin: stdin as unknown as NodeJS.ReadStream,
+      stdout: new FakeOutput() as unknown as NodeJS.WriteStream,
+      now: () => 0, delay: async () => {}, onResize: () => {}, offResize: () => {},
+    }, { statusBar: false, rightPanel: false });
+    expect(code).toBe(1);
+    expect(connect).toHaveBeenCalledTimes(2);
+    expect(write).not.toHaveBeenCalled();
+    expect(acquire).toHaveBeenCalledTimes(when === "before state" ? 0 : 1);
+    expect(release).toHaveBeenCalledTimes(when === "before state" ? 0 : 1);
+  });
+
   it("keeps the socket alive and stdout clean when the host stalls 6s on state while readOutput is healthy", async () => {
     const stdin = new FakeInput();
     const stdout = new FakeOutput();
@@ -515,7 +559,7 @@ describe("native terminal attach recovery", () => {
       role: "controller",
       id: "h2a-alpha",
       generation: "generation-1",
-      incarnation: "incarnation-1",
+      incarnation: running().incarnation,
       controllerId: "dead-host-controller",
       epoch: 1,
     };
@@ -751,8 +795,8 @@ describe("native attach status bar (cran 2)", () => {
     const lease: NativeTerminalControllerLease = {
       role: "controller",
       id: "h2a-alpha",
-      generation: "g-1",
-      incarnation: 1,
+      generation: running().generation,
+      incarnation: running().incarnation,
       controllerId: "ctrl-1",
       epoch: 1,
     };
@@ -850,8 +894,8 @@ describe("native attach status bar (cran 2)", () => {
     const lease: NativeTerminalControllerLease = {
       role: "controller",
       id: "h2a-alpha",
-      generation: "g-1",
-      incarnation: 1,
+      generation: running().generation,
+      incarnation: running().incarnation,
       controllerId: "ctrl-1",
       epoch: 1,
     };
@@ -916,8 +960,8 @@ describe("native attach status bar (cran 2)", () => {
     const lease: NativeTerminalControllerLease = {
       role: "controller",
       id: "h2a-alpha",
-      generation: "g-1",
-      incarnation: 1,
+      generation: running().generation,
+      incarnation: running().incarnation,
       controllerId: "ctrl-1",
       epoch: 1,
     };
@@ -1018,7 +1062,7 @@ describe("native attach status bar (cran 2)", () => {
     {
       let reads = 0;
       const lease: NativeTerminalControllerLease = {
-        role: "controller", id: "h2a-bare", generation: "g", incarnation: 1, controllerId: "c", epoch: 1,
+        role: "controller", id: "h2a-bare", generation: running().generation, incarnation: running().incarnation, controllerId: "c", epoch: 1,
       };
       const client: AttachClient = {
         async acquireController() { return lease; },
@@ -1245,8 +1289,8 @@ describe("native attach status bar (cran 2)", () => {
       const lease: NativeTerminalControllerLease = {
         role: "controller",
         id: "h2a-alpha",
-        generation: "g-1",
-        incarnation: 1,
+        generation: running().generation,
+        incarnation: running().incarnation,
         controllerId: `ctrl-${conn}`,
         epoch: conn,
       };
@@ -2160,8 +2204,8 @@ describe("native attach right panel (L0)", () => {
     const lease: NativeTerminalControllerLease = {
       role: "controller",
       id: "h2a-alpha",
-      generation: "g-1",
-      incarnation: 1,
+      generation: running().generation,
+      incarnation: running().incarnation,
       controllerId: "ctrl-1",
       epoch: 1,
     };
@@ -2244,8 +2288,8 @@ describe("native attach right panel (L0)", () => {
     const lease: NativeTerminalControllerLease = {
       role: "controller",
       id: "h2a-alpha",
-      generation: "g-1",
-      incarnation: 1,
+      generation: running().generation,
+      incarnation: running().incarnation,
       controllerId: "ctrl-1",
       epoch: 1,
     };
@@ -2511,8 +2555,8 @@ describe("native attach right panel (L0)", () => {
     const lease: NativeTerminalControllerLease = {
       role: "controller",
       id: "h2a-alpha",
-      generation: "g-1",
-      incarnation: 1,
+      generation: running().generation,
+      incarnation: running().incarnation,
       controllerId: "ctrl-1",
       epoch: 1,
     };
@@ -2613,8 +2657,8 @@ describe("native attach right panel (L0)", () => {
     const lease: NativeTerminalControllerLease = {
       role: "controller",
       id: "h2a-alpha",
-      generation: "g-1",
-      incarnation: 1,
+      generation: running().generation,
+      incarnation: running().incarnation,
       controllerId: "ctrl-1",
       epoch: 1,
     };
@@ -2752,8 +2796,8 @@ describe("native attach right panel (L0)", () => {
     const lease: NativeTerminalControllerLease = {
       role: "controller",
       id: "h2a-alpha",
-      generation: "g-1",
-      incarnation: 1,
+      generation: running().generation,
+      incarnation: running().incarnation,
       controllerId: "ctrl-1",
       epoch: 1,
     };

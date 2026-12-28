@@ -400,7 +400,7 @@ describe("S0 Step 2 — re-entrant session views A/B without closure on an initi
         return replay(id, 1, "");
       },
       async state(sessionId) {
-        return running(sessionId, true);
+        return { ...running(sessionId, true), generation: `gen-${id}` };
       },
       async write(_lease, data) {
         writes.push(data);
