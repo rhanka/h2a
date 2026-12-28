@@ -7,6 +7,7 @@ import type {
   NativeTerminalControllerOptions,
   NativeTerminalControllerState,
   NativeTerminalCreateOptions,
+  NativeTerminalHost,
   NativeTerminalHistoryPage,
   NativeTerminalObserverAttachment,
   NativeTerminalScreenSnapshot,
@@ -262,6 +263,10 @@ export class NativeTerminalClient {
 
   async write(lease: NativeTerminalControllerLease, data: string): Promise<void> {
     await this.#request("write", { lease, data });
+  }
+
+  writeIfSeq(lease: NativeTerminalControllerLease, expectedSeq: number, data: string): Promise<ReturnType<NativeTerminalHost["writeIfSeq"]>> {
+    return this.#request("write-if-seq", { lease, expectedSeq, data }) as Promise<ReturnType<NativeTerminalHost["writeIfSeq"]>>;
   }
 
   async resize(lease: NativeTerminalControllerLease, cols: number, rows: number): Promise<void> {
