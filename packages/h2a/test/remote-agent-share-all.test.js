@@ -51,6 +51,13 @@ test("on --all --confirm on --live-chat calls the verb once, without a session",
   assert.deepEqual([r.code, r.out, r.err], [0, `${SHARED}\n`, ""]);
 });
 
+test("on --all without --confirm prints the list the verb returns and exits 0", async t => {
+  const message = "34 sessions would be shared.\nNothing changed.";
+  const r = await run(t, "on", ["--all"], { ok: true, verb: "on", all: true, message });
+  assert.deepEqual(r.calls, [["on", { ...r.base, liveChat: false, all: true }]]);
+  assert.deepEqual([r.code, r.out, r.err], [0, `${message}\n`, ""]);
+});
+
 test("off --all calls the verb once, without a session", async t => {
   const message = "Stopped sharing 34 sessions.";
   const r = await run(t, "off", ["--all"], { ok: true, verb: "off", all: true, enforcement: "committed", message });
