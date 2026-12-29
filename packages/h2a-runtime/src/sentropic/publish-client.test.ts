@@ -38,21 +38,26 @@ import { inspect } from "node:util";
 import { Command } from "commander";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { DamagedAuthFileError, authFilePath, readAuth, serverKey, writeAuth } from "./auth-token.js";
-import { type SentropicCliDeps } from "./cli.js";
-import { registerClusterCommand } from "./cluster-registry.js";
-import { pkceChallengeS256 } from "./enroll-flow.js";
-import { openMcpSession } from "./mcp-client.js";
-import { discoverAuthorizationServer, startLoopbackReceiver } from "./oauth-pkce.js";
 import {
+  DamagedAuthFileError,
+  authFilePath,
+  readAuth,
+  serverKey,
+  writeAuth,
+  pkceChallengeS256,
   SENTROPIC_ENVIRONMENTS,
   assertDeclaredResourceServer,
   parseSentropicUserConfig,
   requireClientId,
   resolvePublishConfig,
   type SentropicPublishConfig,
-} from "./publish-config.js";
-import { SentropicWorkspaceAccessError, publicErrorMessage } from "./publish-errors.js";
+  SentropicWorkspaceAccessError,
+  publicErrorMessage,
+} from "@sentropic/cluster-mesh/workstation/enrolment-client";
+import { type SentropicCliDeps } from "./cli.js";
+import { registerClusterCommand } from "./cluster-registry.js";
+import { openMcpSession } from "./mcp-client.js";
+import { discoverAuthorizationServer, startLoopbackReceiver } from "./oauth-pkce.js";
 import { bindingFilePath, bindingsDir, readBinding, writeBinding } from "./workspace-binding.js";
 
 const SENTINEL = "zzSENTINELzz";

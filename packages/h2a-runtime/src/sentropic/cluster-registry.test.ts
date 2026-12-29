@@ -7,9 +7,14 @@ import { Command } from "commander";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { LOCK_STALE_MS } from "../file-lock.js";
-import { readAuth, writeAuth } from "./auth-token.js";
+import {
+  readAuth,
+  writeAuth,
+  requireClientId,
+  resolvePublishConfig,
+  SENTROPIC_ENVIRONMENTS,
+} from "@sentropic/cluster-mesh/workstation/enrolment-client";
 import { loadClusterRegistry, registerClusterCommand, resolveClusterDestination, type ClusterRecord, type ClusterRegistry } from "./cluster-registry.js";
-import { requireClientId, resolvePublishConfig, SENTROPIC_ENVIRONMENTS } from "./publish-config.js";
 import { registerRemovedSentropicCommand } from "./cli.js";
 import { readBinding, writeBinding } from "./workspace-binding.js";
 

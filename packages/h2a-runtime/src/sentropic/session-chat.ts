@@ -1,6 +1,11 @@
 import { EventSourceParserStream } from "eventsource-parser/stream";
-import { isExpired, readAuth } from "./auth-token.js";
-import { assertDeclaredResourceServer, configAuthScope, resolvePublishConfig } from "./publish-config.js";
+import {
+  isExpired,
+  readAuth,
+  assertDeclaredResourceServer,
+  configAuthScope,
+  resolvePublishConfig,
+} from "@sentropic/cluster-mesh/workstation/enrolment-client";
 import { readBinding, resolveLocalWorkspaceId } from "./workspace-binding.js";
 import { postSessionTurn, sessionTurnPaths, sessionTurnPayloadDigest, type SessionTurnAddress, type SessionTurnEvent, type SessionTurnReceipt, type SessionTurnRefusal, type SessionTurnResume, type SessionTurnSubmit } from "./session-turn-wire.js";
 

@@ -46,9 +46,10 @@ import {
   resolvePublishConfig,
   type ResolvePublishConfigOptions,
   type SentropicPublishConfig,
-} from "./publish-config.js";
-import { SentropicPublishError, publicErrorMessage } from "./publish-errors.js";
-import { REFRESH_LOCK_WAIT_MS } from "./refresh-lock.js";
+  SentropicPublishError,
+  publicErrorMessage,
+  REFRESH_LOCK_WAIT_MS,
+} from "@sentropic/cluster-mesh/workstation/enrolment-client";
 import { chooseRemoteCluster, type RemoteProfileCandidate } from "./remote-chooser.js";
 import { resolveLocalWorkspaceId } from "./workspace-binding.js";
 

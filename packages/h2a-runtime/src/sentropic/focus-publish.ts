@@ -8,9 +8,12 @@ import { homedir } from "node:os";
 
 import type { FetchLike } from "./oauth-pkce.js";
 import { preparePublishSession, type PublishRuntime } from "./publish-client.js";
-import { resolvePublishConfig } from "./publish-config.js";
-import { SentropicPublishError, safeErrorCode } from "./publish-errors.js";
-import { REFRESH_LOCK_WAIT_MS } from "./refresh-lock.js";
+import {
+  resolvePublishConfig,
+  SentropicPublishError,
+  safeErrorCode,
+  REFRESH_LOCK_WAIT_MS,
+} from "@sentropic/cluster-mesh/workstation/enrolment-client";
 import { resolveLocalWorkspaceId } from "./workspace-binding.js";
 
 export interface FocusPublishRequest {

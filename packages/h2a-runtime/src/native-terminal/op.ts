@@ -75,7 +75,7 @@ import { defaultNativeTerminalSocketPath, knownNativeTerminalSocketPaths,
   inspectPrivateNativeTerminalSocket, sameNativeTerminalSocket } from "./socket-path.js";
 import { collectNativeInventory, publicationContenderObserved, readNativeTerminalSuccessor, resolveNativeOwner, type NativeInventory } from "./fleet.js";
 import { renderTerminalLastLine, renderTerminalScreen } from "./screen.js";
-import { detectComposerDraft } from "../composer-draft.js";
+import { detectComposerDraft } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/composer-draft";
 import { copyWithLocalTools, readPrimaryWithLocalTools } from "./clipboard.js";
 import { openLinkTarget } from "./link-opener.js";
 import {

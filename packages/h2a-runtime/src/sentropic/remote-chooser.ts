@@ -11,7 +11,7 @@
  * for Sentropic production. `h2a cluster login --preprod <clusterId>` uses it as the only path to a preprod target
  * (publish-config.ts has no built-in preprod); rows 03 and 04 wire the menu.
  */
-import { SentropicPublishError } from "./publish-errors.js";
+import { SentropicPublishError } from "@sentropic/cluster-mesh/workstation/enrolment-client";
 import { verifyRemoteProfile, type RemoteClientProfile, type RemoteProfileTrust } from "./remote-profile.js";
 
 export interface RemoteProfileCandidate {

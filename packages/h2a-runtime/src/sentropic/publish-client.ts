@@ -34,8 +34,22 @@ import {
   updateAuth,
   writeAuth,
   type SentropicAuthToken,
-} from "./auth-token.js";
-import { buildAuthorizeRequest, pkceS256, randomState } from "./enroll-flow.js";
+  buildAuthorizeRequest,
+  pkceS256,
+  randomState,
+  assertDeclaredResourceServer,
+  assertSafeEndpoint,
+  configAuthScope,
+  requireClientId,
+  type SentropicPublishConfig,
+  SentropicLoginRequiredError,
+  SentropicPublishError,
+  SentropicWorkspaceAccessError,
+  publicErrorMessage,
+  safeErrorCode,
+  REFRESH_LOCK_BUSY,
+  withRefreshLock,
+} from "@sentropic/cluster-mesh/workstation/enrolment-client";
 import {
   HOST_TOOLS,
   JSONRPC_INTERNAL_ERROR,
@@ -59,21 +73,6 @@ import {
   validateIdToken,
   type FetchLike,
 } from "./oauth-pkce.js";
-import {
-  assertDeclaredResourceServer,
-  assertSafeEndpoint,
-  configAuthScope,
-  requireClientId,
-  type SentropicPublishConfig,
-} from "./publish-config.js";
-import {
-  SentropicLoginRequiredError,
-  SentropicPublishError,
-  SentropicWorkspaceAccessError,
-  publicErrorMessage,
-  safeErrorCode,
-} from "./publish-errors.js";
-import { REFRESH_LOCK_BUSY, withRefreshLock } from "./refresh-lock.js";
 import {
   assertSentropicWorkspaceId,
   isSentropicWorkspaceId,
