@@ -167,6 +167,50 @@ function runChildScript(root: string, codeBody: string, args: string[] = []) {
 }
 
 describeWithFixtures("live-key-fence Linux safety, monotonic fencing, and cross-process loan draining", () => {
+  it("does not mistake a replacement by another process for tampering", async () => {
+    const base = mkdtempSync(join(FIXTURE_ROOT!, "replaced-"));
+    roots.push(base);
+    const keys = join(base, "keys");
+    mkdirSync(keys, { mode: 0o700 });
+    chmodSync(keys, 0o700);
+    const pinned = openPinnedCustodyRoot(keys, process.getuid!());
+    for (const name of ["fence.json", "sample.key"]) writeFileSync(join(keys, name), "fixture", { mode: 0o600 });
+    // The same calls as atomicWriteFile, without its fsync: replacements follow each other as fast as they can.
+    const writer = spawn(process.execPath, ["-e", `
+      const fs = require("node:fs"), dir = process.argv[1], end = Date.now() + 1500;
+      for (let n = 0; Date.now() < end; n++) for (const name of ["fence.json", "sample.key"]) {
+        const path = dir + "/" + name;
+        fs.writeFileSync(path + "." + n + ".tmp", "fixture", { mode: 0o600 });
+        if (name === "sample.key") fs.linkSync(path, path + "." + n + ".retiring");
+        fs.renameSync(path + "." + n + ".tmp", path);
+        if (name === "sample.key") fs.unlinkSync(path + "." + n + ".retiring");
+        if (n === 0) process.stdout.write("started");
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1);
+      }`, keys], { stdio: ["ignore", "pipe", "inherit"] });
+    const exited = new Promise<number | null>((done) => { writer.once("exit", done); });
+    await new Promise((started) => { writer.stdout.once("data", started); });
+    const seen = new Set<string>();
+    while (writer.exitCode === null) {
+      for (let i = 0; i < 100; i += 1) {
+        for (const name of ["fence.json", "sample.key"]) seen.add(pinned.readVerifiedFile(name).kind);
+        try { pinned.verifyEntries({ allowRetiringHardlink: true }); } catch (error) { seen.add(String(error)); }
+      }
+      await new Promise((turn) => { setImmediate(turn); });
+    }
+    expect(await exited).toBe(0);
+    expect([...seen]).toEqual(["ok"]);
+
+    // A link count that stays wrong is still tampering.
+    for (const name of ["fence.json", "sample.key"]) {
+      const outside = join(base, `outside-${name}`);
+      linkSync(join(keys, name), outside);
+      expect(pinned.readVerifiedFile(name)).toEqual({ kind: "insecure" });
+      expect(() => pinned.verifyEntries({ allowRetiringHardlink: true })).toThrow(LiveKeyCustodyError);
+      rmSync(outside);
+      expect(pinned.readVerifiedFile(name).kind).toBe("ok");
+    }
+  }, 20_000);
+
   it("resolves a fixture root from the sandbox's attested root", () => {
     // Not a CI fail-fast but a required case: the gate's execution proof tolerates no
     // unrecorded skip, so a box that cannot host the point-A proofs must say so in the

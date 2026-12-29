@@ -500,6 +500,8 @@ function assertExactDirMode(stat: Stats, uid: number): void {
   }
 }
 
+const REPLACED_RETRIES = 8;
+
 function assertExactFileMode(stat: Stats, uid: number, allowNlink2 = false): void {
   const maxLinks = allowNlink2 ? 2 : 1;
   if (!stat.isFile() || stat.uid !== uid || (stat.mode & 0o7777) !== 0o600 || stat.nlink < 1 || stat.nlink > maxLinks) {
@@ -666,6 +668,14 @@ export function openPinnedCustodyRoot(
   };
 
   const verifyEntries = (verifyOptions?: { readonly allowRetiringHardlink?: boolean }): void => {
+    for (let left = REPLACED_RETRIES; !entryLinksMatch(verifyOptions); left -= 1) {
+      if (left === 0) throw new LiveKeyCustodyError("insecure_root");
+      sleepSync(1);
+    }
+  };
+
+  /** One full scan. False only for a link count without its pair; every other defect throws at once. */
+  const entryLinksMatch = (verifyOptions?: { readonly allowRetiringHardlink?: boolean }): boolean =>
     withDirFd((dirFd, at) => {
       const names = readdirSync(`/proc/self/fd/${dirFd}`);
       const retiringInodes = new Set<string>();
@@ -703,10 +713,10 @@ export function openPinnedCustodyRoot(
         ) {
           continue;
         }
-        throw new LiveKeyCustodyError("insecure_root");
+        return false;
       }
+      return true;
     });
-  };
 
   const hasMatchingRetiringLink = (dirFd: number, at: (name: string) => string, targetStat: Stats): boolean => {
     for (const entry of readdirSync(`/proc/self/fd/${dirFd}`)) {
@@ -724,9 +734,19 @@ export function openPinnedCustodyRoot(
     return false;
   };
 
-  const readVerifiedFile = (
-    name: string,
-  ): { readonly kind: "ok"; readonly bytes: Buffer } | { readonly kind: "absent" } | { readonly kind: "insecure" } | { readonly kind: "corrupt" } => {
+  type VerifiedRead = ReturnType<PinnedCustodyRoot["readVerifiedFile"]>;
+  // A replacement by another process changes link counts between two calls of a reader.
+  // Read again from the name, a bounded number of times; a count that stays wrong is still refused.
+  const readVerifiedFile = (name: string): VerifiedRead => {
+    for (let left = REPLACED_RETRIES; ; left -= 1) {
+      const read = readVerifiedFileOnce(name);
+      if (read.kind !== "links") return read;
+      if (left === 0) return { kind: "insecure" };
+      sleepSync(1);
+    }
+  };
+
+  const readVerifiedFileOnce = (name: string): VerifiedRead | { readonly kind: "links" } => {
     try {
       return withDirFd((dirFd, at) => {
         let fd: number;
@@ -747,7 +767,7 @@ export function openPinnedCustodyRoot(
             // During an atomic key replacement between linkSync(key, retiring) and renameSync(tmp, key),
             // a live `.key` file legitimately has nlink===2 with a matching `.retiring` inside this 0700 root.
             if (!(st.nlink === 2 && name.endsWith(KEY_FILE_SUFFIX) && hasMatchingRetiringLink(dirFd, at, st))) {
-              return { kind: "insecure" } as const;
+              return { kind: "links" } as const;
             }
           }
           return { kind: "ok", bytes: readFileSync(fd) } as const;
