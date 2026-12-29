@@ -95,6 +95,8 @@ exec "${process.execPath}" --import "${helper("native-wake-observer")}" "${bin}"
   host.stderr.on("data", chunk => { errors += chunk; });
   let client;
   t.after(async () => {
+    // A barrier that expired says nothing by itself: show what the reader wrote.
+    if (phases.some(entry => entry.includes("!="))) t.diagnostic("reader.log: " + read("reader.log").slice(-2_000));
     t.diagnostic("phase ms: " + phases.splice(0).join(" "));
     client?.close();
     // Pin-before-SIGTERM, stop from privatePins, then remove: see the helper
@@ -171,8 +173,9 @@ exec "${process.execPath}" --import "${helper("native-wake-observer")}" "${bin}"
     } finally { if (Date.now() - started >= 50) phase("sole", started); }
   };
   const open = async role => {
-    // The identity worker has its own 20s activation deadline.
-    const row = JSON.parse(await until(role + " open", () => read(role + ".open"), 25_000));
+    // An identity worker that stalls at startup is replaced after 20 s, within
+    // 40 s in all: a shorter barrier would expire before the product recovers.
+    const row = JSON.parse(await until(role + " open", () => read(role + ".open"), 45_000));
     if (role === "reader") await wait("reader.arms");
     else assert.equal(await until("signer", () => read("signer")), row.instance);
     if (role === "reader" || !stock || mode === "companion") await sole(row.sessionId);

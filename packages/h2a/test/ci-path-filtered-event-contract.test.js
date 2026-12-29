@@ -233,7 +233,7 @@ function runShell(script, env) {
   const outFile = join(SCRATCH, 'GITHUB_OUTPUT');
   writeFileSync(outFile, '');
   const out = spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', script],
-    { env: { ...env, PATH: process.env.PATH, GITHUB_OUTPUT: outFile }, encoding: 'utf8' });
+    { cwd: resolve(HERE, '..', '..', '..'), env: { ...env, PATH: process.env.PATH, GITHUB_OUTPUT: outFile }, encoding: 'utf8' });
   const outputs = Object.fromEntries(readFileSync(outFile, 'utf8').split('\n').filter((l) => l.includes('='))
     .map((l) => [l.slice(0, l.indexOf('=')), l.slice(l.indexOf('=') + 1)]));
   return { status: out.status, outputs };
@@ -504,11 +504,13 @@ function assertC2bContract(name, source) {
     const push = wf.jobs['build-and-push'];
     assert.equal(push.if, "startsWith(github.ref, 'refs/tags/v')");
     const build = push.steps.find((s) => s.name === 'Build and push').with;
-    assert.equal(build.tags, '${{ steps.tags.outputs.image }}:${{ steps.tags.outputs.version }}\n${{ steps.tags.outputs.image }}:latest\n');
+    assert.equal(build.tags, '${{ steps.tags.outputs.tags }}');
     assert.equal(build.push, "${{ startsWith(github.ref, 'refs/tags/v') }}");
     assert.equal(build.platforms, 'linux/amd64,linux/arm64');
     const tags = runShell(push.steps.find((s) => s.id === 'tags').run.replace('${{ github.repository }}', 'Example-Org/H2A'), { GITHUB_REF: 'refs/tags/v1.2.3' });
-    assert.deepEqual(tags.outputs, { image: 'ghcr.io/example-org/h2a-cli', version: '1.2.3', ref: 'v1.2.3' }, 'docker tags');
+    assert.equal(tags.status, 0, 'docker tags step');
+    assert.deepEqual(tags.outputs, { image: 'ghcr.io/example-org/h2a-cli', version: '1.2.3', ref: 'v1.2.3',
+      tags: 'ghcr.io/example-org/h2a-cli:1.2.3,ghcr.io/example-org/h2a-cli:latest' }, 'docker tags');
   } else {
     // A workflow_call from release.yml carries the caller's tag-push event.
     const calls = spec.releaseCaller ? [{ event_name: 'push', ref: 'refs/tags/v1.2.3', run_id: '8004', event: {}, inputs: { ref: 'd'.repeat(40) } }] : [];
@@ -570,7 +572,7 @@ test('C2b negative controls: each loosening or tightening of the event contract 
     ['docker.yml', 'shared ref group on PRs', (s) => s.replace(/  group: \$\{\{.*\n/, '  group: docker-${{ github.ref }}\n')],
     ['docker.yml', 'job-level group again', (s) => s.replace('    runs-on: ubuntu-24.04\n    timeout-minutes: 30\n', '    concurrency: {group: "docker-${{ github.ref }}", cancel-in-progress: true}\n    runs-on: ubuntu-24.04\n    timeout-minutes: 30\n')],
     ['native-namespace-qualification.yml', 'group an ungrouped workflow', (s) => s.replace('jobs:\n', 'concurrency:\n  group: x-${{ github.ref }}\n  cancel-in-progress: false\njobs:\n')],
-    ['docker.yml', 'change the image tags', (s) => s.replace(':latest\n', ':edge\n')],
+    ['docker.yml', 'change the image tags', (s) => s.replace('$image:latest', '$image:edge')],
     ['docker.yml', 'escalate permissions', (s) => s.replace('  packages: write', '  packages: write\n  pull-requests: write')],
     ['docker.yml', 'switch to pull_request_target', (s) => s.replace('  pull_request:\n', '  pull_request_target:\n')],
     // The 37a38b48e shape: no entry group, a job-level ref group under the gate.
