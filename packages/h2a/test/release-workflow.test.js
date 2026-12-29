@@ -25,6 +25,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import YAML from "yaml";
 
+import { candidateTag, packageVersionsFor } from "../../../scripts/release-candidate.mjs";
 import { releaseContractFailures } from "../../../scripts/release-workflow-contract.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -767,14 +768,19 @@ test('post-publish smoke waits for exact registry visibility, packument, and tar
 });
 
 test("a held candidate never takes the next dist-tag", () => {
-  const steps = job("publish").steps.filter((step) => /tagArgs="--tag hold"/.test(String(step.run ?? "")));
-  assert.equal(steps.length, 4, "track, h2a-runtime, h2a and h2a-cli carry the hold rule");
-  for (const step of steps) {
-    const run = String(step.run);
-    const rules = run.slice(run.indexOf('if [[ "$v" == *-rc.* ]]'), run.search(/^ *(# SPEC|\(cd dist-tarballs)/m));
-    const tagFor = (v) => execFileSync("bash", ["-euo", "pipefail", "-c", `v="$1"; tagArgs=""\n${rules}\nprintf %s "$tagArgs"`, "bash", v], { encoding: "utf8" });
-    assert.equal(tagFor("0.98.13-rc.29"), "--tag hold");
-    assert.equal(tagFor("0.98.13-rc.28"), "--tag next");
-    assert.equal(tagFor("0.98.13-rc.30"), "--tag next");
+  const steps = job("publish").steps, base = (name) => JSON.parse(readFileSync(new URL(`../../${name}/package.json`, import.meta.url), "utf8")).version.split("-")[0];
+  const bash = (script, value) => execFileSync("bash", ["-euo", "pipefail", "-c", script, "bash", value], { encoding: "utf8" });
+  for (const [version, tag] of [["0.98.13-rc.28", "next"], ["0.98.13-rc.29", "hold"], ["0.98.13-rc.30", "next"]]) {
+    assert.equal(candidateTag(version), tag, "the attestation reads the same tag");
+    const packages = Object.entries(packageVersionsFor(version, base("focus"), base("cli")));
+    assert.equal(packages.length, 6);
+    for (const [name, packageVersion] of packages) {
+      const run = String(steps.find((step) => step.name?.startsWith(`Publish ${name} `)).run);
+      const rules = run.slice(run.indexOf('[[ "$v" == *-rc.* ]]') - (name === "@sentropic/cli" ? 0 : 3), run.search(/^ *(# SPEC|\(cd dist-tarballs)/m));
+      assert.equal(bash(`v="$1"; tagArgs=""\n${rules}\nprintf %s "$tagArgs"`, packageVersion), `--tag ${tag}`, `${name}@${packageVersion}`);
+    }
+    const smoke = String(steps.find((step) => step.id === "post-publish-smoke").run);
+    const from = smoke.indexOf('rcTag="next"'), rule = smoke.slice(from, smoke.indexOf("\nif", smoke.indexOf("\n", from) + 1));
+    assert.equal(bash(`RELEASE_VERSION="$1"\n${rule}\nprintf %s "$rcTag"`, version), tag);
   }
 });

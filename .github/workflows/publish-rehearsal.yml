@@ -312,6 +312,10 @@ jobs:
           if [[ "$v" == *-rc.* ]]; then
             tagArgs="--tag next"
           fi
+          # Held version: published, but never offered through `next`.
+          if [[ "$v" == "0.6.2-rc.29" ]]; then
+            tagArgs="--tag hold"
+          fi
           (cd dist-tarballs && sha256sum --check --strict sha256sums.txt)
           if ! npm publish "./dist-tarballs/sentropic-focus-${v}.tgz" --access public --provenance $tagArgs --dry-run; then
             echo "::error::@sentropic/focus@$v: npm publish failed (not published)." >&2
@@ -328,6 +332,10 @@ jobs:
           latest="$(npm view "@sentropic/cli" dist-tags.latest 2>/dev/null || true)"
           if [ -n "$latest" ] && [ "$v" != "$latest" ] && [ "$(printf '%s\n%s\n' "$v" "$latest" | sort -V | head -n1)" = "$v" ]; then tagArgs="--tag backfill"; fi
           [[ "$v" == *-rc.* ]] && tagArgs="--tag next"
+          # Held version: published, but never offered through `next`.
+          if [[ "$v" == "0.6.0-rc.29" ]]; then
+            tagArgs="--tag hold"
+          fi
           (cd dist-tarballs && sha256sum --check --strict sha256sums.txt)
           if ! npm publish "./dist-tarballs/sentropic-cli-${v}.tgz" --access public --provenance $tagArgs --dry-run; then
             echo "::error::@sentropic/cli@$v: npm publish failed." >&2; exit 1
