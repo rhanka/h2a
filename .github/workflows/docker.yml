@@ -113,6 +113,11 @@ jobs:
           echo "image=$image" >> "$GITHUB_OUTPUT"
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "ref=$tag" >> "$GITHUB_OUTPUT"
+          # A held version gets its own tag only; `latest` keeps the previous one.
+          channel="$(node --input-type=module -e 'import { candidateTag } from "./scripts/release-candidate.mjs"; console.log(candidateTag(process.argv[1]))' "$version")"
+          tags="$image:$version"
+          if [ "$channel" != hold ]; then tags="$tags,$image:latest"; fi
+          echo "tags=$tags" >> "$GITHUB_OUTPUT"
 
       - name: Build and push
         uses: docker/build-push-action@v6
@@ -120,8 +125,6 @@ jobs:
           context: .
           platforms: linux/amd64,linux/arm64
           push: ${{ startsWith(github.ref, 'refs/tags/v') }}
-          tags: |
-            ${{ steps.tags.outputs.image }}:${{ steps.tags.outputs.version }}
-            ${{ steps.tags.outputs.image }}:latest
+          tags: ${{ steps.tags.outputs.tags }}
           provenance: true
           sbom: true

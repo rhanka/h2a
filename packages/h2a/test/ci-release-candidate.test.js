@@ -3,6 +3,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, write
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import test from "node:test";
 import YAML from "yaml";
 
@@ -57,3 +58,26 @@ test("should build the native namespace candidate in workspace dependency order"
   assert.ok(build >= 0 && build < qualify, "the normal workspace build must precede native qualification");
   assert.equal(steps[build].if, undefined);
 });
+
+for (const [version, expected] of [
+  ["0.98.13-rc.28", ["ghcr.io/rhanka/h2a-cli:0.98.13-rc.28", "ghcr.io/rhanka/h2a-cli:latest"]],
+  ["0.98.13", ["ghcr.io/rhanka/h2a-cli:0.98.13", "ghcr.io/rhanka/h2a-cli:latest"]],
+  ["0.98.13-rc.29", ["ghcr.io/rhanka/h2a-cli:0.98.13-rc.29"]],
+]) {
+  test(`docker image tags for ${version} move latest only when the version is not held`, (t) => {
+    const steps = workflow("docker.yml").jobs["build-and-push"].steps;
+    const lab = mkdtempSync(join(tmpdir(), "docker-tags-"));
+    t.after(() => rmSync(lab, { recursive: true, force: true }));
+    const output = join(lab, "output");
+    writeFileSync(output, "");
+    const script = steps.find((step) => step.id === "tags").run.replaceAll("${{ github.repository }}", "rhanka/h2a");
+    const run = spawnSync("bash", ["-c", script], {
+      cwd: fileURLToPath(repo), encoding: "utf8",
+      env: { PATH: process.env.PATH, GITHUB_REF: `refs/tags/v${version}`, GITHUB_OUTPUT: output },
+    });
+    assert.equal(run.status, 0, run.stderr);
+    const tags = /^tags=(.*)$/m.exec(readFileSync(output, "utf8"));
+    assert.deepEqual(tags?.[1].split(","), expected);
+    assert.equal(steps.find((step) => step.name === "Build and push").with.tags, "${{ steps.tags.outputs.tags }}");
+  });
+}
