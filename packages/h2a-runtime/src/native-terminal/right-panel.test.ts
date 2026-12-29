@@ -1704,7 +1704,7 @@ describe("repo role profiles", () => {
     { seat: { conductor: "muse:meadow:harvest", reason: "terminal-keeper-unverified", stale: false }, heading: "orchard · terminal inconnu · muse:meadow:harvest" },
     { seat: { conductor: null, stale: false }, heading: "orchard · conducteur inconnu" },
     { seat: undefined, heading: "orchard · Pinned lead" },
-  ])("shows $heading on the repo line", ({ seat, heading }) => {
+  ])("shows $heading on the repo line (case %#)", ({ seat, heading }) => {
     const out = new FakeOut();
     out.columns = 180;
     const snapshot = buildRightPanelSnapshot({
