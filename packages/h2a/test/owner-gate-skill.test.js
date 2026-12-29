@@ -136,7 +136,7 @@ test('conductor exception precedes reversible choices in using-harness and draft
     '**R1** design-system recipe only, never hand-made HTML/SVG/Mermaid;',
     '**R4** check every diagram at 412 px (overflow blocks delivery);',
     '**R6** architecture cards name repo/package;',
-    '**R7** Zones/cards carry a title and a short text.'
+    '**R7** Zones/cards carry a kicker, a title and a short text.'
   ]) {
     assert.ok(flatPresent.includes(originalClause), `present-decision/SKILL.md must preserve original rule: ${originalClause}`);
   }

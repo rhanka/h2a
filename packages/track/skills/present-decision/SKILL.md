@@ -79,10 +79,10 @@ Analyst: build it with the `decision-dossier` skill, which gives the recipe, the
 **R4** check every diagram at 412 px (overflow blocks delivery);
 **R5** each question and the whole dossier can be commented;
 **R6** architecture cards name repo/package;
-**R7** Zones/cards carry a title and a short text.
+**R7** Zones/cards carry a kicker, a title and a short text.
 Use only three diagrams: simple for steps, ArchiMate for architecture, atlas to explore the ecosystem. Each one can be folded.
 
-Refusals block output verbatim. **R10 full-viewport proof:** full-viewport screenshots at 360, 412, 1440 px. Cover light/dark, expanded/folded. No horizontal overflow, zero clipping. A second reader checks the page before the owner gets it. Cards never record approval.
+Refusals block output verbatim. **R10 full-viewport proof:** full-viewport screenshots at 360, 390, 412, 1440 px. Cover light/dark, expanded/folded. No horizontal overflow, zero clipping. A second reader checks the page before the owner gets it. Cards never record approval.
 Read `assets/native-questions.md`. Conductor: use the native question tool after a decision dossier with a diagram. If unavailable, leave the decision pending.
 
 Track writer: record when `.track/` exists or the owner approves tracking:

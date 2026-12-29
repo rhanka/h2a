@@ -10,7 +10,7 @@ Missing input means **Incomplete**. Request input, never validation.
 - [ ] **Self-contained:** representative scenario, behavior, affected people,
   constraints clear without links. Plain words; no opaque codes.
 - [ ] **Rules R1–R7:** design-system recipe only; selectable cards+answer line; comments;
-  native tool recommended first; cards name repo/package; zones/cards carry title and text.
+  native tool recommended first; cards name repo/package; zones/cards carry kicker, title and text.
   Diagrams: simple, ArchiMate or atlas, foldable.
 - [ ] **Evidence (H1):** original bytes/digests; resolved citations; primary summaries/annex consultation; offline search/download/back.
 - [ ] **No hidden decisions:** every implied choice explicit; no nested sub-options.
@@ -23,6 +23,6 @@ Missing input means **Incomplete**. Request input, never validation.
   assumptions/unknowns separate; failure scenario.
 - [ ] **Reviews:** independent Codex+Opus review for complex design.
 - [ ] **Delivery/R10 proof:** native design-system page, ecosystem diagram, response line, no claude.ai artifact, no h2a Focus page. Second reader named. Diagram before the native question tool,
-  never a bare text question. If unavailable, leave the decision pending. Capture full-viewport screenshots at 360, 412, 1440 px. Cover light/dark, expanded/folded.
+  never a bare text question. If unavailable, leave the decision pending. Capture full-viewport screenshots at 360, 390, 412, 1440 px. Cover light/dark, expanded/folded.
   No horizontal overflow, zero clipping.
   No fabricated `comprehension[]`.

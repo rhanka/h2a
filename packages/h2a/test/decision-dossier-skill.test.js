@@ -123,12 +123,16 @@ test("decision-dossier SKILL.md follows the design-system recipe and calls no h2
   assert.doesNotMatch(skill, /\|\s*Owner criterion\s*\|\s*Request\/source\s*\|/);
 
   // Delivery: nothing checks automatically yet, so another reader is required.
-  assert.match(skill, /Nothing checks these pages automatically yet/);
+  assert.match(skill, /No publication guard checks these pages yet/);
+  assert.match(skill, /Run every check named in the recipe\. All must pass/);
+  assert.match(skill, /Never make a page or a diagram by hand, in HTML, SVG or Mermaid/);
+  assert.match(skill, /If there is no request, do not present the dossier/);
   assert.match(skill, /not the author, must read the page before it is sent to the owner/);
-  assert.match(skill, /Access stays restricted/);
+  assert.match(skill, /Access stays restricted to the named readers/);
+  assert.match(skill, /signed-out visitor, who must see nothing/);
   assert.match(skill, /publish no dossier there/);
   assert.match(skill, /Do not go back to Focus/);
-  assert.match(skill, /360, 412 and 1440 px/);
+  assert.match(skill, /360, 390, 412 and 1440 px/);
 
   // Only the owner's explicit answer counts, and one writer records it.
   assert.match(skill, /records nothing by itself/);
@@ -145,11 +149,13 @@ test("decision-dossier SKILL.md follows the design-system recipe and calls no h2
   execFileSync(process.execPath, [GENERATOR_SCRIPT, "--check"], { cwd: REPO_ROOT.pathname, stdio: "pipe" });
 });
 
-test("no shipped skill sends an owner dossier to h2a Focus", () => {
+test("the h2a and Focus skills send new owner dossiers to decision-dossier", () => {
   const h2aSkill = readFileSync(new URL("../skills/h2a/SKILL.md", import.meta.url), "utf8");
   assert.doesNotMatch(h2aSkill, /h2a_focus_|\bh2a focus\b/);
   assert.match(h2aSkill, /Use the `decision-dossier` skill/);
-  assert.match(readFileSync(FOCUS_SKILL_URL, "utf8"), /Abandoned for owner dossiers/);
+  const focusSkill = readFileSync(FOCUS_SKILL_URL, "utf8");
+  assert.match(focusSkill, /^description: .*Abandoned for new owner dossiers/m);
+  assert.match(focusSkill, /^> Abandoned for owner dossiers/m);
 });
 
 test("present-decision removes h2a tools while preserving the Q8 criteria table and response-line boundary", () => {
@@ -303,5 +309,6 @@ test("present-decision and its assets propose only the three native diagrams", (
     assert.match(text, /atlas/i, rel);
     assert.doesNotMatch(text, /(?:generic|archimate|archi|sequence|state|erd|dataflow|process)@\d|diagram-intent|DecisionDossierDocument/, rel);
   }
-  assert.match(readFileSync(new URL("assets/self-audit.md", PRESENT_DECISION_DIR), "utf8"), /360.*412.*1440/);
+  assert.match(readFileSync(new URL("assets/self-audit.md", PRESENT_DECISION_DIR), "utf8"), /360.*390.*412.*1440/);
+  assert.match(readFileSync(new URL("SKILL.md", PRESENT_DECISION_DIR), "utf8"), /Use only three diagrams: simple for steps, ArchiMate for architecture, atlas/);
 });

@@ -36,7 +36,7 @@ self-contained question within the declared total budget. Explain dependencies b
 **Answer needed:** <smallest concrete choice>.
 Include an ecosystem diagram when it helps explain the decision. Use simple for
 steps, ArchiMate for architecture, atlas to explore. Architecture cards name their repository and
-package. Every card and zone has a title and a short text. Present any included diagram before calling the native question tool.
+package. Every card and zone has a kicker, a title and a short text. Present any included diagram before calling the native question tool.
 Use the exposed native question tool after presenting this dossier; never a bare text question.
 If unavailable, explain the limitation and leave the decision pending.
 
