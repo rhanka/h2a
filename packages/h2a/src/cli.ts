@@ -3234,12 +3234,6 @@ function reportEveryShareStopped(
   return result.enforcement === "committed" ? 0 : 1;
 }
 
-/** `on`/`off` with `all`. Goes away with the cluster-mesh pin whose own types know `all`. */
-type RemoteShareAllVerb = (
-  verb: "off" | "on",
-  options: Omit<Parameters<typeof runRemoteControlVerbAsync>[1], "session"> & { readonly all: true }
-) => Promise<{ readonly ok: boolean; readonly message: string; readonly enforcement?: string }>;
-
 /**
  * `h2a remote off <sid>` / `h2a remote on <sid>`: both read or wait for state
  * the synchronous dispatcher cannot reach -- the native inventory that names
@@ -3331,7 +3325,7 @@ export async function runRemoteSessionVerb(
     liveChat
   };
   if (all) {
-    const shared = await (runVerb as RemoteShareAllVerb)(verb, { ...request, all: true });
+    const shared = await runVerb(verb, { ...request, all: true });
     (shared.ok ? streams.stdout : streams.stderr).write(`${shared.message}\n`);
     return shared.ok && (verb === "on" || shared.enforcement === "committed") ? 0 : 1;
   }
