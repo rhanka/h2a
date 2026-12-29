@@ -87,7 +87,11 @@ test("--all with a session, twice, or with an option the verb does not know call
     ["off", ["--session", "n-1", "--all"], exclusive],
     ["on", ["--all", "--all", "--confirm", "on"], 'invalid-session: unknown option "--all"'],
     ["off", ["--all", "--all"], 'invalid-session: unknown option "--all"'],
-    ["off", ["--all", "--live-chat"], 'invalid-session: unknown option "--live-chat"']
+    ["off", ["--all", "--live-chat"], 'invalid-session: unknown option "--live-chat"'],
+    ["on", ["--all=yes", "--confirm", "on"], 'invalid-session: unknown option "--all=yes"'],
+    ["on", ["--confirm", "--all"], "invalid-session: missing value for --confirm"],
+    ["off", ["--session", "--all"], "invalid-session: missing value for --session"],
+    ["off", ["--root", "--all"], "invalid-session: missing value for --root"]
   ]) {
     const r = await run(t, verb, args, { ok: true, message: "must not be called" });
     assert.deepEqual(r.calls, [], args.join(" "));
