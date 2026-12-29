@@ -5,8 +5,8 @@ import { dirname, resolve } from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { scopedMkdtemp } from "../../h2a-runtime/src/scoped-temp.mjs";
-import { QUALIFICATION_INCOMPLETE_EXIT } from "../../../scripts/test-sandbox-contract.mjs";
-import { runPrepareCi } from "../../../scripts/test-sandbox.mjs";
+import { QUALIFICATION_INCOMPLETE_EXIT, TEST_STATE_BARRIER_ENV } from "../../../scripts/test-sandbox-contract.mjs";
+import { localMemoryRefusal, runPrepareCi, sanitizeGuestEnv } from "../../../scripts/test-sandbox.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(HERE, "..", "..", "..");
@@ -20,6 +20,63 @@ const MIXED_CLASSIC_SOURCES = [
   "deb https://download.docker.com/linux/ubuntu noble stable",
   "",
 ].join("\n");
+
+describe("test-sandbox local limits", () => {
+  function guestEnv(env, ...args) {
+    return sanitizeGuestEnv(env, {
+      command: ["vitest", "run", ...args],
+      runRootVisible: "/run/h2a-test/r",
+      nonce: "test-nonce",
+      receiptPath: "/run/h2a-test/receipt.json",
+      roleInfo: { role: "ordinary" },
+      ciImports: [],
+    });
+  }
+
+  it("defaults confined Vitest commands to two workers", () => {
+    assert.equal(guestEnv({}).VITEST_MAX_WORKERS, "2");
+  });
+
+  it("preserves the caller's worker environment setting", () => {
+    assert.equal(guestEnv({ VITEST_MAX_WORKERS: "3" }).VITEST_MAX_WORKERS, "3");
+    assert.equal(guestEnv({ VITEST_MAX_WORKERS: "" }).VITEST_MAX_WORKERS, "");
+  });
+
+  it("leaves both forms of --maxWorkers in control of the worker count", () => {
+    assert.equal(guestEnv({}, "--maxWorkers", "3").VITEST_MAX_WORKERS, undefined);
+    assert.equal(guestEnv({}, "--maxWorkers=3").VITEST_MAX_WORKERS, undefined);
+  });
+
+  it("preserves CI and skips the worker default even when CI is empty", () => {
+    for (const CI of ["true", ""]) {
+      const env = guestEnv({ CI });
+      assert.equal(env.CI, CI);
+      assert.equal(env.VITEST_MAX_WORKERS, undefined);
+    }
+  });
+
+  const atLimit = "MemTotal: 16000000 kB\nMemAvailable: 8192000 kB\n";
+
+  it("refuses at and below the memory limit and tells the caller how to proceed", () => {
+    assert.match(localMemoryRefusal({}, () => atLimit), /8000 MB.*8000 MB.*Wait.*GitHub/);
+    assert.match(localMemoryRefusal({}, () => "MemAvailable: 7680000 kB\n"), /7500 MB.*8000 MB/);
+  });
+
+  it("allows launch immediately above the memory limit", () => {
+    assert.equal(localMemoryRefusal({}, () => "MemAvailable: 8192001 kB\n"), null);
+  });
+
+  it("skips the check in CI and inside an existing sandbox", () => {
+    const unexpectedRead = () => assert.fail("meminfo should not be read");
+    assert.equal(localMemoryRefusal({ CI: "" }, unexpectedRead), null);
+    assert.equal(localMemoryRefusal({ [TEST_STATE_BARRIER_ENV]: "1" }, unexpectedRead), null);
+  });
+
+  it("allows launch without a meminfo file or MemAvailable line", () => {
+    assert.equal(localMemoryRefusal({}, () => { throw Object.assign(new Error(), { code: "ENOENT" }); }), null);
+    assert.equal(localMemoryRefusal({}, () => "MemFree: 100 kB\n"), null);
+  });
+});
 
 function runPreparedScenario(scenario) {
   const { existingFiles, onSpawn, envOverrides = {}, platform = "linux", aptSourceText = "" } = scenario;
