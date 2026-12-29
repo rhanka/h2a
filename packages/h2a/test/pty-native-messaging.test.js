@@ -99,9 +99,9 @@ test("should surface a failed identity rather than continue waiting", async () =
   await assert.rejects(waitForIdentity(async () => failure, async () => {}), /worker deadline expired/);
 });
 
-test("should reject a pending identity that has exhausted its advertised deadline", async () => {
+test("should reject a pending identity that has exhausted twice its advertised deadline", async () => {
   await assert.rejects(waitForIdentity(
-    async () => ({ state: "identity_pending", elapsedMs: 20_000, timeoutMs: 20_000 }),
+    async () => ({ state: "identity_pending", elapsedMs: 40_000, timeoutMs: 20_000 }),
     async () => {},
   ), /identity_pending/);
 });
