@@ -474,6 +474,10 @@ jobs:
             if [[ "$v" == *-rc.* ]]; then
               tagArgs="--tag next"
             fi
+            # Held version: published, but never offered through `next`.
+            if [[ "$v" == "0.6.2-rc.29" ]]; then
+              tagArgs="--tag hold"
+            fi
             # SPEC 0.98.5 R8.2: publish the VERIFIED tarball bytes that verify
             # packed from the gated SHA — never a fresh pack of a mutable ref.
             (cd dist-tarballs && sha256sum --check --strict sha256sums.txt)
@@ -512,6 +516,10 @@ jobs:
             if [[ "$v" == *-rc.* ]]; then
               tagArgs="--tag next"
             fi
+            # Held version: published, but never offered through `next`.
+            if [[ "$v" == "0.98.13-rc.29" ]]; then
+              tagArgs="--tag hold"
+            fi
             # SPEC 0.98.5 R8.2: publish the VERIFIED tarball bytes that verify
             # packed from the gated SHA — never a fresh pack of a mutable ref.
             (cd dist-tarballs && sha256sum --check --strict sha256sums.txt)
@@ -540,6 +548,10 @@ jobs:
             fi
             if [[ "$v" == *-rc.* ]]; then
               tagArgs="--tag next"
+            fi
+            # Held version: published, but never offered through `next`.
+            if [[ "$v" == "0.98.13-rc.29" ]]; then
+              tagArgs="--tag hold"
             fi
             # SPEC 0.98.5 R8.2: publish the VERIFIED tarball bytes that verify
             # packed from the gated SHA — never a fresh pack of a mutable ref.
@@ -570,6 +582,10 @@ jobs:
             if [[ "$v" == *-rc.* ]]; then
               tagArgs="--tag next"
             fi
+            # Held version: published, but never offered through `next`.
+            if [[ "$v" == "0.98.13-rc.29" ]]; then
+              tagArgs="--tag hold"
+            fi
             # SPEC 0.98.5 R8.2: publish the VERIFIED tarball bytes that verify
             # packed from the gated SHA — never a fresh pack of a mutable ref.
             (cd dist-tarballs && sha256sum --check --strict sha256sums.txt)
@@ -599,6 +615,10 @@ jobs:
             if [[ "$v" == *-rc.* ]]; then
               tagArgs="--tag next"
             fi
+            # Held version: published, but never offered through `next`.
+            if [[ "$v" == "0.98.13-rc.29" ]]; then
+              tagArgs="--tag hold"
+            fi
             # SPEC 0.98.5 R8.2: publish the VERIFIED tarball bytes that verify
             # packed from the gated SHA — never a fresh pack of a mutable ref.
             (cd dist-tarballs && sha256sum --check --strict sha256sums.txt)
@@ -620,6 +640,10 @@ jobs:
             latest="$(npm view "@sentropic/cli" dist-tags.latest 2>/dev/null || true)"
             if [ -n "$latest" ] && [ "$v" != "$latest" ] && [ "$(printf '%s\n%s\n' "$v" "$latest" | sort -V | head -n1)" = "$v" ]; then tagArgs="--tag backfill"; fi
             [[ "$v" == *-rc.* ]] && tagArgs="--tag next"
+            # Held version: published, but never offered through `next`.
+            if [[ "$v" == "0.6.0-rc.29" ]]; then
+              tagArgs="--tag hold"
+            fi
             (cd dist-tarballs && sha256sum --check --strict sha256sums.txt)
             if ! npm publish "./dist-tarballs/sentropic-cli-${v}.tgz" --access public --provenance $tagArgs; then
               echo "::error::@sentropic/cli@$v: npm publish failed." >&2; exit 1
@@ -672,12 +696,14 @@ jobs:
             --budget-seconds 1800
             --check-packument
           )
+          rcTag="next"
+          if [[ "$RELEASE_VERSION" == "0.98.13-rc.29" ]]; then rcTag="hold"; fi
           if [[ "$RELEASE_VERSION" == *-rc.* ]]; then
             wait_args+=(
               --package "@sentropic/h2a-runtime@$RELEASE_VERSION"
               --package "@sentropic/track@$RELEASE_VERSION"
               --package "@sentropic/h2a-cli@$RELEASE_VERSION"
-              --require-dist-tag next
+              --require-dist-tag "$rcTag"
             )
             if [[ -n "${FOCUS_RELEASE_VERSION:-}" ]]; then
               wait_args+=(--package "@sentropic/focus@$FOCUS_RELEASE_VERSION")

@@ -1864,6 +1864,34 @@ describe("main", () => {
   });
 
   describe("L1 — h2a layout open / close / ls", () => {
+    it("ls --json keeps the shape cluster-mesh reads to import portfolios", async () => {
+      const id = "01JZZZZZZZZZZZZZZZZZZZZZZZ";
+      getLayoutConfig.mockReturnValue({
+        ...getLayoutConfig(),
+        groups: [
+          { id, title: "P1 · Tools", projects: ["h2a", "track"], permanent: true },
+          { title: "Closed", open: false },
+        ],
+      } as never);
+      let out = "";
+      const write = vi.spyOn(process.stdout, "write").mockImplementation((chunk) => {
+        out += String(chunk);
+        return true;
+      });
+      try {
+        expect(await main(["node", "h2a", "layout", "ls", "--json"])).toBe(0);
+      } finally {
+        write.mockRestore();
+      }
+      expect(JSON.parse(out)).toEqual({
+        kind: "h2a.layout.portfolios",
+        groups: [
+          { key: expect.any(String), id, title: "P1 · Tools", open: true, permanent: true, remote: false, projects: ["h2a", "track"] },
+          { key: expect.any(String), title: "Closed", open: false, permanent: false, remote: false, projects: [] },
+        ],
+      });
+    });
+
     it("opens and closes a portfolio via CLI and persists via setLayoutGroupOpen", async () => {
       setLayoutGroupOpen.mockReturnValue({
         found: true,

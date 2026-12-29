@@ -15,6 +15,10 @@ const triple = '(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)'
 const command = (bin, args) => execFileSync(bin, args, { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 }).trim()
 const tree = () => command('git', ['rev-parse', 'HEAD^{tree}'])
 
+// Published, but never offered through `next`: release.yml gives these versions the tag `hold`.
+const heldReleases = new Set(['0.98.13-rc.29'])
+export const candidateTag = releaseVersion => heldReleases.has(releaseVersion) ? 'hold' : 'next'
+
 export function packageVersionsFor(releaseVersion, focusBase, cliBase = '0.6.0') {
   return {
     ...Object.fromEntries(names.map(name => ['@sentropic/' + name, releaseVersion])),
@@ -242,7 +246,7 @@ function prepare(ctx) {
     writeFileSync(smokePath, nextSmoke)
   }
   appendFileSync(process.env.GITHUB_ENV, `RELEASE_VERSION=${version}\nRELEASE_TAG=${tag}\nFOCUS_RELEASE_VERSION=${packages['@sentropic/focus']}\nCLI_RELEASE_VERSION=${packages['@sentropic/cli']}\n`)
-  console.log(`Prepared ${version}; registry tag: ${rc ? 'next' : 'latest/backfill'}`)
+  console.log(`Prepared ${version}; registry tag: ${rc ? candidateTag(version) : 'latest/backfill'}`)
 }
 
 function context(ctx) {
@@ -256,9 +260,10 @@ function attest(ctx) {
   context(ctx)
   if (rc) {
     if (process.env.RC_SMOKE_PASSED !== 'true') throw new Error('RC post-publish install smoke must actually pass before attestation')
+    const tag = candidateTag(version)
     for (const [name, packageVersion] of Object.entries(packages)) {
-      if (JSON.parse(command('npm', ['view', name, 'dist-tags.next', '--json'])) !== packageVersion) {
-        throw new Error(`${name}: next must point to ${packageVersion} before attestation`)
+      if (JSON.parse(command('npm', ['view', name, 'dist-tags.' + tag, '--json'])) !== packageVersion) {
+        throw new Error(`${name}: ${tag} must point to ${packageVersion} before attestation`)
       }
       // An idempotent skip must not certify bytes published from another tree.
       const bytes = readFileSync(join('dist-tarballs', `sentropic-${name.slice('@sentropic/'.length)}-${packageVersion}.tgz`))
@@ -271,7 +276,7 @@ function attest(ctx) {
   const record = { schema: 1, kind: rc ? 'rc' : 'stable', repository,
     runId: process.env.GITHUB_RUN_ID, runAttempt: process.env.GITHUB_RUN_ATTEMPT,
     version, sourceSha: command('git', ['rev-parse', 'HEAD']), sourceTree: tree(),
-    registryTag: rc ? 'next' : 'latest/backfill', smokePassed: process.env.RC_SMOKE_PASSED === 'true', packages }
+    registryTag: rc ? candidateTag(version) : 'latest/backfill', smokePassed: process.env.RC_SMOKE_PASSED === 'true', packages }
   mkdirSync('release-attestation', { recursive: true })
   writeFileSync('release-attestation/attestation.json', JSON.stringify(record, null, 2) + '\n')
   console.log(`Recorded ${record.kind} attestation for run ${record.runId}, tree ${record.sourceTree}`)

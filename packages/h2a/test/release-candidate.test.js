@@ -8,6 +8,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { test } from 'node:test'
 import { createHash } from 'node:crypto'
 import YAML from 'yaml'
+import { packageVersionsFor } from '../../../scripts/release-candidate.mjs'
 
 function execAsync(file, args, options) {
   return new Promise((resolve) => {
@@ -241,6 +242,24 @@ test('RC attestation requires every next tag and an explicit completed post-publ
   const result = f.invoke('attest')
   assert.equal(result.status, 0, result.stdout + result.stderr)
   assert.deepEqual(JSON.parse(readFileSync(join(f.root, 'release-attestation/attestation.json'))), f.record)
+})
+
+test('a held RC is attested on the hold tag, and only there', t => {
+  const f = fixture(t), held = '0.98.13-rc.29', versions = packageVersionsFor(held, '0.5.0')
+  for (const name of names) {
+    const path = join(f.root, 'packages', name, 'package.json'), manifest = JSON.parse(readFileSync(path, 'utf8'))
+    writeFileSync(path, JSON.stringify({ ...manifest, version: versions['@sentropic/' + name] }))
+    writeFileSync(join(f.root, 'dist-tarballs', `sentropic-${name}-${versions['@sentropic/' + name]}.tgz`), 'held bytes: ' + name)
+  }
+  writeFileSync(join(f.root, 'bin/npm'), `#!${process.execPath}
+    const v=${JSON.stringify(versions)},[,name,field]=process.argv.slice(2),tag='dist-tags.'+process.env.FAKE_TAG;
+    if(field==='dist.integrity')console.log(JSON.stringify('sha512-'+require('node:crypto').createHash('sha512').update('held bytes: '+name.slice(11).split('@')[0]).digest('base64')));
+    else console.log(JSON.stringify(field===tag?v[name]:'0.0.0'));`, { mode: 0o700 })
+  const env = { GITHUB_REF: 'refs/tags/v' + held }
+  assert.match(f.invoke('attest', { ...env, FAKE_TAG: 'next' }).stderr, /hold must point to/)
+  const result = f.invoke('attest', { ...env, FAKE_TAG: 'hold' })
+  assert.equal(result.status, 0, result.stderr)
+  assert.equal(JSON.parse(readFileSync(join(f.root, 'release-attestation/attestation.json'))).registryTag, 'hold')
 })
 
 test('RC attestation refuses already-published bytes from a different source tree', t => {

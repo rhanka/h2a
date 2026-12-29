@@ -7,7 +7,8 @@ export async function waitForIdentity(read, pause = () => new Promise((resolve) 
     const status = await read();
     if (status.state === "identity_ready") return status;
     assert.equal(status.state, "identity_pending", JSON.stringify(status));
-    assert.ok(status.elapsedMs < status.timeoutMs, JSON.stringify(status));
+    // The controller may keep an attempt pending up to twice its deadline.
+    assert.ok(status.elapsedMs < 2 * status.timeoutMs, JSON.stringify(status));
     await pause();
   }
 }
