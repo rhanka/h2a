@@ -590,8 +590,8 @@ export function renderCliHelp(
           `    ${REMOTE_AUTOSTART_HELP}`,
           "  h2a remote down [--root <path>]   (remote control: stop the per-account agent)",
           "  h2a remote status [--root <path>]   (remote control: report link, agent and kill-flag state)",
-          "  h2a remote off <session> [--root <path>]   (remote control: stop sharing a session from the site; while an older agent runs, it stops every shared session and says so; exclusive legacy alias: --session <id>)",
-          "  h2a remote on <session> --confirm on [--live-chat] [--root <path>]   (remote control: share the terminal with the site. --live-chat also shares live prompts, replies, tool arguments and results; exclusive legacy alias: --session <id>; interactive terminal + typed confirmation required — site-side approval is the human boundary)",
+          "  h2a remote off <session> [--root <path>]   (remote control: stop sharing a session from the site; while an older agent runs, it stops every shared session and says so; --all instead of <session> stops sharing every session; exclusive legacy alias: --session <id>)",
+          "  h2a remote on <session> --confirm on [--live-chat] [--root <path>]   (remote control: share the terminal with the site. --live-chat also shares live prompts, replies, tool arguments and results; --all instead of <session> shares every running session after one prompt; exclusive legacy alias: --session <id>; interactive terminal + typed confirmation required — site-side approval is the human boundary)",
           "  h2a remote kill [--root <path>]   (remote control: release remote leases, close the link, stop the agent and set the local kill flag)",
           "  h2a remote reactivate [--root <path>] [--confirm reactivate]   (remote control: clear the local kill flag and resume serving; reports whether a kill was actually lifted; interactive terminal + typed confirmation required — site-side approval is the human boundary)",
           "  h2a remote revoke [--root <path>] [--confirm revoke]   (remote control: revoke the node key on the site then delete it locally; interactive terminal + typed confirmation required — site-side approval is the human boundary)"
@@ -3234,11 +3234,18 @@ function reportEveryShareStopped(
   return result.enforcement === "committed" ? 0 : 1;
 }
 
+/** `on`/`off` with `all`. Goes away with the cluster-mesh pin whose own types know `all`. */
+type RemoteShareAllVerb = (
+  verb: "off" | "on",
+  options: Omit<Parameters<typeof runRemoteControlVerbAsync>[1], "session"> & { readonly all: true }
+) => Promise<{ readonly ok: boolean; readonly message: string; readonly enforcement?: string }>;
+
 /**
  * `h2a remote off <sid>` / `h2a remote on <sid>`: both read or wait for state
  * the synchronous dispatcher cannot reach -- the native inventory that names
  * the exact current identity, and the 500 ms local cleanup acknowledgement.
- * They print the same JSON document as the synchronous verbs.
+ * They print the same JSON document as the synchronous verbs. With `--all`
+ * they print the message of cluster-mesh unchanged instead.
  */
 export async function runRemoteSessionVerb(
   verb: "off" | "on",
@@ -3258,12 +3265,15 @@ export async function runRemoteSessionVerb(
      * without a native host can still drive `on` end to end.
      */
     readNativeInventory?: RemoteNativeInventoryReader;
+    /** Test seam: the cluster-mesh verb. */
+    runVerb?: typeof runRemoteControlVerbAsync;
   }
 ): Promise<number> {
   const tokens = argv.slice(2);
   let root: string | undefined;
   let confirm: string | undefined;
   let liveChat = false;
+  let all = false;
   let session: string | undefined;
   let parseError: string | undefined;
   const positionals: string[] = [];
@@ -3272,6 +3282,8 @@ export async function runRemoteSessionVerb(
     const tok = tokens[i]!;
     if (verb === "on" && tok === "--live-chat" && !liveChat) {
       liveChat = true;
+    } else if (tok === "--all" && !all) {
+      all = true;
     } else if (tok === "--root" || tok === "--confirm" || tok === "--session") {
       const value = tokens[i + 1];
       if (value === undefined || value.startsWith("-")) {
@@ -3288,6 +3300,9 @@ export async function runRemoteSessionVerb(
       positionals.push(tok);
     }
   }
+  if (parseError === undefined && all && (positionals.length > 0 || session !== undefined)) {
+    parseError = "invalid-session: --all and a session are mutually exclusive";
+  }
   if (parseError === undefined && positionals.length > 1) {
     parseError = "invalid-session: exactly one session target is required";
   }
@@ -3295,7 +3310,7 @@ export async function runRemoteSessionVerb(
     parseError = "invalid-session: positional <session> and --session are mutually exclusive";
   }
   const target = session ?? positionals[0];
-  if (parseError === undefined && (target === undefined || target.trim().length === 0)) {
+  if (parseError === undefined && !all && (target === undefined || target.trim().length === 0)) {
     parseError = "invalid-session: exactly one non-empty session target is required";
   }
   if (parseError !== undefined) {
@@ -3304,7 +3319,8 @@ export async function runRemoteSessionVerb(
   }
 
   const effectiveEnv = options?.env ?? process.env;
-  const result = await runRemoteControlVerbAsync(verb, {
+  const runVerb = options?.runVerb ?? runRemoteControlVerbAsync;
+  const request = {
     root: root ?? flags["root"] ?? resolveRoot(flags, process.cwd),
     configDir: options?.configDir ?? resolveNodeKeyDir({ env: effectiveEnv }),
     env: effectiveEnv,
@@ -3312,9 +3328,14 @@ export async function runRemoteSessionVerb(
     ...(options?.readNativeInventory !== undefined
       ? { readNativeInventory: options.readNativeInventory }
       : {}),
-    liveChat,
-    session: target!
-  });
+    liveChat
+  };
+  if (all) {
+    const shared = await (runVerb as RemoteShareAllVerb)(verb, { ...request, all: true });
+    (shared.ok ? streams.stdout : streams.stderr).write(`${shared.message}\n`);
+    return shared.ok && (verb === "on" || shared.enforcement === "committed") ? 0 : 1;
+  }
+  const result = await runVerb(verb, { ...request, session: target! });
   if (!result.ok) {
     streams.stderr.write(`${result.message}\n`);
     return 1;
