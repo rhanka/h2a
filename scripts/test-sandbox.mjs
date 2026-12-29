@@ -808,9 +808,8 @@ export function localMemoryRefusal(env, readMeminfo = () => readFileSync("/proc/
   let meminfo;
   try {
     meminfo = readMeminfo();
-  } catch (error) {
-    if (error.code === "ENOENT") return null;
-    throw error;
+  } catch {
+    return null;
   }
   const match = /^MemAvailable:[ \t]+(\d+)[ \t]+kB[ \t]*$/m.exec(meminfo);
   if (!match) return null;

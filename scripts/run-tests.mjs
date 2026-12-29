@@ -427,10 +427,11 @@ async function main() {
         `${suite.name} Vitest suite`,
         process.execPath,
         // Three Vitest processes share the runner with the identity lane.
-        // One file worker each avoids three independent all-CPU pools.
+        // One file worker each avoids three independent all-CPU pools. Vitest
+        // lets VITEST_MAX_WORKERS override the option, so set both.
         [vitestEntrypoint(cwd), "run", ...configArgs, "--maxWorkers=1", "--reporter=default", "--reporter=json", `--outputFile=${vitestReportFor(suite)}`, ...suite.files.map((file) => join(suite.testDir ?? "src", file))],
         cwd,
-        trackTestEnv,
+        { ...trackTestEnv, VITEST_MAX_WORKERS: "1" },
       );
       try {
         reportSuiteDurations(JSON.parse(readFileSync(vitestReportFor(suite), "utf8")), { label: suite.name });
