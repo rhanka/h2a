@@ -3297,6 +3297,9 @@ export async function runRemoteSessionVerb(
   if (parseError === undefined && all && (positionals.length > 0 || session !== undefined)) {
     parseError = "invalid-session: --all and a session are mutually exclusive";
   }
+  if (parseError === undefined && all && verb === "on" && confirm !== undefined && confirm !== "on") {
+    parseError = "--all takes only --confirm on; nothing was shared";
+  }
   if (parseError === undefined && positionals.length > 1) {
     parseError = "invalid-session: exactly one session target is required";
   }

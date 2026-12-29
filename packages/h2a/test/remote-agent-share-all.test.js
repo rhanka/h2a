@@ -58,6 +58,14 @@ test("on --all without --confirm prints the list the verb returns and exits 0", 
   assert.deepEqual([r.code, r.out, r.err], [0, `${message}\n`, ""]);
 });
 
+test("on --all with a wrong --confirm value calls nothing and exits 1", async t => {
+  for (const value of ["yes", "ON", "up", ""]) {
+    const r = await run(t, "on", ["--all", "--confirm", value], { ok: true, verb: "on", all: true, message: "unreachable" });
+    assert.deepEqual([r.code, r.calls, r.out], [1, [], ""]);
+    assert.match(r.err, /nothing was shared/);
+  }
+});
+
 test("off --all calls the verb once, without a session", async t => {
   const message = "Stopped sharing 34 sessions.";
   const r = await run(t, "off", ["--all"], { ok: true, verb: "off", all: true, enforcement: "committed", message });
