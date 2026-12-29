@@ -4,7 +4,7 @@ import { auditHeritage } from '../../../scripts/mh-l0-heritage-audit.mjs';
 import { readFileSync } from 'node:fs';
 
 test('L0 heritage audit: relaunch roots, runtime closure and legacy native probe remain explicit', () => {
-  const result = auditHeritage('0b9cf8862be689380c3bcb6e7cb35dc1e10b5cbf');
+  const result = auditHeritage('31caf67f080d826ac8cd777f43286edc0fb8b805');
   for (const name of ['native-terminal/process.ts', 'native-terminal/journal.ts', 'native-terminal/op.ts',
     'native-terminal/supervisor.ts', 'launch-guard.ts', 'pty.ts', 'proc-identity.ts']) {
     assert.ok(result.files.some(f => f.source.endsWith(name)), name);

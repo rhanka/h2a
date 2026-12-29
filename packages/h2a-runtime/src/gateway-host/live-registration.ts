@@ -75,6 +75,7 @@ import {
   type LiveDeclarationRecord,
   type LiveDeclarationStore,
 } from "./live-declarations.js";
+import { rootCommitsFromLog, rootCommitsLogArgs } from "../root-commits.js";
 
 // ---------------------------------------------------------------------------
 // H-public `ws:` fingerprint (LIVE §12: preserved byte-identical).
@@ -83,12 +84,6 @@ import {
 // The ONLY runtime copy of the core derivation (core/runtime boundary
 // forbids a static runtime→core import). Fingerprints only: opaque ids are
 // minted exclusively through the canonical package derivations above.
-
-export function normalizeRootCommits(shas: ReadonlyArray<string>): string {
-  return [...new Set(shas.map((s) => s.trim()).filter((s) => s.length > 0))]
-    .sort()
-    .join(",");
-}
 
 export function computeDurableWorkspaceId(
   rootCommitSHA: string,
@@ -185,8 +180,8 @@ export function probeLiveWorkspace(cwd: string): LiveWorkspaceProbe | undefined 
   // --- root commits of this worktree's HEAD (absent on unborn HEAD) ---
   // HEAD-bound by design: this feeds the public per-worktree `ws:`
   // fingerprint only, never the clone key.
-  const rootCommitLines = run(["rev-list", "--max-parents=0", "HEAD"]);
-  const rootCommits = rootCommitLines === undefined ? undefined : normalizeRootCommits(rootCommitLines.split(/\r?\n/));
+  const rootCommitLines = run(rootCommitsLogArgs());
+  const rootCommits = rootCommitLines === undefined ? undefined : rootCommitsFromLog(rootCommitLines);
 
   // --- common-dir history roots (HEAD-independent clone key, spec §12) ---
   // The union of root commits over every ref in the shared common-dir,
@@ -203,11 +198,11 @@ export function probeLiveWorkspace(cwd: string): LiveWorkspaceProbe | undefined 
           .filter((tip) => tip.length > 0);
   let cloneRootCommits: string | undefined;
   if (refTips.length > 0) {
-    const cloneRootLines = run(["rev-list", "--max-parents=0", ...refTips]);
+    const cloneRootLines = run(rootCommitsLogArgs(refTips));
     cloneRootCommits =
       cloneRootLines === undefined
         ? undefined
-        : normalizeRootCommits(cloneRootLines.split(/\r?\n/));
+        : rootCommitsFromLog(cloneRootLines);
   }
 
   const shallow = existsSync(

@@ -51,43 +51,43 @@
       "count": 1,
       "reason": "session creation reads the provider-evidence module registered in memory (inject-ports); a field read, no I/O"
     },
-    "runtime/mcp/handlers.ts:1327 existsSync": {
+    "runtime/mcp/handlers.ts:1330 existsSync": {
       "count": 1,
       "reason": "withGovernanceTurn: one metadata probe of the writer directory before the asynchronous governance turn; no lock wait"
     },
-    "runtime/mcp/handlers.ts:1440 withLockSync": {
+    "runtime/mcp/handlers.ts:1443 withLockSync": {
       "count": 1,
       "reason": "claim tool: registry/.lock advisory lock inside withWriterMutation; bounded by the 25 ms cap, targeted by MR-23..MR-27b"
     },
-    "runtime/mcp/stdio.ts:284 spawnSync": {
+    "runtime/mcp/stdio.ts:285 spawnSync": {
       "count": 1,
       "reason": "tmux session lookup for the sidecar, timeout 250 ms, once per serve start"
     },
-    "runtime/mcp/stdio.ts:297 spawnSync": {
+    "runtime/mcp/stdio.ts:298 spawnSync": {
       "count": 1,
       "reason": "tmux owner option write, timeout 250 ms, once per serve start"
     },
-    "runtime/mcp/stdio.ts:389 writeFileSync": {
+    "runtime/mcp/stdio.ts:390 writeFileSync": {
       "count": 1,
       "reason": "readiness ACK: writes the temp file then hard-links it (atomic publish), once per serve start"
     },
-    "runtime/mcp/stdio.ts:402 linkSync": {
+    "runtime/mcp/stdio.ts:403 linkSync": {
       "count": 1,
       "reason": "readiness ACK: atomic hard-link publish, once per serve start"
     },
-    "runtime/mcp/stdio.ts:405 unlinkSync": {
+    "runtime/mcp/stdio.ts:406 unlinkSync": {
       "count": 1,
       "reason": "readiness ACK: best-effort temp cleanup, once per serve start"
     },
-    "runtime/mcp/stdio.ts:1169 readFileSync": {
+    "runtime/mcp/stdio.ts:1178 readFileSync": {
       "count": 1,
       "reason": "cluster-mesh activation: reads the identity signing key once per activation"
     },
-    "runtime/mcp/stdio.ts:1189 readFileSync": {
+    "runtime/mcp/stdio.ts:1198 readFileSync": {
       "count": 1,
       "reason": "activation fallback: reads the identity signing key when not prepared"
     },
-    "runtime/mcp/stdio.ts:1272 readFileSync": {
+    "runtime/mcp/stdio.ts:1281 readFileSync": {
       "count": 1,
       "reason": "activation fallback, second site: reads the identity signing key when not prepared"
     },

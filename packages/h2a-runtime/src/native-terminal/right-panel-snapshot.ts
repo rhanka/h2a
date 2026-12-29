@@ -33,7 +33,7 @@ import {
 } from "node:fs";
 import { open, readdir } from "node:fs/promises";
 import { homedir, hostname } from "node:os";
-import { basename, dirname, isAbsolute, join, parse, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, parse, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
@@ -155,9 +155,11 @@ import {
   type RightPanelSnapshotPartition,
   type RightPanelTrackItem,
   type RightPanelWorkspace,
+  type RightPanelConductorSeat,
   type RightPanelWorkspaceHydrationState,
   type TrackDecisionRow,
 } from "./right-panel.js";
+import { conductorSeatCache, type ConductorSeatReader } from "./right-panel-conductor-seats.js";
 import {
   inspectPrivateNativeTerminalSocket,
   knownNativeTerminalSocketPaths,
@@ -1081,6 +1083,8 @@ function isPidAlive(pid: number): boolean {
 
 type PresenceWorkRecord = {
   instance: string;
+  local?: true;
+  workspacePath?: string;
   name?: string;
   pid?: number;
   startedAt?: number;
@@ -1090,6 +1094,91 @@ type PresenceWorkRecord = {
   role?: string;
   profile?: string;
 };
+
+function projectConductorSeats(
+  root: string,
+  srcRoot: string,
+  records: readonly PresenceWorkRecord[],
+  inventory: NativeInventory<NativeInventoryClient>,
+  cwdBySession: ReadonlyMap<string, string>,
+  opts: BuildLiveRightPanelSnapshotOptions,
+): (groups: readonly RightPanelWorkspace[]) => readonly RightPanelWorkspace[] {
+  const cache = conductorSeatCache(root, opts.readConductorSeats);
+  const local = records.filter((record) => record.local);
+  const pathsBySession = new Map(local.flatMap((record) => record.nativeSession && record.workspacePath
+    ? [[record.nativeSession, record.workspacePath] as const] : []));
+  const observations = new Map<string, ReturnType<typeof cache.observe>>();
+
+  return (groups) => {
+    if (opts.signal?.aborted) return groups;
+    const paths = new Set<string>();
+    const targetsByGroup = groups.map((group) => {
+      const targets = new Map<string, { project: string; aliases: Set<string>; sessionIds: Set<string> }>();
+      if (group.readOnlyReason !== undefined || group.unsupportedSchemaVersion !== undefined) return targets;
+      const add = (path: string, project?: string, sessionId?: string): void => {
+        paths.add(path);
+        const repo = cache.repo(path);
+        if (!repo) return;
+        let target = targets.get(repo.key);
+        if (!target) {
+          const repoProject = repo.path.startsWith(`${srcRoot}/`) ? relative(srcRoot, repo.path) : repo.path;
+          target = { project: repoProject, aliases: new Set(), sessionIds: new Set() };
+          targets.set(repo.key, target);
+        }
+        if (project && project !== target.project) target.aliases.add(project);
+        if (sessionId) target.sessionIds.add(sessionId);
+      };
+      for (const project of group.members ?? []) add(resolve(srcRoot, project), project);
+      for (const row of [...group.sessions, ...(group.pinned ?? [])]) {
+        const id = "id" in row ? row.id : row.sessionId;
+        const cwd = id === undefined ? undefined : cwdBySession.get(id) ?? pathsBySession.get(id);
+        const projectPath = row.project ? resolve(srcRoot, row.project) : undefined;
+        if (projectPath) add(projectPath, row.project);
+        if (cwd && isAbsolute(cwd)) {
+          const path = resolve(cwd);
+          if (path !== projectPath) {
+            const cwdRepo = cache.repo(path);
+            const projectRepo = projectPath ? cache.repo(projectPath) : undefined;
+            add(path, undefined, cwdRepo?.key !== projectRepo?.key ? id : undefined);
+          }
+        }
+      }
+      return targets;
+    });
+    cache.refresh(paths, opts.conductorSeatClock, opts.signal);
+
+    const assignedTerminals = new Set<string>();
+    const holdersByRepo = new Map<string, string | undefined>();
+    return groups.map((group, index) => {
+      const conductorSeats: RightPanelConductorSeat[] = [];
+      for (const [key, { project, aliases, sessionIds }] of targetsByGroup[index]!) {
+        const observation = observations.get(key) ?? cache.observe(key);
+        if (!observation) continue;
+        observations.set(key, observation);
+        const { value, stale } = observation;
+        if (value.reason === undefined && !value.conductor) continue;
+        if (!holdersByRepo.has(key)) {
+          const terminal = value.reason === undefined ? value.terminal : undefined;
+          const owner = terminal && !assignedTerminals.has(terminal) ? resolveNativeOwner(terminal, inventory) : undefined;
+          const sessionId = owner?.state === "found" && owner.session.status === "running" ? owner.session.id : undefined;
+          if (sessionId) assignedTerminals.add(sessionId);
+          holdersByRepo.set(key, sessionId);
+        }
+        const sessionId = holdersByRepo.get(key);
+        conductorSeats.push({
+          project, workspace: formatWorkspaceRepoName(project), stale,
+          conductor: value.conductor && (value.reason === undefined || value.reason.startsWith("terminal-"))
+            ? sanitizeSingleLine(value.conductor) : null,
+          ...(value.reason !== undefined ? { reason: value.reason } : {}),
+          ...(aliases.size > 0 ? { projectAliases: [...aliases] } : {}),
+          ...(sessionId ? { sessionId } : {}),
+          ...(sessionIds.size > 0 ? { cwdSessionIds: [...sessionIds] } : {}),
+        });
+      }
+      return conductorSeats.length > 0 ? { ...group, conductorSeats } : group;
+    });
+  };
+}
 
 const portfoliosConductorCache = new Map<string, Set<string>>();
 
@@ -1267,6 +1356,7 @@ async function readPresenceWorkRecords(
               name?: unknown;
               startedAt?: unknown;
               mirroredAt?: unknown;
+              workspace?: { path?: unknown };
               workStatus?: unknown;
               role?: unknown;
               roles?: unknown;
@@ -1323,6 +1413,9 @@ async function readPresenceWorkRecords(
             const profile = normalizeDisplayProfile(raw.profile);
             records.push({
               instance: raw.instance,
+              ...(raw.mirroredAt === undefined ? { local: true } : {}),
+              ...(raw.mirroredAt === undefined && typeof raw.workspace?.path === "string" && isAbsolute(raw.workspace.path)
+                ? { workspacePath: raw.workspace.path } : {}),
               ...(typeof raw.name === "string" ? { name: raw.name } : {}),
               ...(!raw.mirroredAt && typeof raw.pid === "number" ? { pid: raw.pid } : {}),
               ...(typeof raw.startedAt === "string" ? { startedAt: Date.parse(raw.startedAt) } : {}),
@@ -2405,6 +2498,7 @@ function diskSnapshot(snapshot: RightPanelSnapshot): RightPanelSnapshot {
     partition: snapshot.partition,
     workspaces: snapshot.workspaces.map((workspace) => {
       const {
+        conductorSeats: _conductorSeats,
         restorable: _restorable,
         restorableHeader: _restorableHeader,
         unavailableReason: _unavailableReason,
@@ -2467,7 +2561,7 @@ export function sanitizeCachedSnapshot(snapshot: RightPanelSnapshot): RightPanel
   return {
     ...snapshot,
     cached: true,
-    workspaces: snapshot.workspaces.map((w) => {
+    workspaces: snapshot.workspaces.map(({ conductorSeats: _conductorSeats, ...w }) => {
       const isClosed = w.open === false;
       const isQuarantined =
         w.unsupportedSchemaVersion !== undefined || w.readOnlyReason !== undefined;
@@ -2705,6 +2799,8 @@ export type BuildLiveRightPanelSnapshotOptions = Readonly<{
   config?: RemoteCliConfig;
   registryPath?: string;
   h2aRoot?: string;
+  readConductorSeats?: ConductorSeatReader;
+  conductorSeatClock?: () => number;
   env?: NodeJS.ProcessEnv;
   nowMs?: number;
   seenDecisionKeys?: ReadonlySet<string>;
@@ -3915,6 +4011,10 @@ export async function buildLiveRightPanelSnapshot(
           isEntryStoppedByOwner(e, { currentBootId }) && isExactConversationId(e.convId, e.label) ? [e.convId] : [])]);
         const h2aRootConsult = resolvePanelH2aRoot(home, opts.h2aRoot ?? env.H2A_ROOT);
         const consultPresence = await readPresenceWorkRecords(h2aRootConsult, nowMs, env, opts.signal, currentBootId, currentBootTimeMs);
+        const withSeats = projectConductorSeats(h2aRootConsult, srcRootConsult, consultPresence.records, nativeInventory,
+          new Map(registryEntries.flatMap((entry) => entry.cwd
+            ? [[entry.tmuxSession ?? (entry.id.startsWith("h2a-") ? entry.id : localSessionName(entry.id)), entry.cwd] as const]
+            : [])), opts);
         if (consultPresence.degraded) degraded = true;
         const consultRoles = resolveRoleMaps({
           h2aRoot: h2aRootConsult,
@@ -4502,7 +4602,7 @@ export async function buildLiveRightPanelSnapshot(
           }
           return buildRightPanelSnapshot({
             currentSessionId: opts.currentSessionId,
-            groups: consultationGroups,
+            groups: withSeats(consultationGroups),
             decisions: trackProj.decisions,
             ...(trackProj.decisionsDegraded.length > 0
               ? { decisionsDegraded: trackProj.decisionsDegraded }
@@ -5122,6 +5222,8 @@ export async function buildLiveRightPanelSnapshot(
       if (seenSessionIds.has(managedName) && (!cConv || cConv === entry.convId)) liveConvIdSet.add(entry.convId);
     }
 
+    const withSeats = projectConductorSeats(h2aRoot, srcRoot, presence.records, nativeInventory,
+      new Map(liveCandidates.map(({ id, cwd }) => [id, cwd])), opts);
     const assemblePassSnapshot = (
       trackResults: readonly TrackBatchEntry[],
       restorableResult: { byGroupKey: Map<string, RightPanelRestorableRow[]>; planRefused?: string },
@@ -5456,7 +5558,7 @@ export async function buildLiveRightPanelSnapshot(
 
       return buildRightPanelSnapshot({
         currentSessionId: opts.currentSessionId,
-        groups: merged,
+        groups: withSeats(merged),
         decisions,
         ...(decisionsDegraded.length > 0 ? { decisionsDegraded } : {}),
         ...(trackProj.trackItems.length > 0 || trackResults.length > 0

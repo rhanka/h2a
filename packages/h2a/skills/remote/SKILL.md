@@ -10,7 +10,7 @@ description: Steer a workstation's sessions from the remote-control site — rep
 You have exactly three remote-control MCP tools, the safe directions only:
 
 - `h2a_remote_status` — report link, agent and kill-flag state (same service as the `h2a remote status` CLI verb).
-- `h2a_remote_off` — stop sharing one session from the site (same service as the `h2a remote off` CLI verb).
+- `h2a_remote_off` — stop sharing one session from the site (same service as the `h2a remote off` CLI verb). While an older agent runs, it stops every shared session.
 - `h2a_remote_kill` — release remote leases, close the link, stop the agent and set the local kill flag (same service as the `h2a remote kill` CLI verb).
 
 Remote control is enabled by default (`H2A_REMOTE_CONTROL=0` disables it). When it is off, report the refusal as-is; do not retry around it.
@@ -29,6 +29,6 @@ Each of those needs an interactive terminal and the typed `--confirm <verb>` wor
 ## When to use this
 
 - The user asks what is currently shared with the site: call `h2a_remote_status`.
-- The user asks to stop sharing one session: call `h2a_remote_off` with that session.
+- The user asks to stop sharing one session: call `h2a_remote_off` with that session. When the result has `stoppedAll: true`, every shared session was stopped because the running agent is older: relay `message` and `stoppedCount`, including when the agent has not confirmed the stop, and never report that only one session was stopped.
 - The user asks to cut remote control: call `h2a_remote_kill`. After a kill, a non-terminal `up` cannot clear the flag; the documented recovery is the terminal command above.
 - The user asks to enroll, start or share: print the terminal command above, do not run it.

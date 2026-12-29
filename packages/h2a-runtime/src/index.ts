@@ -430,7 +430,6 @@ import {
 import {
   buildConductorTask,
   computeDurableWorkspaceId,
-  normalizeRootCommits,
   detectAvailableHosts,
   freshestLaunchEnvelope,
   h2aReportsLiveConductor,
@@ -442,6 +441,7 @@ import {
   shouldLaunch,
   type ConductorLaunchRequest,
 } from "./conductor-launch.js";
+import { rootCommitsFromLog, rootCommitsLogArgs } from "./root-commits.js";
 import { defaultLocalH2aRoot } from "./h2a-bridge.js";
 import { operatorBreak as operatorBreakToCore } from "./identity-operator-break.js";
 // identity-cull is imported lazily at its verb below: cull.js needs the
@@ -5783,11 +5783,9 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
               encoding: "utf8",
               stdio: ["ignore", "pipe", "ignore"],
             });
-          const roots = git(["rev-list", "--max-parents=0", "HEAD"]);
+          const roots = git(rootCommitsLogArgs());
           if (roots.status === 0) {
-            const rootCommitSHA = normalizeRootCommits(
-              roots.stdout.split("\n"),
-            );
+            const rootCommitSHA = rootCommitsFromLog(roots.stdout);
             if (rootCommitSHA) {
               const dir = git(["rev-parse", "--git-dir"]);
               const common = git(["rev-parse", "--git-common-dir"]);
@@ -9880,9 +9878,9 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
           stdio: ["ignore", "pipe", "ignore"],
         });
       // rootCommitSHA = ALL root commits, sorted asc, joined "," (a2a-cli/track algo).
-      const roots = git(["rev-list", "--max-parents=0", "HEAD"]);
+      const roots = git(rootCommitsLogArgs());
       if (roots.status !== 0) return undefined;
-      const rootCommitSHA = normalizeRootCommits(roots.stdout.split("\n"));
+      const rootCommitSHA = rootCommitsFromLog(roots.stdout);
       if (!rootCommitSHA) return undefined;
       // worktreeRelPath = "" for the primary worktree, else basename(git-dir)
       // for a linked one (git-dir !== git-common-dir).

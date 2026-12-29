@@ -264,25 +264,12 @@ export function buildConductorTask(request: ConductorLaunchRequest): string {
 }
 
 /**
- * Normalize the root-commit set into the canonical string a2a-cli/track hash:
- * ALL root commits (`git rev-list --max-parents=0 HEAD`), trimmed, de-duped,
- * sorted ascending, joined by ",". A mono-root repo collapses to its single
- * SHA. Invariant across clone / fork / path / machine (unlike a remote url).
- * Pure, exported for tests.
- */
-export function normalizeRootCommits(shas: ReadonlyArray<string>): string {
-  return [...new Set(shas.map((s) => s.trim()).filter((s) => s.length > 0))]
-    .sort()
-    .join(",");
-}
-
-/**
  * Durable, git-shared workspace id — byte-identical to track + h2a 0.68's
  * `durableWorkspaceId`:
  *
  *   workspaceId = "ws:" + sha256hex( rootCommitSHA + "\n" + worktreeRelPath )
  *
- * where `rootCommitSHA` is {@link normalizeRootCommits}' output and
+ * where `rootCommitSHA` is the output of `rootCommitsFromLog` (root-commits.ts) and
  * `worktreeRelPath` is "" for the primary worktree, else the basename of
  * `git rev-parse --git-dir` (the `.git/worktrees/<name>` dir) for a linked
  * worktree. Pinned vectors (shared with track): ("abc","") →

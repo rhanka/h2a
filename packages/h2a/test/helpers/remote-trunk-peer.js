@@ -456,7 +456,7 @@ export class FakeBinaryTrunkPeer {
   constructor(options = {}) {
     this.#meshId = options.meshId ?? "mesh-test";
     this.#tenantId = options.tenantId ?? "tenant-test";
-    this.#endpoint = options.endpoint ?? "wss://remote.sent-tech.ca/trunk/v1";
+    this.#endpoint = options.endpoint ?? "wss://remote.example.invalid/trunk/v1";
     this.#clock = options.clock ?? new FakeClock();
     this.#env = options.env ?? { H2A_REMOTE_CONTROL: "1", H2A_TEST_FAKES: "1" };
     this.#contract = options.contract ?? createSimulatedTrunkContractProvider();

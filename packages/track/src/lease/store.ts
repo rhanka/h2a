@@ -11,9 +11,9 @@
 // (reuse `withFileLock` on the leases path) so two processes never corrupt the JSON.
 //
 // ABANDONMENT IS CLOCKLESS, COMPUTED BY THE READER (the caller injects `now`): a lease is abandoned iff
-// `now − heartbeatAt > ttlMs`. The store itself holds NO clock for abandonment decisions — it only stamps
-// `acquiredAt`/`heartbeatAt`/`expiresAt` from the caller-injected clock at write time (so tests are
-// deterministic and the store stays pure/host-portable, like the rest of track).
+// `now − heartbeatAt > ttlMs`. Readers pass their own `now`. `acquire` is the exception: it
+// decides with the store clock (`opts.now`, the system clock by default) whether an existing lease can be
+// replaced. The same clock stamps `acquiredAt`/`heartbeatAt`/`expiresAt`; tests inject it.
 
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { randomBytes } from 'node:crypto'

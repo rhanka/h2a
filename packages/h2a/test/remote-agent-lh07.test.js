@@ -50,7 +50,7 @@ import {
 
 const MESH = "remote-test";
 const TENANT = "tenant-a";
-const ENDPOINT = "wss://remote.sent-tech.ca/trunk/v1";
+const ENDPOINT = "wss://remote.example.invalid/trunk/v1";
 // Every env handed to the code under test carries a fixture HOME/XDG dir: an env
 // without them resolves the config dir relative to the cwd and writes into the
 // checkout (share-allowlist.json under packages/h2a/.config).

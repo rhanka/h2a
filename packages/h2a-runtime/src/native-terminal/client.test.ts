@@ -160,6 +160,38 @@ describe("NativeTerminalClient connection loss", () => {
     expect(state.lastLocalSize).toBeUndefined();
     expect(state.holderKind).toBeUndefined();
     expect(state.controller?.controllerId).toBeUndefined();
+    expect(state.writeIfSeq).toBeUndefined();
+  });
+
+  it("writeIfSeq rejects an older host's unknown operation without falling back to write", async () => {
+    const { client, hostSide } = await connectedPair();
+    const lease = {
+      role: "controller", id: "legacy-session", generation: "legacy-gen",
+      incarnation: "legacy-inc", controllerId: "legacy-controller", epoch: 2,
+    } as const;
+    const operations: string[] = [];
+    hostSide.setEncoding("utf8");
+    let buffer = "";
+    hostSide.on("data", (chunk: string) => {
+      buffer += chunk;
+      let newline: number;
+      while ((newline = buffer.indexOf("\n")) >= 0) {
+        const request = JSON.parse(buffer.slice(0, newline)) as { id: string; operation: string };
+        buffer = buffer.slice(newline + 1);
+        operations.push(request.operation);
+        const result = request.operation === "list" ? [] : null;
+        hostSide.write(`${JSON.stringify({
+          version: 1, id: request.id,
+          ...(request.operation === "write-if-seq"
+            ? { ok: false, error: { code: "invalid-request", message: "unknown terminal operation" } }
+            : { ok: true, result }),
+        })}\n`);
+      }
+    });
+    await expect(client.writeIfSeq(lease, 5, "\r"))
+      .rejects.toMatchObject({ name: "NativeTerminalRemoteError", code: "invalid-request" });
+    await expect(client.list()).resolves.toEqual([]);
+    expect(operations).toEqual(["write-if-seq", "list"]);
   });
 
   it("LH-05 rejects with invalid-request when talking to an older host without the remote acquire op", async () => {

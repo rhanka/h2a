@@ -313,13 +313,13 @@ test("down revokes every entry and frees the slot for the next runner", () => {
   }
 });
 
-test("the lock record holds no secret: pid, host, time and process provenance only", () => {
+test("the lock record holds no secret: pid, host, time, share list version and process provenance only", () => {
   const fx = makeFixture();
   try {
     const claim = acquireRunnerLock({ waitMs: 0, ...fx.options });
     assert.equal(claim.ok, true);
     const raw = JSON.parse(readFileSync(resolveRunnerLockPath(fx.options), "utf8"));
-    assert.deepEqual(Object.keys(raw).sort(), ["hostname", "pid", "provenance", "startedAt", "token"]);
+    assert.deepEqual(Object.keys(raw).sort(), ["hostname", "pid", "provenance", "reads", "startedAt", "token"]);
     // The nested record is pinned too: it identifies the owning process, nothing else.
     assert.deepEqual(
       Object.keys(raw.provenance).sort(),

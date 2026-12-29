@@ -37,7 +37,7 @@ const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
 const H2A_BIN = join(REPO_ROOT, "packages", "h2a", "dist", "bin.js");
 const MESH = "remote-test";
 const TENANT = "tenant-a";
-const ENDPOINT = "wss://remote.sent-tech.ca/trunk/v1";
+const ENDPOINT = "wss://remote.example.invalid/trunk/v1";
 
 class AsyncFakeClock {
   #now;
