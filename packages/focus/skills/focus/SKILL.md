@@ -8,6 +8,9 @@ tools: []
 
 # Focus — help the owner make a real decision
 
+> Abandoned for owner dossiers since 29 December 2026. Use the `decision-dossier` skill for every new
+> dossier. This text only serves to read and maintain existing Focus documents.
+
 Method capability: `sentropic.focus.decision-dossier`. Prepare a
 `DecisionDossierDocument` using schema
 `urn:sentropic:focus:DecisionDossierDocument:1.2.0`
