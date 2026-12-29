@@ -84,7 +84,7 @@ if (!PAYLOADS.includes(input?.tool_name)) process.exit(0);
 const { unsheets } = pages(input.tool_name, input.tool_input);
 const unreadable = unsheets.find((page) => page.html === undefined);
 if (unreadable) {
-  deny(`Blocked artifact publish: ${unreadable.label} cannot be read (${unreadable.reason}). Build the page with h2a_focus_build first.`);
+  deny(`Blocked artifact publish: ${unreadable.label} cannot be read (${unreadable.reason}), so the page is refused here. Native design-system pages are not accepted on claude.ai yet. The decision-dossier skill says where to publish an owner dossier.`);
 }
 const refused = unsheets.find((page) => !isFocusBuild(page.html));
 if (refused) {
@@ -96,7 +96,7 @@ if (refused) {
     );
   }
   deny(
-    "Blocked artifact publish: this page is not a Focus build. Decision dossiers and reports are published only from a Focus build " +
-    "(build with h2a_focus_build, see the decision-dossier skill); hand-written HTML is refused.",
+    "Blocked artifact publish: this page is refused here. Native design-system pages are not accepted on claude.ai yet. " +
+    "The decision-dossier skill says where to publish an owner dossier.",
   );
 }
