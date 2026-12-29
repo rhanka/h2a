@@ -384,7 +384,7 @@ target in a loop that wakes it. A loop controller is not a reminder timer: its r
 
 ### Owner decision dossiers
 
-Use the `decision-dossier` skill. It follows the design-system recipe. The Focus tools built into h2a are abandoned for owner dossiers: do not call them.
+Use the `decision-dossier` skill. It is the manual; the design-system module builds the page. The old Focus tools of h2a are retired for owner dossiers: do not call them.
 
 ### `/h2a model "<situation>"`
 

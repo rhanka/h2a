@@ -71,9 +71,9 @@ Owner gates: read `assets/owner-gates.md`; record their outcome only from the re
 
 Analyst: run `assets/self-audit.md`, fix failures and re-check before handoff. Conductor: present the supplied dossier and follow up.
 
-**Default output: a native design-system page, delivered as one standalone file, never a claude.ai artifact and never an h2a Focus page.**
-Analyst: build it with the `decision-dossier` skill, which gives the recipe, the place of publication and the writing rules. These rules bind every dossier:
-**R1** design-system recipe only, never hand-made HTML/SVG/Mermaid;
+**Default output: a native design-system page, delivered as one standalone file, never a claude.ai artifact and never a page of the old Focus tools.**
+Analyst: build it with the `decision-dossier` skill, which gives the design-system module, the place of publication and the writing rules. These rules bind every dossier:
+**R1** design-system module only, never hand-made HTML/SVG/Mermaid;
 **R2** selectable cards + copyable response line;
 **R3** ask natively too, recommended first;
 **R4** check every diagram at 412 px (overflow blocks delivery);

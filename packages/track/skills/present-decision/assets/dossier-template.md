@@ -1,7 +1,7 @@
 # Decision <subject> — <decision object>
 
-Default delivery: a native design-system page in one standalone file, never a claude.ai artifact and never an h2a Focus page.
-Build it with the `decision-dossier` skill and its recipe, and replace every example.
+Default delivery: a native design-system page in one standalone file, never a claude.ai artifact and never a page of the old Focus tools.
+Build it with the `decision-dossier` skill and the design-system module, and replace every example.
 Use the following as the content checklist for the document sections, not an alternative renderer.
 
 > Title: one short line, plain words, no slogan/thesis. HTML `<title>` identical to visible title;

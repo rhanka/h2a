@@ -102,7 +102,7 @@ test("focus/SKILL.md delimits a neutral writing block with FOCUS-WRITING-START/F
   }
 });
 
-test("decision-dossier SKILL.md follows the design-system recipe and calls no h2a Focus tool", () => {
+test("decision-dossier SKILL.md sends the page to the design-system module and calls no h2a Focus tool", () => {
   const skill = readFileSync(DECISION_DOSSIER_SKILL_URL, "utf8");
   assert.match(skill, /^---\r?\n[\s\S]*?^name:\s*decision-dossier\s*$[\s\S]*?^description:\s*\S+[\s\S]*?\r?\n---/m);
 
@@ -112,8 +112,10 @@ test("decision-dossier SKILL.md follows the design-system recipe and calls no h2
   assert.doesNotMatch(skill, /\bh2a\s+focus\s+(?:template|check|build|publish|get|status|serve|feedback)\b/);
   assert.doesNotMatch(skill, /FOCUS-WRITING/);
 
-  // The recipe is a public link: a local path cannot be read on another machine.
-  assert.match(skill, /^Recipe: \S*https:\/\/github\.com\/rhanka\/sent-tech-design-system\/\S+/m);
+  // An exact published version: a range or a local archive would not build the same page everywhere.
+  assert.match(skill, /^Module: `@sentropic\/decision-dossier@\d+\.\d+\.\d+`$/m);
+  for (const step of ["check", "build", "verify"]) assert.match(skill, new RegExp(`^\\d\\. \`${step}\` the `, "m"));
+  assert.match(skill, /does not prove who made the page and gives no right to publish/);
   assert.doesNotMatch(skill, /\/home\//);
   assert.match(skill, /\*\*simple\*\* for steps, \*\*ArchiMate\*\* for an architecture, \*\*atlas\*\*/);
   assert.match(skill, /Every diagram can be folded/);
@@ -124,14 +126,14 @@ test("decision-dossier SKILL.md follows the design-system recipe and calls no h2
 
   // Delivery: nothing checks automatically yet, so another reader is required.
   assert.match(skill, /No publication guard checks these pages yet/);
-  assert.match(skill, /Run every check named in the recipe\. All must pass/);
+  assert.match(skill, /`check` and `verify` have both accepted/);
   assert.match(skill, /Never make a page or a diagram by hand, in HTML, SVG or Mermaid/);
   assert.match(skill, /If there is no request, do not present the dossier/);
   assert.match(skill, /not the author, must read the page before it is sent to the owner/);
   assert.match(skill, /Access stays restricted to the named readers/);
   assert.match(skill, /signed-out visitor, who must see nothing/);
   assert.match(skill, /publish no dossier there/);
-  assert.match(skill, /Do not go back to Focus/);
+  assert.match(skill, /Do not go back to the old Focus tools/);
   assert.match(skill, /360, 390, 412 and 1440 px/);
 
   // Only the owner's explicit answer counts, and one writer records it.

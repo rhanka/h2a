@@ -18,7 +18,7 @@ describe('present-decision readability contract', () => {
     expect(text).not.toMatch(/\bh2a_focus_\w+/)
     expect(text).not.toContain('h2a focus build')
     expect(text).toMatch(/native design-system page/)
-    expect(text).toMatch(/(?:never an|no) h2a Focus page/)
+    expect(text).toMatch(/(?:never a|no) page of the old Focus tools/)
     expect(text).toMatch(/ecosystem/)
     expect(text).toMatch(/never a claude.ai artifact|no claude.ai artifact/)
   })
