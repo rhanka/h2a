@@ -17,7 +17,7 @@
  * (packages/h2a/test discovery), so a red here blocks every gate.
  */
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -25,6 +25,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import YAML from "yaml";
 
+import { candidateTag, packageVersionsFor } from "../../../scripts/release-candidate.mjs";
 import { releaseContractFailures } from "../../../scripts/release-workflow-contract.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -536,6 +537,9 @@ test("R8.2: @sentropic/track publishes the VERIFIED tarball bytes — pinned COM
     'if [[ "$v" == *-rc.* ]]; then',
     'tagArgs="--tag next"',
     'fi',
+    'if [[ "$v" == "0.98.13-rc.29" ]]; then',
+    'tagArgs="--tag hold"',
+    'fi',
     "(cd dist-tarballs && sha256sum --check --strict sha256sums.txt)",
     'if ! npm publish "./dist-tarballs/sentropic-track-${v}.tgz" --access public $tagArgs; then',
     'echo "::error::@sentropic/track@$v: npm publish failed (not published)." >&2',
@@ -745,7 +749,8 @@ test('post-publish smoke waits for exact registry visibility, packument, and tar
   );
   assert.match(script, /--budget-seconds 1800/);
   assert.match(script, /--check-packument/);
-  assert.match(script, /--require-dist-tag next/);
+  assert.match(script, /rcTag="next"/);
+  assert.match(script, /--require-dist-tag "\$rcTag"/);
   assert.match(script, /--budget-seconds 1200/);
   assert.match(script, /--check-tarball/);
   assert.match(script, /--verify-tarball-integrity/);
@@ -760,4 +765,22 @@ test('post-publish smoke waits for exact registry visibility, packument, and tar
   assert.ok(totalSleepSeconds >= 600, `install retry sleep budget must be >= 600s (got ${totalSleepSeconds}s)`);
   const refusals = script.match(/refusing RC attestation/g) ?? [];
   assert.ok(refusals.length >= 4, `every RC smoke failure path (visibility, tarball, install, integrity) must fail closed refusing RC attestation (found ${refusals.length})`);
+});
+
+test("a held candidate never takes the next dist-tag", () => {
+  const steps = job("publish").steps, base = (name) => JSON.parse(readFileSync(new URL(`../../${name}/package.json`, import.meta.url), "utf8")).version.split("-")[0];
+  const bash = (script, value) => execFileSync("bash", ["-euo", "pipefail", "-c", script, "bash", value], { encoding: "utf8" });
+  for (const [version, tag] of [["0.98.13-rc.28", "next"], ["0.98.13-rc.29", "hold"], ["0.98.13-rc.30", "next"]]) {
+    assert.equal(candidateTag(version), tag, "the attestation reads the same tag");
+    const packages = Object.entries(packageVersionsFor(version, base("focus"), base("cli")));
+    assert.equal(packages.length, 6);
+    for (const [name, packageVersion] of packages) {
+      const run = String(steps.find((step) => step.name?.startsWith(`Publish ${name} `)).run);
+      const rules = run.slice(run.indexOf('[[ "$v" == *-rc.* ]]') - (name === "@sentropic/cli" ? 0 : 3), run.search(/^ *(# SPEC|\(cd dist-tarballs)/m));
+      assert.equal(bash(`v="$1"; tagArgs=""\n${rules}\nprintf %s "$tagArgs"`, packageVersion), `--tag ${tag}`, `${name}@${packageVersion}`);
+    }
+    const smoke = String(steps.find((step) => step.id === "post-publish-smoke").run);
+    const from = smoke.indexOf('rcTag="next"'), rule = smoke.slice(from, smoke.indexOf("\nif", smoke.indexOf("\n", from) + 1));
+    assert.equal(bash(`RELEASE_VERSION="$1"\n${rule}\nprintf %s "$rcTag"`, version), tag);
+  }
 });
