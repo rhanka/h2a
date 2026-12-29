@@ -29,7 +29,7 @@ This skill is the manual. It no longer builds pages (owner decision, 29 December
 
 Module: `@sentropic/decision-dossier@MODULE-VERSION-PENDING`
 
-One JSON file goes in, one page comes out. Read the schema, the list of fields and the complete example shipped in the package before you write. Its limits win over this text.
+One JSON file goes in, one page comes out. Read the schema, the list of fields and the complete example shipped in the package before you write. It holds every visual rule: this manual checks no design.
 
 1. Write the JSON file in the repository that owns the decision. Keep client data there.
 2. `check` the file. Correct every refusal at the place it names. Never remove a fact to pass.
@@ -40,21 +40,22 @@ One JSON file goes in, one page comes out. Read the schema, the list of fields a
 
 - Use a diagram only when it helps to decide. Choose one of three kinds: **simple** for steps, **ArchiMate** for an architecture, **atlas** to explore from one part to the next with folding.
 - On an architecture diagram, every card names its repository and its package.
-- Every diagram can be folded. No rounded frame with a coloured edge.
-- An arrow label has 1 to 3 short words.
+- Prefer 1 to 3 short words for an arrow label.
 - Every card and zone has a kicker (the short line above the title), a title and a short text, wherever the module provides them. None is empty.
 - Keep the identifiers of the dossier, questions, options and blocks the same from one version to the next.
 
 ## Write for the owner
 
+The structure is required and the module checks it. The lengths below are advice: a longer text is never a reason to refuse or hold back a dossier.
+
 - **Request first.** Quote the owner's own words exactly. If there is no request, do not present the dossier: find the request first. Never invent a quotation.
-- **Title.** One line, 100 characters at most: the subject and what must be decided.
+- **Title.** One line, about 100 characters: the subject and what must be decided.
 - **Stakes.** Say what changes for the owner: cost, disruption, access, and how to go back.
-- **Length.** About 2 minutes of reading for small stakes, 8 for medium, 30 at most for high.
+- **Length.** About 2 minutes of reading for small stakes, 8 for medium, 30 for high.
 - **One decision per question.** Give the context in the question itself. Split hidden choices such as defaults, spending, permissions and rollout.
 - **Options.** 2 to 4, each with its consequence for the owner in one line. Put the recommended one first and give the reason.
 - **Plain words.** No internal code, build name or unexplained acronym. Explain a needed term where it first appears.
-- **Short text.** 20 words a sentence, 60 words and 3 sentences a paragraph. Put the essential point first.
+- **Short text.** About 20 words a sentence, 60 words and 3 sentences a paragraph. Put the essential point first.
 - **Facts.** Give numbers, dates and units. Mark what is `unknown`, `unverified` or `partial`.
 - **Language.** Use the owner's language on the page.
 

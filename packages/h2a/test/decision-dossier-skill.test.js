@@ -118,7 +118,8 @@ test("decision-dossier SKILL.md sends the page to the design-system module and c
   assert.match(skill, /does not prove who made the page and gives no right to publish/);
   assert.doesNotMatch(skill, /\/home\//);
   assert.match(skill, /\*\*simple\*\* for steps, \*\*ArchiMate\*\* for an architecture, \*\*atlas\*\*/);
-  assert.match(skill, /Every diagram can be folded/);
+  assert.match(skill, /lengths below are advice: a longer text is never a reason to refuse/);
+  assert.match(skill, /this manual checks no design/);
 
   // Effort sizing stays in present-decision, without a copy of its criteria table.
   assert.match(skill, /present-decision/);

@@ -6,7 +6,7 @@ Missing input means **Incomplete**. Request input, never validation.
   HTML `<title>` matches visible title; small type (≤1.25rem), thin band, no hero.
 - [ ] **Owner interest:** owner benefit, risk and intention. No agent inconvenience/false problems.
 - [ ] **Reading budget:** fits the stakes; question, context, 2–4 short options,
-  recommendation: 2 minutes, 400 words max.
+  recommendation: about 2 minutes, 400 words. Length is advice, never a blocker.
 - [ ] **Self-contained:** representative scenario, behavior, affected people,
   constraints clear without links. Plain words; no opaque codes.
 - [ ] **Rules R1–R7:** design-system module only; selectable cards+answer line; comments;

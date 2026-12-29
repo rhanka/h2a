@@ -34,7 +34,7 @@ Analyst: start with what changes for the owner; agent inconvenience never justif
   Two moderate triggers also qualify; explain the concrete owner impact, not the trigger.
 
 Declare a reading budget proportional to the stakes: each self-contained question, context,
-options and recommendation fit **2 minutes** (400 words). State questions and time.
+options and recommendation take about **2 minutes** (400 words); length is advice, never a blocker. State questions and time.
 No choice or risk hidden.
 
 ## 2. Ground the decision
