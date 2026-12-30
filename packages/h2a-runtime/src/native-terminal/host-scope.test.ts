@@ -14,17 +14,28 @@ vi.mock("node:fs", async importOriginal => ({
 afterEach(() => { vi.resetAllMocks(); vi.useRealTimers(); });
 
 describe("native host memory scope", () => {
-  it("should put each session in a sibling scope with a hard memory ceiling", async () => {
+  it.each([
+    ['s "259.9-0ubuntu0.1"\n', true],
+    ['s "253"\n', true],
+    ['s "252.39-1~deb12u1"\n', false],
+    ["", false],
+  ])("should cap each session without exposing its neighbours (manager %j)", async (version, continues) => {
     vi.mocked(spawnSync).mockImplementation((_command, args) => {
+      if (args!.includes("get-property")) return { status: 0, stdout: version } as ReturnType<typeof spawnSync>;
       vi.mocked(readFileSync).mockReturnValue(`0::/user.slice/app.slice/${args![8]}\n`);
       return { status: 0 } as ReturnType<typeof spawnSync>;
     });
     expect(typeof scopes.isolateNativeTerminalSession).toBe("function");
     expect(await scopes.isolateNativeTerminalSession()).toEqual({ isolated: true });
-    const args = vi.mocked(spawnSync).mock.calls[0]![1]!;
+    const args = vi.mocked(spawnSync).mock.calls.at(-1)![1]!;
     expect(args[8]).toMatch(/^h2a-session-.*\.scope$/);
-    expect(args).toEqual(expect.arrayContaining(["MemoryMax", "MemorySwapMax", "MemoryHigh"]));
-    expect(args).toContain("none");
+    expect(args).toEqual(expect.arrayContaining(["MemoryMax", "MemorySwapMax"]));
+    expect(args).not.toContain("MemoryHigh");
+    expect(args[args.indexOf("ManagedOOMPreference") + 2]).toBe("none");
+    expect(args.includes("OOMPolicy")).toBe(continues);
+    if (continues) expect(args[args.indexOf("OOMPolicy") + 2]).toBe("continue");
+    // busctl reads this count, then as many (name, type, value) triples; PIDs also has a length.
+    expect(args.slice(11, -1)).toHaveLength(Number(args[10]) * 3 + 1);
     const max = Number(args[args.indexOf("MemoryMax") + 2]);
     expect(max).toBeGreaterThan(0);
     expect(max).toBeLessThanOrEqual(8 * 1024 ** 3);

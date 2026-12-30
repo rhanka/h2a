@@ -10,7 +10,6 @@ function parseScopeArgv(argv: readonly string[]): {
   let memoryPolicy: "default" | "agy" | undefined;
   let sessionClass: "human" | "background" | undefined;
   let slice: "app.slice" | "h2a-agents.slice" | undefined;
-  let oomPreference: "avoid" | "none" | undefined;
   let idx = 2;
   while (idx < argv.length) {
     const token = argv[idx]!;
@@ -42,7 +41,7 @@ function parseScopeArgv(argv: readonly string[]): {
     if (token.startsWith("--oom-pref=")) {
       const val = token.slice("--oom-pref=".length);
       if (val !== "avoid" && val !== "none") throw new Error(`invalid oom preference: ${val}`);
-      oomPreference = val;
+      // Accepted from a host started before the upgrade, no longer used.
       idx++;
       continue;
     }
@@ -54,7 +53,6 @@ function parseScopeArgv(argv: readonly string[]): {
       ...(memoryPolicy !== undefined ? { memoryPolicy } : {}),
       ...(sessionClass !== undefined ? { sessionClass } : {}),
       ...(slice !== undefined ? { slice } : {}),
-      ...(oomPreference !== undefined ? { oomPreference } : {}),
     },
     command,
     args,
