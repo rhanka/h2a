@@ -44,7 +44,7 @@ let started;
 setInterval(() => {
   writeFileSync(beat, String(Date.now()));
   if (started || !child || !existsSync(beat + '.start')) return;
-  started = spawn(process.execPath, [child, ...args], { stdio: 'inherit' });
+  started = spawn(process.execPath, [child, ...args], { stdio: 'inherit', env: { ...process.env, UV_THREADPOOL_SIZE: '8' } });
   started.on('exit', (code, signal) => writeFileSync(beat + '.exit', signal ?? String(code)));
 }, 250);`);
 writeFileSync(join(root, 'growth.mjs'), `
@@ -53,11 +53,17 @@ setInterval(() => { if (held.length < 200) held.push(Buffer.alloc(8 * 1024 ** 2,
 // Anonymous memory cannot leave (no swap), so only the file cache is evicted and read again.
 writeFileSync(join(root, 'reread.mjs'), `
 import { open } from 'node:fs/promises';
-globalThis.held = Buffer.alloc(750 * 1024 ** 2, 1);
-await Promise.all(process.argv.slice(2).map(async path => {
-  const file = await open(path); const buffer = Buffer.alloc(1024 ** 2);
-  for (;;) for (let at = 0; (await file.read(buffer, 0, buffer.length, at)).bytesRead; at += buffer.length);
-}));`);
+globalThis.held = Buffer.alloc(800 * 1024 ** 2, 1);
+// Two large files read in order evict the pages; two small ones read at random want
+// them back soon, which the kernel counts as thrashing.
+const loop = async (path, random) => {
+  const file = await open(path); const { size } = await file.stat();
+  const buffer = Buffer.alloc(random ? 64 * 1024 : 1024 ** 2);
+  for (let at = 0; ; at = random ? Math.floor(Math.random() * size / 4096) * 4096 : (at + buffer.length) % size)
+    await file.read(buffer, 0, buffer.length, at);
+};
+const paths = process.argv.slice(2);
+await Promise.all([...paths.slice(0, 2).map(path => loop(path, false)), ...paths.slice(2).flatMap(path => [1, 2, 3].map(() => loop(path, true)))]);`);
 
 const cgroup = pid => readFileSync(`/proc/${pid}/cgroup`, 'utf8').trim().split('::')[1];
 const groups = [];
@@ -86,9 +92,13 @@ const pressure = () => Number(/^full avg10=([\d.]+)/m.exec(
 
 try {
   const files = [];
-  if (mode === 'reread') for (let i = 0; i < 4; i++) {
-    files.push(join(root, `data-${i}`));
-    execFileSync('dd', ['if=/dev/zero', `of=${files.at(-1)}`, 'bs=1M', 'count=512', 'conv=fsync', 'status=none']);
+  if (mode === 'reread') {
+    for (const megabytes of [1024, 1024, 96, 96]) {
+      files.push(join(root, `data-${files.length}`));
+      execFileSync('dd', ['if=/dev/zero', `of=${files.at(-1)}`, 'bs=1M', `count=${megabytes}`, 'conv=fsync', 'status=none']);
+    }
+    // Pages cached by dd belong to another group: the session would never reach its limit.
+    execFileSync('sudo', ['sysctl', '-q', 'vm.drop_caches=3']);
   }
   // The terminal host is the only group that keeps "avoid".
   const hostEntry = join(root, 'host.mjs');
@@ -109,10 +119,11 @@ const file = process.argv[2]; process.argv.splice(1, 1); await import(file);`);
 
   writeFileSync(`${busy.beat}.start`, '');
 
-  let top = 0;
+  let top = 0, lastEvents = '';
   const seconds = mode === 'before' ? 150 : 90;
   for (const end = Date.now() + seconds * 1000; Date.now() < end; await pause(500)) {
     if (existsSync(`/sys/fs/cgroup/user.slice/user-${uid}.slice/user@${uid}.service/memory.pressure`)) top = Math.max(top, pressure());
+    try { lastEvents = setting(busy, 'memory.events').replaceAll('\n', ' '); } catch { /* group closed */ }
     if (mode === 'before' && idle.some(item => !item.alive())) break;
     if (mode === 'reread' && !busy.alive()) break;
   }
@@ -122,7 +133,7 @@ const file = process.argv[2]; process.argv.splice(1, 1); await import(file);`);
   const heavyExit = existsSync(exit) ? readFileSync(exit, 'utf8') : 'still running';
   const result = { mode, top, heavyExit, kills: kills(),
     alive: Object.fromEntries(groups.map(item => [item.name, fresh(item)])),
-    events: busy.alive() ? setting(busy, 'memory.events').replaceAll('\n', ' ') : 'group closed' };
+    events: lastEvents };
   console.log(JSON.stringify(result, null, 2));
 
   assert.ok(result.alive.host, 'the terminal host must live');
@@ -134,6 +145,8 @@ const file = process.argv[2]; process.argv.splice(1, 1); await import(file);`);
     for (const item of idle) assert.ok(result.alive[item.name], `${item.name} was killed or stopped answering`);
     assert.ok(result.kills.every(line => line.includes(busy.path)), 'systemd-oomd may only kill the busy session');
   }
+  if (mode === 'reread')
+    assert.ok(Number(/ max (\d+)/.exec(lastEvents)[1]) > 1000, 'the session must really stay at its limit');
   if (mode === 'growth') {
     assert.equal(heavyExit, 'SIGKILL', 'the kernel must stop the child that grew');
     assert.ok(result.alive.busy, 'the CLI must survive its child');
