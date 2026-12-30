@@ -62,7 +62,7 @@
 - [x] Publish `@sentropic/h2a@0.1.26`
 - [x] Publish `@sentropic/h2a-cli@0.1.26`
 - [x] Fix CLI package publication so the `h2a` bin is preserved
-- [x] Choose the project license (MIT — DEC-027)
+- [x] Choose the project license (MIT — DEC-027, then Apache-2.0 — DEC-126)
 - [x] Deprecate `@sentropic/h2a-cli@0.1.0` with a clear message
 - [x] Automate release/publish flow (`npm run release -- --version X.Y.Z` + `vX.Y.Z` tag workflow publishing both packages through npm Trusted Publishing — DEC-038)
 - [x] Configure npm Trusted Publishing for `@sentropic/h2a` and `@sentropic/h2a-cli` (`rhanka/h2a`, `release.yml`, allowed action `npm publish`; requires `npm@11.15.0+` or npmjs.com UI)
