@@ -1,23 +1,26 @@
 // One session at its memory limit must pay alone. Real systemd-oomd, real kills:
 // disposable GitHub hosted VM only, never a workstation.
-// usage: node scripts/owner-lab/oomd-neighbours.mjs <before|ranking|growth|reread>
+// usage: node scripts/owner-lab/oomd-neighbours.mjs <before|ranking|growth|reread|open|file>
 //   before  growth with the last released settings: an idle session must die (the defect)
 //   ranking same, but the busy session has no protection: oomd must choose it first
 //   growth  a child allocates past the limit: only that child dies
-//   reread  a child re-reads more files than fit under the limit: no idle session dies
+//   reread  a child re-reads more files than fit under the limit: no idle session dies.
+//           The pressure stays low there, so it proves nothing about the order of victims.
+//   open    a session opened with the released settings, repaired by set-property
+//   file    same, repaired by a drop-in file and a reload
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
-import { join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { setTimeout as pause } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 
 assert.equal(process.env.GITHUB_ACTIONS, 'true', 'Requires a disposable GitHub hosted VM');
 assert.equal(process.env.RUNNER_ENVIRONMENT, 'github-hosted', 'Self-hosted workstations are forbidden');
 const mode = process.argv[2];
-assert.ok(['before', 'ranking', 'growth', 'reread'].includes(mode), `unknown case: ${mode}`);
-const released = mode === 'before' || mode === 'ranking';
+assert.ok(['before', 'ranking', 'growth', 'reread', 'open', 'file'].includes(mode), `unknown case: ${mode}`);
+const released = ['before', 'ranking', 'open', 'file'].includes(mode);
 
 const RELEASED = 'ad75e9d9b70ea69784a75d00f00a6561b286d40b'; // last main with the defect
 const LIMIT = 1024 ** 3;
@@ -87,6 +90,12 @@ const session = (name, preference, megabytes, heavy) => group(name,
   [entry, '--memory-policy=default', '--session-class=human', '--slice=app.slice', `--oom-pref=${preference}`, '--', process.execPath],
   megabytes, heavy);
 const setting = (item, file) => readFileSync(join('/sys/fs/cgroup', item.path, file), 'utf8').trim();
+// What oomd really reads; systemctl may show a preference that was never written here.
+const mark = item => /user\.oomd_(\w+)/.exec(execFileSync('sh', ['-c',
+  'tar --xattrs --xattrs-include="user.*" --no-recursion -cf - -C "$1" "$2" | tr -c "[:print:]" "\\n"', 'mark',
+  join('/sys/fs/cgroup', dirname(item.path)), basename(item.path)], { encoding: 'utf8' }))?.[1];
+const manager = args => execFileSync('systemctl', ['--user', ...args], { encoding: 'utf8',
+  env: { ...process.env, XDG_RUNTIME_DIR: runtimeDir, DBUS_SESSION_BUS_ADDRESS: `unix:path=${runtimeDir}/bus` } });
 const kills = () => execFileSync('sudo', ['journalctl', '-u', 'systemd-oomd', '--since', `@${started}`, '-o', 'cat', '--no-pager'], { encoding: 'utf8' })
   .split('\n').filter(line => /^Killed /.test(line));
 const pressure = () => Number(/^full avg10=([\d.]+)/m.exec(
@@ -119,10 +128,26 @@ const file = process.argv[2]; process.argv.splice(1, 1); await import(file);`);
   assert.equal(setting(busy, 'memory.swap.max'), '0');
   assert.equal(setting(busy, 'memory.high') === 'max', !released);
 
+  if (mode !== 'ranking') assert.equal(mark(busy), released ? 'avoid' : undefined);
+  const unit = basename(busy.path);
+  if (mode === 'open') manager(['set-property', '--runtime', unit, 'ManagedOOMPreference=none', 'MemoryHigh=infinity']);
+  if (mode === 'file') {
+    const folder = join(process.env.HOME, '.config/systemd/user/h2a-session-.scope.d');
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(join(folder, '90-pays-alone.conf'), '[Scope]\nMemoryHigh=infinity\nOOMPolicy=continue\nManagedOOMPreference=none\n');
+    manager(['daemon-reload']);
+    assert.match(manager(['show', unit, '-p', 'OOMPolicy']), /=continue$/m);
+  }
+  if (mode === 'open' || mode === 'file') {
+    assert.equal(setting(busy, 'memory.high'), 'max');
+    assert.equal(mark(busy), undefined, 'oomd must no longer see the protection');
+    assert.equal(mark(host), 'avoid', 'the terminal host must keep its protection');
+  }
+
   writeFileSync(`${busy.beat}.start`, '');
 
   let top = 0, lastEvents = '';
-  const seconds = released ? 150 : 90;
+  const seconds = mode === 'before' || mode === 'ranking' ? 150 : 90;
   for (const end = Date.now() + seconds * 1000; Date.now() < end; await pause(500)) {
     if (existsSync(`/sys/fs/cgroup/user.slice/user-${uid}.slice/user@${uid}.service/memory.pressure`)) top = Math.max(top, pressure());
     try { lastEvents = setting(busy, 'memory.events').replaceAll('\n', ' '); } catch { /* group closed */ }
@@ -150,7 +175,12 @@ const file = process.argv[2]; process.argv.splice(1, 1); await import(file);`);
   if (mode === 'ranking') assert.ok(result.kills.length > 0 && !busy.alive(), 'the busy session must be the first victim');
   if (mode === 'reread')
     assert.ok(Number(/ max (\d+)/.exec(lastEvents)[1]) > 1000, 'the session must really stay at its limit');
-  if (mode === 'growth') {
+  if (mode === 'open') {
+    // OOMPolicy cannot follow set-property: the whole session closes, and only that one.
+    assert.ok(!busy.alive(), 'the busy session was expected to close');
+    assert.deepEqual(result.kills, []);
+  }
+  if (mode === 'growth' || mode === 'file') {
     assert.equal(heavyExit, 'SIGKILL', 'the kernel must stop the child that grew');
     assert.ok(result.alive.busy, 'the CLI must survive its child');
     assert.deepEqual(result.kills, []);
