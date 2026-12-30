@@ -71,8 +71,7 @@
     "access": "public"
   },
   "bin": {
-    "h2a": "dist/bin.js",
-    "cluster-mesh": "dist/cluster-mesh-bin.js"
+    "h2a": "dist/bin.js"
   },
   "scripts": {
     "build": "node ../../scripts/clean-workspace-dist.mjs && tsc -b --force && node ../../scripts/copy-vendored-engram-live.mjs",
