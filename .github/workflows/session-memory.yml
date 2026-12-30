@@ -1,0 +1,48 @@
+name: Session memory
+# A session at its memory limit must not make systemd-oomd kill its neighbours.
+# Uses the image, systemd and oomd settings of the workstations (50 %, 20 s).
+on:
+  pull_request:
+    paths:
+      - 'packages/h2a-runtime/src/native-terminal/host-scope.ts'
+      - 'packages/h2a-runtime/src/native-terminal/session-scope.ts'
+      - 'scripts/owner-lab/oomd-neighbours.mjs'
+      - '.github/workflows/session-memory.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  oomd:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        case: [before, growth, reread]
+    steps:
+      - uses: actions/checkout@v4
+      - run: git fetch --no-tags --depth=1 origin ad75e9d9b70ea69784a75d00f00a6561b286d40b
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - name: Start systemd-oomd with the settings of the workstations
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -q
+          sudo apt-get install -yq systemd-oomd
+          sudo mkdir -p /etc/systemd/oomd.conf.d /etc/systemd/system/user@.service.d
+          printf '[OOM]\nDefaultMemoryPressureDurationSec=20s\n' | sudo tee /etc/systemd/oomd.conf.d/90-lab.conf
+          printf '[Service]\nManagedOOMMemoryPressure=kill\nManagedOOMMemoryPressureLimit=50%%\n' | sudo tee /etc/systemd/system/user@.service.d/90-lab.conf
+          sudo systemctl daemon-reload
+          sudo systemctl restart systemd-oomd
+          sudo loginctl enable-linger "$(id -un)"
+          sudo systemctl restart "user@$(id -u).service"
+          systemctl --version | head -1; uname -r; free -m
+          sudo oomctl
+      - run: node scripts/owner-lab/oomd-neighbours.mjs ${{ matrix.case }}
+      - if: always()
+        run: sudo journalctl -u systemd-oomd --no-pager -o cat | tail -40
