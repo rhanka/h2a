@@ -23,6 +23,7 @@ This skill is the manual. It no longer builds pages (owner decision, 29 December
 
 - Call no tool whose name starts with `h2a_focus_`, even when it is still listed.
 - Do not start a new page from an old Focus dossier or its diagrams. Take the facts and write the dossier again.
+- Keep old dossiers readable. Leave their pages and source files as they are: do not convert, move or delete them. A page already built opens on its own.
 - Never make a page or a diagram by hand, in HTML, SVG or Mermaid. If the module below is missing or fails, say so and wait.
 
 ## Build the page with the design-system module
