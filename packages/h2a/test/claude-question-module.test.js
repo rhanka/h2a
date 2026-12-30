@@ -14,7 +14,7 @@ test("the Claude question module is the exact file of the installed cluster-mesh
   );
 });
 
-test("only Claude loads the module: Codex refuses a hooks file with an unknown field", () => {
+test("only the Claude manifest names the module: Codex refuses a hooks file with an unknown field", () => {
   assert.deepEqual(json("../.claude-plugin/plugin.json").hooks, ["./hooks/hooks.json", "./hooks/claude.json"]);
   assert.deepEqual(json("../hooks/claude.json"), { modules: ["./register.js"] });
   assert.equal(json("../.codex-plugin/plugin.json").hooks, "./hooks/hooks.json");

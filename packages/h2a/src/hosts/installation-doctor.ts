@@ -361,7 +361,7 @@ function finding(
 }
 
 function isBlockingFinding(entry: HostInstallationFinding): boolean {
-  return !["config-preserved", "orphan-cache", "host-not-installed", "operator-preserved"].includes(entry.code);
+  return !["config-preserved", "orphan-cache", "host-not-installed", "operator-preserved", "plugin-disabled"].includes(entry.code);
 }
 
 type HostFindingBucket = "preserved" | "failure" | "unverifiable";
@@ -1590,7 +1590,8 @@ function inspectClaude(home: string, version: string): MutableHostReport {
     report.findings.push(finding("plugin-missing", "Claude does not install the canonical h2a@sentropic plugin.", installedPath));
   }
   const enabledPlugins = claudeEnabledPlugins(settings.value);
-  if (canonicalEntries.length > 0 && enabledPlugins[H2A_PLUGIN_SELECTOR] === false) {
+  const disabled = canonicalEntries.length > 0 && enabledPlugins[H2A_PLUGIN_SELECTOR] === false;
+  if (disabled) {
     // Report only: a person may have disabled it on purpose.
     report.findings.push(finding("plugin-disabled", `Claude has disabled the canonical h2a@sentropic plugin; enable it with: claude plugin enable ${H2A_PLUGIN_SELECTOR}`, settingsPath));
   }
@@ -1635,8 +1636,8 @@ function inspectClaude(home: string, version: string): MutableHostReport {
       if (isTrackJsonMcp(entry)) directTrack++;
     }
   }
-  const endpointCount = (canonicalEntries.length > 0 ? 1 : 0) + directH2a;
-  if (endpointCount !== 1) {
+  const endpointCount = (canonicalEntries.length > 0 && !disabled ? 1 : 0) + directH2a;
+  if (endpointCount !== 1 && !(disabled && directH2a === 0)) {
     report.findings.push(finding("h2a-endpoint-count", `Claude exposes ${endpointCount} H2A endpoints; exactly one plugin endpoint is required.`));
   }
   if (directTrack > 0) {
@@ -2822,7 +2823,8 @@ function repairClaude(
   }
   const canonical = h2aPluginEntries(initialPlugins[H2A_PLUGIN_SELECTOR]);
   const action = canonical.length === 0 ? "install" : "update";
-  if (needsPlugin && !needsMarketplace) {
+  const needsRelease = before.findings.some((entry) => ["plugin-missing", "version-skew"].includes(entry.code));
+  if (needsRelease && replacementCommandsSucceeded) {
     // Claude compares with its local copy of the marketplace: without this, an
     // outdated plugin is reported as already up to date.
     replacementCommandsSucceeded = runCommand(before, runner, "claude", ["plugin", "marketplace", "update", H2A_MARKETPLACE_NAME], dryRun, nativeCliReachable);
@@ -2845,7 +2847,8 @@ function repairClaude(
   }
 
   if (
-    repairClaudeMcpConfigs(home, before, dryRun, testConfigurationWrite) ||
+    // A disabled plugin gives no endpoint: the direct one may be the only one left.
+    (enabledPlugins[H2A_PLUGIN_SELECTOR] !== false && repairClaudeMcpConfigs(home, before, dryRun, testConfigurationWrite)) ||
     repairClaudeSettingsMarketplaces(home, before, dryRun, testConfigurationWrite)
   ) {
     return combineAfterRepair(before, inspectClaude(home, version));
