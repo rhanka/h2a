@@ -529,7 +529,7 @@ test("claude plugin.json declares hooks path", () => {
   const pluginPath = fileURLToPath(new URL("../.claude-plugin/plugin.json", import.meta.url));
   const plugin = JSON.parse(readFileSync(pluginPath, "utf8"));
   assert.ok(plugin.hooks, "claude plugin.json must declare a hooks field");
-  assert.match(plugin.hooks, /hooks\.json/);
+  assert.match([plugin.hooks].flat().join(" "), /hooks\.json/);
 });
 
 test("hook source never reads the process environment file (/proc/<pid>/environ)", () => {

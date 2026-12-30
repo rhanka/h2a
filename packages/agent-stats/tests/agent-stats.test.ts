@@ -272,9 +272,10 @@ describe("agent-stats end-to-end attribution (WP1 acceptance)", () => {
     expect(factsRaw).not.toMatch(/\/Users\/[A-Za-z0-9._-]+\//);
 
     // compute with an injected git log → table attributes WP1 to the agent, with a commit.
-    const { rows, links } = computeAgentStats(repoRoot, [
-      { sha: commitSha, subject: "feat(merge): repo-key cross-repo identity keys (WP1)" },
-    ]);
+    const { rows, links } = computeAgentStats(repoRoot, {
+      injectedCommits: [{ sha: commitSha, subject: "feat(merge): repo-key cross-repo identity keys (WP1)" }],
+      skipPrMerges: true,
+    });
     expect(links.some((l) => l.rule === "commit-sha-output")).toBe(true);
     const agentRow = rows.find((r) => r.agentId === "claude:engram:17bddf135979");
     expect(agentRow).toBeDefined();

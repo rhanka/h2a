@@ -3417,6 +3417,73 @@ test("doctor keeps orphan caches informational and gives their exact manual remo
   }
 });
 
+function repairClaudeCalls(home, version, extra = {}) {
+  const calls = [];
+  const report = productionDoctorHostInstallations({
+    home, version, repair: true, testHostCliReachable: () => true, ...extra,
+    runHostCommand: (command, args) => {
+      if (command === "claude") calls.push(args.join(" "));
+      return { ok: true };
+    }
+  });
+  return { calls, claude: report.hosts.find((host) => host.host === "claude") };
+}
+
+test("doctor refreshes the Claude marketplace before it updates an outdated plugin", () => {
+  const { home, version } = cleanShippedLayoutHome();
+  const refresh = "plugin marketplace update sentropic";
+  const knownPath = join(home, ".claude", "plugins", "known_marketplaces.json");
+  try {
+    assert.deepEqual(repairClaudeCalls(home, "99.0.0").calls, [refresh, "plugin update h2a@sentropic"]);
+    // A legacy marketplace beside the canonical one: "add" does not refresh the canonical copy.
+    writeJson(knownPath, { ...JSON.parse(readFileSync(knownPath, "utf8")), "sentropic-local-claude-1": { source: { source: "directory", path: "/gone" } } });
+    assert.deepEqual(repairClaudeCalls(home, "99.0.0").calls,
+      ["plugin marketplace add rhanka/h2a", refresh, "plugin update h2a@sentropic"]);
+    // Nothing newer to fetch: no network step that could stop a local repair.
+    assert.equal(repairClaudeCalls(home, version).calls.includes(refresh), false);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("doctor reports a disabled canonical Claude plugin without failing or enabling it", () => {
+  const { home, version } = cleanShippedLayoutHome();
+  const settingsPath = join(home, ".claude", "settings.json");
+  const inspect = () => doctorHostInstallations({ home, version }).hosts.find((host) => host.host === "claude");
+  const disabled = (host) => host.findings.find((entry) => entry.code === "plugin-disabled");
+  try {
+    writeJson(settingsPath, { enabledPlugins: { "h2a@sentropic": true } });
+    assert.equal(disabled(inspect()), undefined);
+    writeJson(settingsPath, { enabledPlugins: { "h2a@sentropic": false } });
+    const host = inspect();
+    assert.equal(disabled(host)?.path, settingsPath);
+    assert.match(disabled(host).message, /claude plugin enable h2a@sentropic/);
+    assert.equal(host.ok, true, JSON.stringify(host, null, 2));
+    const repaired = repairClaudeCalls(home, version);
+    assert.equal(repaired.claude.ok, true, JSON.stringify(repaired.claude, null, 2));
+    assert.equal(repaired.calls.some((call) => call.includes("enable")), false);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("doctor keeps the direct Claude endpoint while the plugin is disabled", () => {
+  const { home, version } = cleanShippedLayoutHome();
+  const direct = join(home, ".claude.json");
+  const servers = { h2a: { command: "h2a", args: ["mcp-serve"] } };
+  try {
+    writeJson(direct, { mcpServers: servers });
+    writeJson(join(home, ".claude", "settings.json"), { enabledPlugins: { "h2a@sentropic": false } });
+    repairClaudeCalls(home, version);
+    assert.deepEqual(JSON.parse(readFileSync(direct, "utf8")).mcpServers, servers);
+    writeJson(join(home, ".claude", "settings.json"), { enabledPlugins: { "h2a@sentropic": true } });
+    repairClaudeCalls(home, version);
+    assert.equal(JSON.parse(readFileSync(direct, "utf8")).mcpServers?.h2a, undefined);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
 test("doctor reads disabled Claude plugins and dead marketplaces from both Claude registries", () => {
   const { home, version } = cleanShippedLayoutHome();
   const settingsPath = join(home, ".claude", "settings.json");

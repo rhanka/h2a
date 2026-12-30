@@ -127,7 +127,7 @@ test("LOT-4B (b): extracted tarball declares the bridge in both shipped plugins"
   assert.ok(!codexAsset.mcpServers.h2a.args.includes("--auto-upgrade"));
   assert.ok(!EXTRACTED.list.split("\n").includes("package/.mcp.json"), "root .mcp.json ships no more");
   // skills/ and hooks/ payload entries are unchanged.
-  for (const rel of ["skills/h2a/SKILL.md", "hooks/hooks.json"]) {
+  for (const rel of ["skills/h2a/SKILL.md", "hooks/hooks.json", "hooks/claude.json", "hooks/register.js"]) {
     assert.equal(
       readFileSync(join(EXTRACTED.dest, rel), "utf8"),
       readFileSync(join(REPO, "packages/h2a", rel), "utf8"),
