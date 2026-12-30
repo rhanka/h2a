@@ -138,6 +138,7 @@ export interface HostInstallationFinding {
     | "marketplace-missing"
     | "marketplace-stale"
     | "plugin-missing"
+    | "plugin-disabled"
     | "plugin-stale"
     | "version-skew"
     | "orphan-cache"
@@ -1589,6 +1590,10 @@ function inspectClaude(home: string, version: string): MutableHostReport {
     report.findings.push(finding("plugin-missing", "Claude does not install the canonical h2a@sentropic plugin.", installedPath));
   }
   const enabledPlugins = claudeEnabledPlugins(settings.value);
+  if (canonicalEntries.length > 0 && enabledPlugins[H2A_PLUGIN_SELECTOR] === false) {
+    // Report only: a person may have disabled it on purpose.
+    report.findings.push(finding("plugin-disabled", `Claude has disabled the canonical h2a@sentropic plugin; enable it with: claude plugin enable ${H2A_PLUGIN_SELECTOR}`, settingsPath));
+  }
   const stalePlugins = Object.keys(plugins).filter(
     (name) =>
       (isLegacyH2aPlugin(name) || /^track@sentropic$/i.test(name)) &&

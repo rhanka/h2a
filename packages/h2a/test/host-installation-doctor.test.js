@@ -3417,6 +3417,23 @@ test("doctor keeps orphan caches informational and gives their exact manual remo
   }
 });
 
+test("doctor reports a disabled canonical Claude plugin", () => {
+  const { home, version } = cleanShippedLayoutHome();
+  const settingsPath = join(home, ".claude", "settings.json");
+  const disabled = () => doctorHostInstallations({ home, version }).hosts
+    .find((host) => host.host === "claude")?.findings.find((entry) => entry.code === "plugin-disabled");
+  try {
+    assert.equal(disabled(), undefined);
+    writeJson(settingsPath, { enabledPlugins: { "h2a@sentropic": true } });
+    assert.equal(disabled(), undefined);
+    writeJson(settingsPath, { enabledPlugins: { "h2a@sentropic": false } });
+    assert.equal(disabled()?.path, settingsPath);
+    assert.match(disabled()?.message ?? "", /claude plugin enable h2a@sentropic/);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
 test("doctor reads disabled Claude plugins and dead marketplaces from both Claude registries", () => {
   const { home, version } = cleanShippedLayoutHome();
   const settingsPath = join(home, ".claude", "settings.json");
