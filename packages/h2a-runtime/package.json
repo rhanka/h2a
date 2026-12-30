@@ -93,6 +93,8 @@
     "tsx": "^4.21.0"
   },
   "files": [
+    "LICENSE",
+    "NOTICE",
     "dist",
     "README.md"
   ],
@@ -108,7 +110,7 @@
   "bugs": {
     "url": "https://github.com/rhanka/h2a/issues"
   },
-  "license": "MIT",
+  "license": "Apache-2.0",
   "description": "h2a heavy runtime (sessions / k8s / tunnel, node-pty + aws-sdk). Lazily imported by @sentropic/h2a; bundled with its exact core version.",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",

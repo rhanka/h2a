@@ -2,7 +2,7 @@
   "name": "@sentropic/h2a",
   "version": "0.98.13-rc.30",
   "description": "h2a — the unified CLI + core for human-to-agent coordination.",
-  "license": "MIT",
+  "license": "Apache-2.0",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -41,6 +41,8 @@
     }
   },
   "files": [
+    "LICENSE",
+    "NOTICE",
     ".claude-plugin",
     ".codex-plugin",
     "dist",
