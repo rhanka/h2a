@@ -2,7 +2,7 @@
   "name": "@sentropic/track",
   "version": "0.98.13-rc.30",
   "description": "Typed product-backlog and spec/plan/UAT system of record for the sentropic ecosystem (record-only MVP).",
-  "license": "MIT",
+  "license": "Apache-2.0",
   "author": "Fabien Antoine",
   "homepage": "https://github.com/rhanka/h2a/tree/main/packages/track#readme",
   "repository": {
@@ -54,6 +54,8 @@
     }
   },
   "files": [
+    "LICENSE",
+    "NOTICE",
     "dist",
     "registry",
     "skills"

@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "description": "Focus L-B — the framework-agnostic interactive core (deck / observable store / swipe FSM / feedback-intent / sync contract / multi-focus). Pure TS, headless. MUST NOT import @sentropic/h2a and MUST NOT import any UI framework, so it stays reusable by Svelte/React/Vue and by the design system.",
-  "license": "MIT",
+  "license": "Apache-2.0",
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
