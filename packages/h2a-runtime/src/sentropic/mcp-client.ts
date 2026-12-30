@@ -25,7 +25,7 @@ import {
   SentropicPublishError,
   SentropicWorkspaceAccessError,
   safeErrorCode,
-} from "@sentropic/cluster-mesh/workstation/enrolment-client";
+} from "@sentropic/cluster-mesh/workstation/publish-client";
 import { readBoundedText, sendRequest, type FetchLike } from "./oauth-pkce.js";
 
 const MCP_PROTOCOL_VERSION = "2025-06-18";

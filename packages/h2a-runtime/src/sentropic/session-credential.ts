@@ -1,4 +1,4 @@
-import { assertSafeEndpoint } from "@sentropic/cluster-mesh/workstation/enrolment-client";
+import { assertSafeEndpoint } from "@sentropic/cluster-mesh/workstation/publish-client";
 
 export type SessionTurnCaller = { readonly tenantId: string; readonly principalId: string };
 

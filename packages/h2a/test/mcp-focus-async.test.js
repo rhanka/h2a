@@ -26,7 +26,7 @@ import {
   serverKey,
   resolvePublishConfig,
   configAuthScope,
-} from "@sentropic/cluster-mesh/workstation/enrolment-client";
+} from "@sentropic/cluster-mesh/workstation/publish-client";
 
 import {
   createFocusBuildManager,

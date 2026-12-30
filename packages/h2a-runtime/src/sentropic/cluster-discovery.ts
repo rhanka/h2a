@@ -1,6 +1,6 @@
 import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
-import { SentropicPublishError } from "@sentropic/cluster-mesh/workstation/enrolment-client";
+import { SentropicPublishError } from "@sentropic/cluster-mesh/workstation/publish-client";
 
 const MAX_BYTES = 64 * 1024;
 function refuse(message: string): never { throw new SentropicPublishError("discovery", message); }

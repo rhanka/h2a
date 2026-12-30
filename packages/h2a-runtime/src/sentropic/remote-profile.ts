@@ -9,7 +9,7 @@
  */
 import { createHash, createPublicKey, timingSafeEqual, verify } from "node:crypto";
 
-import { SentropicPublishError } from "@sentropic/cluster-mesh/workstation/enrolment-client";
+import { SentropicPublishError } from "@sentropic/cluster-mesh/workstation/publish-client";
 
 export interface RemoteClientProfile {
   readonly version: 1;

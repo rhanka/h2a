@@ -9,7 +9,7 @@ import {
   SENTROPIC_ENVIRONMENTS,
   publicErrorMessage,
   SentropicPublishError,
-} from "@sentropic/cluster-mesh/workstation/enrolment-client";
+} from "@sentropic/cluster-mesh/workstation/publish-client";
 
 export interface ClusterRecord {
   alias: string;

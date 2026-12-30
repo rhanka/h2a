@@ -22,7 +22,7 @@ import {
   resolvePublishConfig,
   SENTROPIC_ENVIRONMENTS,
   type SentropicPublishConfig,
-} from "@sentropic/cluster-mesh/workstation/enrolment-client";
+} from "@sentropic/cluster-mesh/workstation/publish-client";
 import type { RemoteProfileCandidate } from "./remote-chooser.js";
 import type { RemoteClientProfile } from "./remote-profile.js";
 import { bindingsDir, writeBinding } from "./workspace-binding.js";

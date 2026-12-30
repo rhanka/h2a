@@ -37,7 +37,7 @@ import {
   SentropicPublishError,
   safeErrorCode,
   type SentropicPublishErrorCode,
-} from "@sentropic/cluster-mesh/workstation/enrolment-client";
+} from "@sentropic/cluster-mesh/workstation/publish-client";
 
 export type FetchLike = typeof fetch;
 

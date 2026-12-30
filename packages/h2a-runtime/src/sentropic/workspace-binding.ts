@@ -32,7 +32,7 @@ import {
   assertFederationName,
   isFederationName,
   SentropicPublishError,
-} from "@sentropic/cluster-mesh/workstation/enrolment-client";
+} from "@sentropic/cluster-mesh/workstation/publish-client";
 
 export interface WorkspaceBinding {
   /** The local h2a workspace: its durable `ws:<sha256>` identity. */

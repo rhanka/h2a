@@ -53,7 +53,7 @@ import {
   type SentropicPublishConfig,
   SentropicWorkspaceAccessError,
   publicErrorMessage,
-} from "@sentropic/cluster-mesh/workstation/enrolment-client";
+} from "@sentropic/cluster-mesh/workstation/publish-client";
 import { type SentropicCliDeps } from "./cli.js";
 import { registerClusterCommand } from "./cluster-registry.js";
 import { openMcpSession } from "./mcp-client.js";

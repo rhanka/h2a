@@ -23,7 +23,7 @@ import type { SessionTarget } from "./protocol-local.js";
 import type {
   SentropicFederationDeclaration,
   SentropicUserConfig,
-} from "@sentropic/cluster-mesh/workstation/enrolment-client";
+} from "@sentropic/cluster-mesh/workstation/publish-client";
 
 export type { SentropicFederationDeclaration, SentropicUserConfig };
 

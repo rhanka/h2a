@@ -13,7 +13,7 @@ import {
   requireClientId,
   resolvePublishConfig,
   SENTROPIC_ENVIRONMENTS,
-} from "@sentropic/cluster-mesh/workstation/enrolment-client";
+} from "@sentropic/cluster-mesh/workstation/publish-client";
 import { loadClusterRegistry, registerClusterCommand, resolveClusterDestination, type ClusterRecord, type ClusterRegistry } from "./cluster-registry.js";
 import { registerRemovedSentropicCommand } from "./cli.js";
 import { readBinding, writeBinding } from "./workspace-binding.js";

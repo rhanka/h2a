@@ -49,7 +49,7 @@ import {
   SentropicPublishError,
   publicErrorMessage,
   REFRESH_LOCK_WAIT_MS,
-} from "@sentropic/cluster-mesh/workstation/enrolment-client";
+} from "@sentropic/cluster-mesh/workstation/publish-client";
 import { chooseRemoteCluster, type RemoteProfileCandidate } from "./remote-chooser.js";
 import { resolveLocalWorkspaceId } from "./workspace-binding.js";
 

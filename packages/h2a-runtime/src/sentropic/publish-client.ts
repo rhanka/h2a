@@ -49,7 +49,7 @@ import {
   safeErrorCode,
   REFRESH_LOCK_BUSY,
   withRefreshLock,
-} from "@sentropic/cluster-mesh/workstation/enrolment-client";
+} from "@sentropic/cluster-mesh/workstation/publish-client";
 import {
   HOST_TOOLS,
   JSONRPC_INTERNAL_ERROR,

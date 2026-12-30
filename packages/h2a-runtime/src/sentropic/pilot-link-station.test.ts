@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "vitest";
-import { writeAuth, SENTROPIC_ENVIRONMENTS } from "@sentropic/cluster-mesh/workstation/enrolment-client";
+import { writeAuth, SENTROPIC_ENVIRONMENTS } from "@sentropic/cluster-mesh/workstation/publish-client";
 import { pilotLinkStationForH2a } from "./pilot-link-station.js";
 
 // Fictitious tokens: the audience and issuer claims are the only parts the federation guard reads.

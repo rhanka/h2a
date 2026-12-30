@@ -13,7 +13,7 @@ import {
   SentropicPublishError,
   safeErrorCode,
   REFRESH_LOCK_WAIT_MS,
-} from "@sentropic/cluster-mesh/workstation/enrolment-client";
+} from "@sentropic/cluster-mesh/workstation/publish-client";
 import { resolveLocalWorkspaceId } from "./workspace-binding.js";
 
 export interface FocusPublishRequest {
