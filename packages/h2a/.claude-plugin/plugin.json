@@ -8,6 +8,6 @@
   },
   "homepage": "https://github.com/rhanka/h2a/tree/main/packages/h2a#readme",
   "skills": "./skills/",
-  "hooks": "./hooks/hooks.json",
+  "hooks": ["./hooks/hooks.json", "./hooks/claude.json"],
   "mcpServers": "./.claude-plugin/registry.mcp.json"
 }
