@@ -1,8 +1,8 @@
 {
   "name": "@sentropic/h2a-cli",
-  "version": "0.98.13-rc.30",
+  "version": "0.98.13-rc.31",
   "description": "DEPRECATED — fusionné dans @sentropic/h2a. Installez @sentropic/h2a.",
-  "license": "MIT",
+  "license": "Apache-2.0",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -30,10 +30,12 @@
     }
   },
   "files": [
+    "LICENSE",
+    "NOTICE",
     "dist"
   ],
   "dependencies": {
-    "@sentropic/h2a": "0.98.13-rc.30"
+    "@sentropic/h2a": "0.98.13-rc.31"
   },
   "publishConfig": {
     "access": "public"

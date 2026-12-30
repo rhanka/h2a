@@ -1,13 +1,13 @@
 {
   "name": "h2a",
-  "version": "0.98.13-rc.30",
+  "version": "0.98.13-rc.31",
   "description": "Coordinate Claude, Codex and other CLI agents through the local h2a bus, objective loops and track system of record.",
   "author": {
     "name": "Fabien Antoine"
   },
   "homepage": "https://github.com/rhanka/h2a/tree/main/packages/h2a#readme",
   "repository": "https://github.com/rhanka/h2a",
-  "license": "MIT",
+  "license": "Apache-2.0",
   "keywords": [
     "h2a",
     "multi-agent",

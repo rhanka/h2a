@@ -12,11 +12,11 @@
     "evidence-download",
     "evidence-annexes"
   ],
-  "rendererVersion": "0.98.13-rc.30",
+  "rendererVersion": "0.98.13-rc.31",
   "validatorVersion": "0.6.2",
   "sources": {
-    "package.json": "6f91dc15138576f06cd498ab54e92bd2805d50b62a1e52ac22142401ae2b3772",
-    "package-lock.json": "3bd58bfdf6bd8439dfce27f0985a87a65bc733c71dbe3ccea08197d2d3a52b42",
+    "package.json": "d2610e5f91da4df30df0984bd7b4544f1b0e27eb261af768c55a06f01123a44e",
+    "package-lock.json": "20ba4fb8a33bbb0fa4d724cb52e8e1dfae7edbd3996a2152e3037b7196703c16",
     "dossier.template.json": "28469eaecf74d7ba58c372f3ff140f5e8b5386ad62705330a4faaf8501dd3719",
     "ecosystem.json": "f28ebf603131cbb0388dfb04f09db4991110af5e40c18873056aad9bd974f2df",
     "dossier.evidence.template.json": "bda30e862c176f1dfec7f56947248545bdb2bf258e10dbc8e5a0ff1be35dc282",
@@ -43,7 +43,7 @@
     "../../focus/src/render/markdown-table.ts": "e3b9f4a297b3218279710ce2f85ec347b39bf8be40a13e6fa6f90e19d06e8286",
     "../../focus/src/render/prose.ts": "cc7e415a753bd91df479e1c8002818398a4f8c5024da4ea5391032d1f0e9a66c",
     "../../focus-interactive/src/response-line.ts": "8e8b7709b5bb10dba3017fd284d2546086f220a00cb8a5ef745a3c202ab02c1e",
-    "../../focus/LICENSE": "cbed2af93b9617fadad7651b98326b96a789a6059126966459230d89742f6c0d",
+    "../../focus/LICENSE": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
     "src/App.svelte": "32de8ea26ad0d3613cb2422c89bf88b00a47894828589ba395c396a2a2994685",
     "src/Canvas.svelte": "00c932c88d382f86f009889109e09298b3095efea9b345e6c7ede50f7318c767",
     "src/Citation.svelte": "862668c7f22766aadb144f2613ac4f71b180cf174eae85ada97300562848c1f1",
@@ -62,8 +62,8 @@
     "src/validator.js": "3b6f8fcffa0e72d0e530a09438cccb54325837e9bc9dbad8a66edd7c75c3f185"
   },
   "html": "ec38884c69d91494f04fbb91277420c9441a77d035073798e7e00e5505e4810c",
-  "validator": "b451b4e8699507dee36d1b74facf0b6d2f76cf4c67d8dce73a1b6b79fe3b7f98",
-  "diagramViews": "b588a7e11843a5d674e47e4ca96d217f34e2e45b36b2c1365d505f52f1aa8c7c",
+  "validator": "47519b192f7af13f309402a8ae4196919c20b9f63522b01a58416dd8ddd68562",
+  "diagramViews": "f2909937a68a1e3e67766736b375252e66afcb2a3720e1790197a39c3c6733d5",
   "diagramRenderer": {
     "name": "@sentropic/design-system-elements",
     "entry": "./diagram-svg",

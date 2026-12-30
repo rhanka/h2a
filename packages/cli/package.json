@@ -3,7 +3,7 @@
   "version": "0.6.0",
   "description": "The Sentropic umbrella CLI: binaries stp and sentropic federating ecosystem subcommands.",
   "type": "module",
-  "license": "MIT",
+  "license": "Apache-2.0",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/rhanka/h2a.git",
@@ -20,6 +20,8 @@
     "./package.json": "./package.json"
   },
   "files": [
+    "LICENSE",
+    "NOTICE",
     "bin",
     "src",
     "README.md"
@@ -38,8 +40,8 @@
     "@sentropic/build-cli": "0.2.0"
   },
   "peerDependencies": {
-    "@sentropic/h2a": "0.98.13-rc.30",
-    "@sentropic/h2a-runtime": "0.98.13-rc.30"
+    "@sentropic/h2a": "0.98.13-rc.31",
+    "@sentropic/h2a-runtime": "0.98.13-rc.31"
   },
   "peerDependenciesMeta": {
     "@sentropic/h2a": {

@@ -1,8 +1,8 @@
 {
   "name": "@sentropic/h2a",
-  "version": "0.98.13-rc.30",
+  "version": "0.98.13-rc.31",
   "description": "h2a — the unified CLI + core for human-to-agent coordination.",
-  "license": "MIT",
+  "license": "Apache-2.0",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -41,6 +41,8 @@
     }
   },
   "files": [
+    "LICENSE",
+    "NOTICE",
     ".claude-plugin",
     ".codex-plugin",
     "dist",
@@ -80,21 +82,21 @@
     "@hono/mcp": "^0.3.0",
     "@hono/node-server": "^2.1.6",
     "@modelcontextprotocol/sdk": "^1.30.0",
-    "@sentropic/cluster-mesh": "0.55.12",
+    "@sentropic/cluster-mesh": "0.56.1",
     "@sentropic/contracts": "^0.3.0",
     "@sentropic/engram": "0.38.0",
     "@sentropic/events": "^0.2.0",
     "@sentropic/llm-gateway": "0.23.2",
     "@sentropic/llm-mesh": "0.38.18",
     "@sentropic/mcp-platform": "0.4.4",
-    "@sentropic/track": "0.98.13-rc.30",
+    "@sentropic/track": "0.98.13-rc.31",
     "ajv": "^8.20.0",
     "hono": "^4.13.16",
     "hono-rate-limiter": "^0.5.3",
     "toml-eslint-parser": "0.10.1"
   },
   "peerDependencies": {
-    "@sentropic/h2a-runtime": "0.98.13-rc.30",
+    "@sentropic/h2a-runtime": "0.98.13-rc.31",
     "@sentropic/artifacts": "0.2.6"
   },
   "peerDependenciesMeta": {

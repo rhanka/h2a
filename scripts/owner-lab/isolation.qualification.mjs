@@ -95,14 +95,9 @@ test('oom-isolation: effective sibling cgroups survive launcher death and a boun
     const memoryMax = Number(readFileSync(join(controller, 'memory.max'), 'utf8'));
     const swapMax = Number(readFileSync(join(controller, 'memory.swap.max'), 'utf8'));
     assert.equal(memoryMax, 128 * 1024 ** 2); assert.equal(swapMax, 0);
-    // Force the HARD-limit path deterministically, rather than spending the
-    // test in MemoryHigh reclaim/throttling. This changes only our disposable
-    // worker unit, retains the verified 128 MiB ceiling and zero swap, and
-    // never raises the surrounding VM's resource limits.
     const workerUnit = workerGroup.split('/').at(-1);
-    const hardFault = manager(['set-property', '--runtime', workerUnit, 'MemoryHigh=infinity']);
-    assert.equal(hardFault.status, 0, hardFault.stderr);
     assert.equal(readFileSync(join(controller, 'memory.high'), 'utf8').trim(), 'max');
+    assert.match(manager(['show', workerUnit, '-p', 'OOMPolicy']).stdout, /^OOMPolicy=continue$/m);
     const baseline = snapshotOomBaseline({ controller, parentController, siblingControllers });
     const lease = await client.acquireController('h2a-lab-3', 'bounded-fault');
     await client.write(lease, 'memory-fault\n');
@@ -142,6 +137,7 @@ test('oom-isolation: effective sibling cgroups survive launcher death and a boun
     await usable(f, 'h2a-human-1', 'after-worker-oom');
     await usable(f, 'h2a-lab-2', 'other-human-after-oom');
     const workerUnitState = (manager(['show', workerUnit, '-p', 'ActiveState', '-p', 'SubState', '-p', 'Result']).stdout ?? '').trim();
+    assert.match(workerUnitState, /^ActiveState=active$/m, 'the session must stay open after the kernel kills its CLI');
     t.diagnostic(JSON.stringify({ launcherGroup, hostGroup, human1Group, lab2Group, workerGroup, memoryMax, swapMax, faultMemoryHigh: 'max', observation, workerUnitState, humanExchanges: 2 }));
   } finally { client.close(); }
 });

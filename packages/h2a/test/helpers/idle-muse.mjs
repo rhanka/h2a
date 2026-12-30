@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { spawn } from "node:child_process";
-import { appendFileSync, existsSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, openSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
 import { createLocalStore, parseSignedDriveInstruction, verifyEnvelopeSignature } from "../../dist/index.js";
@@ -11,6 +11,8 @@ if (process.argv.includes("--version")) {
   console.log("1.5.17");
   process.exit(0);
 }
+// The terminal closes with the test, and takes the provider's errors with it.
+process.on("uncaughtExceptionMonitor", error => appendFileSync("provider.log", error.stack + "\n"));
 assert.equal(process.env.H2A_NATIVE_TARGET_SESSION, undefined);
 assert.ok(process.stdin.isTTY && process.stdout.isTTY);
 process.stdin.setRawMode(true);
@@ -34,7 +36,7 @@ if (existsSync("no-binding")) delete env.H2A_NATIVE_PRESENCE_BINDING;
 const host = existsSync("no-host") ? [] : ["--host", "muse"];
 const autoOpen = existsSync("no-auto-open") ? [] : ["--auto-open", "--wake", "auto"];
 const child = spawn("h2a", ["mcp-serve", ...host, ...autoOpen],
-  { env, stdio: ["pipe", "pipe", "inherit"] });
+  { env, stdio: ["pipe", "pipe", openSync("provider.log", "a")] });
 const responses = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
 let seq = 0;
 async function call(name, args) {

@@ -1,12 +1,13 @@
 {
   "name": "h2a",
+  "license": "Apache-2.0",
   "description": "H2A coordination with one MCP endpoint (including Track read tools) and the H2A, Track, Harness, and Decision Dossier operating skills.",
-  "version": "0.98.13-rc.30",
+  "version": "0.98.13-rc.31",
   "author": {
     "name": "Fabien Antoine"
   },
   "homepage": "https://github.com/rhanka/h2a/tree/main/packages/h2a#readme",
   "skills": "./skills/",
-  "hooks": "./hooks/hooks.json",
+  "hooks": ["./hooks/hooks.json", "./hooks/claude.json"],
   "mcpServers": "./.claude-plugin/registry.mcp.json"
 }

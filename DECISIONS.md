@@ -292,6 +292,8 @@ The `@sentropic/h2a-cli` package stays **internally modularized** to preserve de
 **Consequence**: the former candidates `@sentropic/h2a-mcp`, `@sentropic/h2a-codex` and `@sentropic/h2a-claude` exit the V1 target. They may reappear later only if a divergence of dependencies, cadence or contract justifies it.
 
 ## DEC-027 — Project license = MIT
+**Superseded by**: DEC-126 (Apache-2.0).
+
 **Date**: 2026-05-18. **Refers**: REQ-016.
 
 **Decision**: The `h2a` project adopts the **MIT** license (`SPDX: MIT`). The two published packages (`@sentropic/h2a`, `@sentropic/h2a-cli`) switch their `license` field from `UNLICENSED` to `MIT`. A root `LICENSE` file carries the canonical text with copyright `2026 Fabien Antoine (rhanka)`.
@@ -2072,3 +2074,12 @@ Status is derived from the append-only keyring (like subagent status from its au
 **Why**: Owner verbatims V1–V4 assign collection and traceability to the CONDUCTOR, forbid conductor interpretation, and reserve qualification, analysis, proposals, and disambiguation to separate max-effort AI analysts.
 
 **Consequence**: `VOCABULARY.md` bumped V1.9 → V1.10 (§1.2, §1.3, §7.2); conductor boot prompt (`packages/h2a-runtime/src/conductor-launch.ts`) and shipped skills under `packages/h2a/skills/` and `packages/track/skills/` state the role boundary and owner decisions. Mechanical copy/forwarding (`verbatimFrom`) and max-launch enforcement ship in subsequent increments.
+
+## DEC-126 — Project license = Apache-2.0 (owner decision 2026-12-26)
+**Date**: 2026-12-26. **Refers**: DEC-027 (superseded).
+
+**Decision**: H2A-owned material moves from MIT to the Apache License, Version 2.0 (`SPDX: Apache-2.0`). Third-party material keeps its own license and notices.
+
+**Why**: owner decision covering all the owner's projects.
+
+**Consequence**: every manifest declares `Apache-2.0`; every published package ships `LICENSE` and `NOTICE`. Versions already published stay under MIT. Exclusions and open checks are listed in `docs/licensing/apache-2.0-inventory.md`.
