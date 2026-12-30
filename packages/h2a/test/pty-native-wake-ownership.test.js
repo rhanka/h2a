@@ -95,8 +95,10 @@ exec "${process.execPath}" --import "${helper("native-wake-observer")}" "${bin}"
   host.stderr.on("data", chunk => { errors += chunk; });
   let client;
   t.after(async () => {
-    // A barrier that expired says nothing by itself: show what the reader wrote.
-    if (phases.some(entry => entry.includes("!="))) t.diagnostic("reader.log: " + read("reader.log").slice(-2_000));
+    // A barrier that expired says nothing by itself: show what each side wrote.
+    if (phases.some(entry => entry.includes("!="))) {
+      for (const role of ["reader", "provider"]) t.diagnostic(role + ".log: " + read(role + ".log").slice(-2_000));
+    }
     t.diagnostic("phase ms: " + phases.splice(0).join(" "));
     client?.close();
     // Pin-before-SIGTERM, stop from privatePins, then remove: see the helper
