@@ -97,6 +97,7 @@ test('oom-isolation: effective sibling cgroups survive launcher death and a boun
     assert.equal(memoryMax, 128 * 1024 ** 2); assert.equal(swapMax, 0);
     const workerUnit = workerGroup.split('/').at(-1);
     assert.equal(readFileSync(join(controller, 'memory.high'), 'utf8').trim(), 'max');
+    assert.match(manager(['show', workerUnit, '-p', 'OOMPolicy']).stdout, /^OOMPolicy=continue$/m);
     const baseline = snapshotOomBaseline({ controller, parentController, siblingControllers });
     const lease = await client.acquireController('h2a-lab-3', 'bounded-fault');
     await client.write(lease, 'memory-fault\n');

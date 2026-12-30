@@ -12,12 +12,14 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
+import { userInfo } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { setTimeout as pause } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 
 assert.equal(process.env.GITHUB_ACTIONS, 'true', 'Requires a disposable GitHub hosted VM');
 assert.equal(process.env.RUNNER_ENVIRONMENT, 'github-hosted', 'Self-hosted workstations are forbidden');
+assert.equal(userInfo().username, 'runner', 'Requires the account of a GitHub hosted VM');
 const mode = process.argv[2];
 assert.ok(['before', 'ranking', 'growth', 'reread', 'open', 'file'].includes(mode), `unknown case: ${mode}`);
 const released = ['before', 'ranking', 'open', 'file'].includes(mode);
@@ -102,6 +104,8 @@ const pressure = () => Number(/^full avg10=([\d.]+)/m.exec(
   readFileSync(`/sys/fs/cgroup/user.slice/user-${uid}.slice/user@${uid}.service/memory.pressure`, 'utf8'))[1]);
 
 try {
+  assert.match(execFileSync('sudo', ['oomctl'], { encoding: 'utf8' }).split('Memory Pressure Monitored CGroups')[1] ?? '',
+    new RegExp(`Path: \\S*/user@${uid}\\.service`), 'systemd-oomd must watch the user manager, or no case proves anything');
   const files = [];
   if (mode === 'reread') {
     for (const megabytes of [1024, 1024, 96, 96]) {
@@ -146,11 +150,13 @@ const file = process.argv[2]; process.argv.splice(1, 1); await import(file);`);
 
   writeFileSync(`${busy.beat}.start`, '');
 
-  let top = 0, lastEvents = '';
+  const hits = () => Number(/ max (\d+)/.exec(lastEvents)?.[1] ?? 0);
+  let top = 0, lastEvents = '', halfway;
   const seconds = mode === 'before' || mode === 'ranking' ? 150 : 90;
   for (const end = Date.now() + seconds * 1000; Date.now() < end; await pause(500)) {
     if (existsSync(`/sys/fs/cgroup/user.slice/user-${uid}.slice/user@${uid}.service/memory.pressure`)) top = Math.max(top, pressure());
     try { lastEvents = setting(busy, 'memory.events').replaceAll('\n', ' '); } catch { /* group closed */ }
+    if (halfway === undefined && Date.now() > end - seconds * 500) halfway = hits();
     if (mode === 'before' && idle.some(item => !item.alive())) break;
     if (!busy.alive()) break;
   }
@@ -165,16 +171,18 @@ const file = process.argv[2]; process.argv.splice(1, 1); await import(file);`);
 
   assert.ok(result.alive.host, 'the terminal host must live');
   if (mode === 'before') {
-    assert.ok(idle.some(item => !item.alive()), 'the released settings must show the defect');
-    assert.ok(result.kills.length > 0, 'systemd-oomd must be the killer');
+    assert.ok(idle.some(item => !item.alive() && result.kills.some(line => line.includes(item.path))),
+      'the released settings must show the defect: an idle session killed by systemd-oomd');
     assert.ok(result.alive.busy, 'the released settings protect the busy session');
   } else {
     for (const item of idle) assert.ok(result.alive[item.name], `${item.name} was killed or stopped answering`);
     assert.ok(result.kills.every(line => line.includes(busy.path)), 'systemd-oomd may only kill the busy session');
   }
   if (mode === 'ranking') assert.ok(result.kills.length > 0 && !busy.alive(), 'the busy session must be the first victim');
-  if (mode === 'reread')
-    assert.ok(Number(/ max (\d+)/.exec(lastEvents)[1]) > 1000, 'the session must really stay at its limit');
+  if (mode === 'reread' && result.kills.length === 0) {
+    assert.equal(heavyExit, 'still running', 'the child must re-read until the end');
+    assert.ok(halfway > 1000 && hits() > halfway + 1000, 'the session must stay at its limit until the end');
+  }
   if (mode === 'open') {
     // OOMPolicy cannot follow set-property: the whole session closes, and only that one.
     assert.ok(!busy.alive(), 'the busy session was expected to close');
