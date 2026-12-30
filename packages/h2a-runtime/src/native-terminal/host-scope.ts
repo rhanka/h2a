@@ -13,7 +13,6 @@ export type SessionScopeOptions = {
   readonly memoryPolicy?: NativeMemoryPolicy;
   readonly sessionClass?: NativeSessionClass;
   readonly slice?: "app.slice" | "h2a-agents.slice";
-  readonly oomPreference?: "avoid" | "none";
 };
 
 /** setsid/detached does not leave the launching terminal's memory cgroup.
@@ -26,7 +25,11 @@ export async function isolateNativeTerminalHost(): Promise<{ isolated: boolean; 
 
 /** Separate every CLI tree from the host and from other human sessions.
  * The default hard ceiling is 8 GiB (or 1/4 of physical RAM on smaller hosts);
- * agy uses 16 GiB (capped at 30% host RAM) with 75% MemoryHigh (12 GiB).
+ * agy uses 16 GiB (capped at 30% host RAM).
+ * No MemoryHigh: holding one session there raises the memory pressure of the
+ * whole user manager, and systemd-oomd then kills the other sessions.
+ * Always "none": oomd sorts by preference first, so "avoid" protected the busy
+ * session and exposed its neighbours. Only the terminal host keeps "avoid".
  */
 export async function isolateNativeTerminalSession(options: SessionScopeOptions = {}): Promise<{ isolated: boolean; reason?: string }> {
   const spec = resolveMemoryScopeSpec(options);
@@ -36,12 +39,22 @@ export async function isolateNativeTerminalSession(options: SessionScopeOptions 
     return { isolated: false, reason: "invalid H2A_NATIVE_SESSION_MEMORY_MAX" };
   }
   const slice = options.slice ?? spec.slice;
-  const oomPreference = options.oomPreference ?? spec.oomPreference;
   return isolateScope("session", slice, [
-    "MemoryHigh", "t", String(Math.floor(requested * spec.highRatio)),
     "MemoryMax", "t", String(requested),
     "MemorySwapMax", "t", "0",
-  ], oomPreference);
+    // The default policy closes the whole session when the kernel kills one program.
+    ...(userManagerVersion() >= 253 ? ["OOMPolicy", "s", "continue"] : []),
+  ], "none");
+}
+
+/** Before systemd 253 a scope refuses OOMPolicy, and the session would not start. */
+function userManagerVersion(): number {
+  const result = spawnSync("busctl", [
+    "--user", "--timeout=750ms", "get-property",
+    "org.freedesktop.systemd1", "/org/freedesktop/systemd1",
+    "org.freedesktop.systemd1.Manager", "Version",
+  ], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 1_000, maxBuffer: 4096 });
+  return Number(/\d+/.exec(result.stdout ?? "")?.[0] ?? 0);
 }
 
 async function isolateScope(
