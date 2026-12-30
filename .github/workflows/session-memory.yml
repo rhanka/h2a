@@ -18,7 +18,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        case: [before, growth, reread]
+        case: [before, growth, reread, reread-slow]
     steps:
       - uses: actions/checkout@v4
       - run: git fetch --no-tags --depth=1 origin ad75e9d9b70ea69784a75d00f00a6561b286d40b

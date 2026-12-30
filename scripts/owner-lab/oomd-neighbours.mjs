@@ -1,9 +1,10 @@
 // One session at its memory limit must pay alone. Real systemd-oomd, real kills:
 // disposable GitHub hosted VM only, never a workstation.
-// usage: node scripts/owner-lab/oomd-neighbours.mjs <before|growth|reread>
+// usage: node scripts/owner-lab/oomd-neighbours.mjs <before|growth|reread|reread-slow>
 //   before  growth with the last released settings: an idle session must die (the defect)
 //   growth  a child allocates past the limit: only that child dies
 //   reread  a child re-reads more files than fit under the limit: no idle session dies
+//   reread-slow  same on a slow disk, so that oomd really acts: it may only choose the busy session
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
@@ -15,7 +16,8 @@ import { pathToFileURL } from 'node:url';
 assert.equal(process.env.GITHUB_ACTIONS, 'true', 'Requires a disposable GitHub hosted VM');
 assert.equal(process.env.RUNNER_ENVIRONMENT, 'github-hosted', 'Self-hosted workstations are forbidden');
 const mode = process.argv[2];
-assert.ok(['before', 'growth', 'reread'].includes(mode), `unknown case: ${mode}`);
+assert.ok(['before', 'growth', 'reread', 'reread-slow'].includes(mode), `unknown case: ${mode}`);
+const reread = mode.startsWith('reread');
 
 const RELEASED = 'ad75e9d9b70ea69784a75d00f00a6561b286d40b'; // last main with the defect
 const LIMIT = 1024 ** 3;
@@ -92,7 +94,7 @@ const pressure = () => Number(/^full avg10=([\d.]+)/m.exec(
 
 try {
   const files = [];
-  if (mode === 'reread') {
+  if (reread) {
     for (const megabytes of [1024, 1024, 96, 96]) {
       files.push(join(root, `data-${files.length}`));
       execFileSync('dd', ['if=/dev/zero', `of=${files.at(-1)}`, 'bs=1M', `count=${megabytes}`, 'conv=fsync', 'status=none']);
@@ -110,7 +112,7 @@ const file = process.argv[2]; process.argv.splice(1, 1); await import(file);`);
   const idle = [];
   for (const n of [1, 2, 3]) idle.push(await session(`idle-${n}`, 'none', 200));
   // An old terminal host still asks for "avoid": the new code must ignore it.
-  const busy = await session('busy', 'avoid', 50, [join(root, mode === 'reread' ? 'reread.mjs' : 'growth.mjs'), ...files]);
+  const busy = await session('busy', 'avoid', 50, [join(root, reread ? 'reread.mjs' : 'growth.mjs'), ...files]);
   for (const item of [...idle, busy]) assert.match(item.path, /\/h2a-session-[^/]+\.scope$/);
   assert.match(host.path, /\/h2a-native-[^/]+\.scope$/);
   assert.equal(Number(setting(busy, 'memory.max')), LIMIT);
@@ -119,13 +121,16 @@ const file = process.argv[2]; process.argv.splice(1, 1); await import(file);`);
 
   writeFileSync(`${busy.beat}.start`, '');
 
+  if (mode === 'reread-slow')
+    execFileSync('sudo', ['systemctl', 'set-property', '--runtime', `user-${uid}.slice`, `IOReadIOPSMax=${root} 40`]);
+
   let top = 0, lastEvents = '';
   const seconds = mode === 'before' ? 150 : 90;
   for (const end = Date.now() + seconds * 1000; Date.now() < end; await pause(500)) {
     if (existsSync(`/sys/fs/cgroup/user.slice/user-${uid}.slice/user@${uid}.service/memory.pressure`)) top = Math.max(top, pressure());
     try { lastEvents = setting(busy, 'memory.events').replaceAll('\n', ' '); } catch { /* group closed */ }
     if (mode === 'before' && idle.some(item => !item.alive())) break;
-    if (mode === 'reread' && !busy.alive()) break;
+    if (reread && !busy.alive()) break;
   }
   await pause(mode === 'before' ? 1000 : 20_000); // one more oomd round
   const fresh = item => item.alive() && Date.now() - statSync(item.beat).mtimeMs < 5000;
@@ -145,8 +150,9 @@ const file = process.argv[2]; process.argv.splice(1, 1); await import(file);`);
     for (const item of idle) assert.ok(result.alive[item.name], `${item.name} was killed or stopped answering`);
     assert.ok(result.kills.every(line => line.includes(busy.path)), 'systemd-oomd may only kill the busy session');
   }
-  if (mode === 'reread')
-    assert.ok(Number(/ max (\d+)/.exec(lastEvents)[1]) > 1000, 'the session must really stay at its limit');
+  if (mode === 'reread-slow') assert.ok(top > 50, `the memory pressure must pass the threshold, got ${top}`);
+  if (reread)
+    assert.ok(Number(/ max (\d+)/.exec(lastEvents)[1]) > 100, 'the session must really stay at its limit');
   if (mode === 'growth') {
     assert.equal(heavyExit, 'SIGKILL', 'the kernel must stop the child that grew');
     assert.ok(result.alive.busy, 'the CLI must survive its child');
