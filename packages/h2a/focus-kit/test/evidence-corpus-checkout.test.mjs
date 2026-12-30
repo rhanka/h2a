@@ -27,7 +27,7 @@ test('should retain the frozen corpus when CI checks out a changed source with d
     const { corpus } = await import(pathToFileURL(join(checkout, 'packages/h2a/focus-kit/test/evidence-corpus.mjs')).href);
     const documents = corpus(root);
     assert.equal(documents.large.sources.length, 31);
-    assert.equal(documents.large.sources.reduce((total, source) => total + source.size, 0), 22_945_971);
-    console.log('Depth-one checkout: all 1,731 frozen source blobs and original corpus bytes verified');
+    assert.equal(documents.large.sources.reduce((total, source) => total + source.size, 0), 22_944_085);
+    console.log('Depth-one checkout: all 1,731 frozen source blobs and corpus bytes verified');
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

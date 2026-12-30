@@ -4,7 +4,7 @@ import { realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { resolve } from 'node:path'
 
-import { computeDurableWorkspaceId } from '../workspace-id.js'
+import { computeDurableWorkspaceId, ROOT_COMMITS_LOG_ARGS, rootCommitsFromLog } from '../workspace-id.js'
 
 export type JournalIdentityKind = 'project' | 'folder'
 
@@ -65,21 +65,14 @@ function parseMainWorktree(porcelain: string): string | undefined {
 
 /**
  * Project identity shared by every clone and linked worktree of a git repository (spec §6.2):
- * sorted root commits (`git rev-list --max-parents=0 HEAD`), comma-joined, passed to
- * `computeDurableWorkspaceId(roots, '')`. Returns `undefined` outside git or when capped by
+ * the root commits read by `rootCommitsFromLog`, passed to `computeDurableWorkspaceId(roots, '')`. Returns `undefined` outside git or when capped by
  * the temporary-root ceiling.
  */
 export function projectIdentity(cwd: string): string | undefined {
   const start = resolve(cwd)
   const ceiling = tmpCeilingFor(start)
-  const rawRoots = git(start, ['rev-list', '--max-parents=0', 'HEAD'], ceiling)
-  if (rawRoots === undefined || rawRoots.length === 0) return undefined
-  const roots = rawRoots
-    .split('\n')
-    .map((l) => l.trim())
-    .filter(Boolean)
-  if (roots.length === 0) return undefined
-  const rootCommitSHA = [...roots].sort().join(',')
+  const rootCommitSHA = rootCommitsFromLog(git(start, ROOT_COMMITS_LOG_ARGS, ceiling) ?? '')
+  if (!rootCommitSHA) return undefined
 
   // Respect the temporary-root ceiling if a linked worktree points to a main checkout above it.
   if (ceiling !== undefined) {

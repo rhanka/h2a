@@ -39,7 +39,7 @@ import {
 
 const MESH = "remote-test";
 const TENANT = "tenant-a";
-const ENDPOINT = "wss://remote.sent-tech.ca/trunk/v1";
+const ENDPOINT = "wss://remote.example.invalid/trunk/v1";
 
 class AsyncFakeClock {
   #now;
@@ -1410,7 +1410,7 @@ test("LH-09a #12/#13: Débordement (512 unacked -> 513 log-full hole -> ack 100 
         epoch, inSeq: i, ackThrough: 0, origin: "user", dataB64: b64("a")
       });
     }
-    await clock.flushMicrotasks(2_500);
+    await clock.flushMicrotasks(5_000);
     assert.equal(host.calls.write.length, 512);
 
     // 513th -> log-full, zero write

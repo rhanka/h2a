@@ -50,6 +50,7 @@ import {
   chmodSync,
   copyFileSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   readdirSync,
   realpathSync,
@@ -63,6 +64,7 @@ import { homedir } from "node:os";
 import { dirname, isAbsolute, join, resolve as resolvePath } from "node:path";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
+import { evaluateInteractiveOwnerBareContext } from "./bin-routing.js";
 
 // Static import — `@sentropic/track` is a LIGHT library (pure reader/model, no
 // pty/aws/runtime). The golden rule (lazy-only) is scoped to
@@ -226,6 +228,7 @@ import {
   runRemoteControlVerb,
   runRemoteControlVerbAsync,
   setRemoteControlKillFlag,
+  type RemoteControlResult,
   type RemoteControlRunnerStart
 } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/service";
 import { type RemoteNativeInventoryReader } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/catalogue-watch";
@@ -583,10 +586,12 @@ export function renderCliHelp(
     ...(remoteControlEnabled
       ? [
           "  h2a remote up [--root <path>] [--confirm up]   (remote control: start the per-account agent; interactive terminal + typed confirmation required — site-side approval is the human boundary)",
+          `  ${REMOTE_AUTOSTART_USAGE}`,
+          `    ${REMOTE_AUTOSTART_HELP}`,
           "  h2a remote down [--root <path>]   (remote control: stop the per-account agent)",
           "  h2a remote status [--root <path>]   (remote control: report link, agent and kill-flag state)",
-          "  h2a remote off <session> [--root <path>]   (remote control: stop sharing a session from the site; exclusive legacy alias: --session <id>)",
-          "  h2a remote on <session> --confirm on [--live-chat] [--root <path>]   (remote control: share the terminal with the site. --live-chat also shares live prompts, replies, tool arguments and results; exclusive legacy alias: --session <id>; interactive terminal + typed confirmation required — site-side approval is the human boundary)",
+          "  h2a remote off <session> [--root <path>]   (remote control: stop sharing a session from the site; while an older agent runs, it stops every shared session and says so; --all instead of <session> stops sharing every session; exclusive legacy alias: --session <id>)",
+          "  h2a remote on <session> --confirm on [--live-chat] [--root <path>]   (remote control: share the terminal with the site. --live-chat also shares live prompts, replies, tool arguments and results; --all instead of <session> shares every running session after one prompt; exclusive legacy alias: --session <id>; interactive terminal + typed confirmation required — site-side approval is the human boundary)",
           "  h2a remote kill [--root <path>]   (remote control: release remote leases, close the link, stop the agent and set the local kill flag)",
           "  h2a remote reactivate [--root <path>] [--confirm reactivate]   (remote control: clear the local kill flag and resume serving; reports whether a kill was actually lifted; interactive terminal + typed confirmation required — site-side approval is the human boundary)",
           "  h2a remote revoke [--root <path>] [--confirm revoke]   (remote control: revoke the node key on the site then delete it locally; interactive terminal + typed confirmation required — site-side approval is the human boundary)"
@@ -3130,11 +3135,111 @@ export async function runCentralMcpConnect(
   }
 }
 
+const REMOTE_AUTOSTART_COMMAND = "h2a remote autostart --confirm autostart";
+const REMOTE_AUTOSTART_USAGE = `${REMOTE_AUTOSTART_COMMAND} [--site <name>]`;
+const REMOTE_AUTOSTART_HELP = "Enable automatic Remote startup from a local owner terminal. With multiple saved ceremonies, use --site <name> to choose one.";
+// The mesh Remote profile uses its cluster ID as the saved site name.
+const REMOTE_SITE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u;
+
+function readRemoteAutoStartSite(path: string): string {
+  const stat = lstatSync(path);
+  if (!stat.isFile() || stat.uid !== process.getuid?.() || (stat.mode & 0o777) !== 0o600 || stat.size > 64 * 1024) {
+    throw new Error("remote-pairing-invalid");
+  }
+  const record = JSON.parse(readFileSync(path, "utf8"));
+  if (record?.version !== 1 || typeof record.clusterId !== "string" || !REMOTE_SITE_NAME.test(record.clusterId)) {
+    throw new Error("remote-pairing-invalid");
+  }
+  return record.clusterId;
+}
+
+export async function runRemoteAutoStart(args: readonly string[]): Promise<number> {
+  if (args.length === 1 && (args[0] === "--help" || args[0] === "-h")) {
+    process.stdout.write(`${REMOTE_AUTOSTART_USAGE}\n${REMOTE_AUTOSTART_HELP}\n`);
+    return 0;
+  }
+  const [flag, confirm, siteFlag, site] = args;
+  if (flag !== "--confirm" || confirm !== "autostart" ||
+      (args.length !== 2 && (args.length !== 4 || siteFlag !== "--site" || !site || !REMOTE_SITE_NAME.test(site)))) {
+    process.stderr.write(`Usage: ${REMOTE_AUTOSTART_USAGE}\n`);
+    return 1;
+  }
+  if (process.connected || ownerTerminalRefusal({}) || !evaluateInteractiveOwnerBareContext().allowed) {
+    process.stderr.write("h2a remote autostart: remote-terminal-required\n");
+    return 1;
+  }
+
+  const env = process.env;
+  const root = resolvePath(resolveRoot({}, process.cwd));
+  const configDir = resolvePath(resolveNodeKeyDir({ env }));
+  const { resolveEnrolmentRecordPath } = await import("@sentropic/cluster-mesh/workstation/enrolment-client");
+  let clusterId: string;
+  try {
+    if (site !== undefined) {
+      clusterId = readRemoteAutoStartSite(resolveEnrolmentRecordPath(configDir, site));
+      if (clusterId !== site) throw new Error("remote-pairing-invalid");
+    } else {
+      const records = readdirSync(configDir).filter((file) => /^enrolment-record(?:\..+)?\.json$/.test(file));
+      if (records.length > 1) {
+        const sites: string[] = [];
+        for (const file of records) {
+          const path = join(configDir, file);
+          try {
+            const name = readRemoteAutoStartSite(path);
+            if (path === resolveEnrolmentRecordPath(configDir, name)) sites.push(name);
+          } catch {
+            // Unreadable or invalid records still prevent implicit selection.
+          }
+        }
+        const names = sites.length ? ` Saved site names: ${sites.sort().join(", ")}.` : "";
+        process.stderr.write(`h2a remote autostart: remote-pairing-ambiguous.${names} Choose a saved site with ${REMOTE_AUTOSTART_COMMAND} --site <name>.\n`);
+        return 1;
+      }
+      if (records.length === 0 || !/^enrolment-record\.[a-f0-9]{16}\.json$/.test(records[0])) {
+        throw new Error("remote-pairing-unavailable");
+      }
+      const path = join(configDir, records[0]);
+      clusterId = readRemoteAutoStartSite(path);
+      if (path !== resolveEnrolmentRecordPath(configDir, clusterId)) throw new Error("remote-pairing-invalid");
+    }
+  } catch (error) {
+    const message = (error as Error).message;
+    const reason = message === "remote-pairing-invalid" ? message : "remote-pairing-unavailable";
+    process.stderr.write(`h2a remote autostart: ${reason}\n`);
+    return 1;
+  }
+  const { enableRemoteAutoStart } = await import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/runner-worker");
+  try {
+    process.stdout.write(`${await enableRemoteAutoStart({ root, configDir, clusterId, env, confirm })}\n`);
+  } catch (error) {
+    // A refusal from cluster-mesh already names the command; anything else is a fatal error.
+    const message = (error as Error).message;
+    if (!message.startsWith("h2a remote autostart: ")) throw error;
+    process.stderr.write(`${message}\n`);
+    return 1;
+  }
+  return 0;
+}
+
+/**
+ * `off` for one session while an older Remote agent runs: cluster-mesh stops every shared session.
+ * The message says so and is always shown; an unconfirmed stop exits with 1.
+ */
+function reportEveryShareStopped(
+  result: Extract<RemoteControlResult, { readonly ok: true }>,
+  streams: { stdout: { write(chunk: string): unknown }; stderr: { write(chunk: string): unknown } }
+): number {
+  streams.stderr.write(`${result.message}\n`);
+  streams.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+  return result.enforcement === "committed" ? 0 : 1;
+}
+
 /**
  * `h2a remote off <sid>` / `h2a remote on <sid>`: both read or wait for state
  * the synchronous dispatcher cannot reach -- the native inventory that names
  * the exact current identity, and the 500 ms local cleanup acknowledgement.
- * They print the same JSON document as the synchronous verbs.
+ * They print the same JSON document as the synchronous verbs. With `--all`
+ * they print the message of cluster-mesh unchanged instead.
  */
 export async function runRemoteSessionVerb(
   verb: "off" | "on",
@@ -3154,12 +3259,15 @@ export async function runRemoteSessionVerb(
      * without a native host can still drive `on` end to end.
      */
     readNativeInventory?: RemoteNativeInventoryReader;
+    /** Test seam: the cluster-mesh verb. */
+    runVerb?: typeof runRemoteControlVerbAsync;
   }
 ): Promise<number> {
   const tokens = argv.slice(2);
   let root: string | undefined;
   let confirm: string | undefined;
   let liveChat = false;
+  let all = false;
   let session: string | undefined;
   let parseError: string | undefined;
   const positionals: string[] = [];
@@ -3168,6 +3276,8 @@ export async function runRemoteSessionVerb(
     const tok = tokens[i]!;
     if (verb === "on" && tok === "--live-chat" && !liveChat) {
       liveChat = true;
+    } else if (tok === "--all" && !all) {
+      all = true;
     } else if (tok === "--root" || tok === "--confirm" || tok === "--session") {
       const value = tokens[i + 1];
       if (value === undefined || value.startsWith("-")) {
@@ -3184,6 +3294,12 @@ export async function runRemoteSessionVerb(
       positionals.push(tok);
     }
   }
+  if (parseError === undefined && all && (positionals.length > 0 || session !== undefined)) {
+    parseError = "invalid-session: --all and a session are mutually exclusive";
+  }
+  if (parseError === undefined && all && verb === "on" && confirm !== undefined && confirm !== "on") {
+    parseError = "--all takes only --confirm on; nothing was shared";
+  }
   if (parseError === undefined && positionals.length > 1) {
     parseError = "invalid-session: exactly one session target is required";
   }
@@ -3191,7 +3307,7 @@ export async function runRemoteSessionVerb(
     parseError = "invalid-session: positional <session> and --session are mutually exclusive";
   }
   const target = session ?? positionals[0];
-  if (parseError === undefined && (target === undefined || target.trim().length === 0)) {
+  if (parseError === undefined && !all && (target === undefined || target.trim().length === 0)) {
     parseError = "invalid-session: exactly one non-empty session target is required";
   }
   if (parseError !== undefined) {
@@ -3200,7 +3316,8 @@ export async function runRemoteSessionVerb(
   }
 
   const effectiveEnv = options?.env ?? process.env;
-  const result = await runRemoteControlVerbAsync(verb, {
+  const runVerb = options?.runVerb ?? runRemoteControlVerbAsync;
+  const request = {
     root: root ?? flags["root"] ?? resolveRoot(flags, process.cwd),
     configDir: options?.configDir ?? resolveNodeKeyDir({ env: effectiveEnv }),
     env: effectiveEnv,
@@ -3208,13 +3325,19 @@ export async function runRemoteSessionVerb(
     ...(options?.readNativeInventory !== undefined
       ? { readNativeInventory: options.readNativeInventory }
       : {}),
-    liveChat,
-    session: target!
-  });
+    liveChat
+  };
+  if (all) {
+    const shared = await runVerb(verb, { ...request, all: true });
+    (shared.ok ? streams.stdout : streams.stderr).write(`${shared.message}\n`);
+    return shared.ok && (verb === "on" || shared.enforcement === "committed") ? 0 : 1;
+  }
+  const result = await runVerb(verb, { ...request, session: target! });
   if (!result.ok) {
     streams.stderr.write(`${result.message}\n`);
     return 1;
   }
+  if (result.stoppedAll) return reportEveryShareStopped(result, streams);
   streams.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
   return 0;
 }
@@ -9356,6 +9479,8 @@ export function runCli(
             liveChat,
             session: sessionTarget
           });
+          // Every share is already stopped: an older agent is not asked about one session.
+          if (result.ok && result.stoppedAll) return reportEveryShareStopped(result, streams);
           if (sub === "off") {
             // RULING H2A-RA §2.3: the durable removal above is not enough -- the
             // LIVE runner must close the session too, and a revoke nobody

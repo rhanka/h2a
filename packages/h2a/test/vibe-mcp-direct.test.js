@@ -418,7 +418,7 @@ test('repair is idempotent after repairing a degraded disabled block', t => {
 test('doctor --repair keeps neighbouring mcp_servers blocks while converging h2a', t => {
   const { dir, vibe } = fixture(t);
   const target = join(vibe, 'config.toml');
-  const other = '[[mcp_servers]]\nname = "engram"\ntransport = "stdio"\ncommand = "npx"\nargs = ["graphify-ts"]\n';
+  const other = '[[mcp_servers]]\nname = "sample-graph"\ntransport = "stdio"\ncommand = "npx"\nargs = ["sample-graph"]\n';
   fs.writeFileSync(target,
     'active_model = "devstral-2"\n\n' + other + '\n' +
     '[[mcp_servers]]\nname = "h2a"\ntransport = "stdio"\ncommand = "h2a"\nargs = ["mcp-serve"]\ndisabled = true\n');

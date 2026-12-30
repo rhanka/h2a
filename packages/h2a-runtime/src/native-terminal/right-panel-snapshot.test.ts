@@ -1,7 +1,7 @@
 import { execFile as execFileCb } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -25,6 +25,9 @@ import type { NativeInventory } from "./fleet.js";
 import type { NativeTerminalClient } from "./client.js";
 import type { NativeTerminalSessionState } from "./host.js";
 import { buildRightPanelSnapshot, type RightPanelSession } from "./right-panel.js";
+import {
+  ConductorSeatCache, seatBatch, seatWorker, type ConductorSeat, type ConductorSeatReader,
+} from "./right-panel-conductor-seats.js";
 import type {
   DiscoveredSession,
   HostViewSnapshot,
@@ -37,6 +40,7 @@ import {
   TrackJournalCache,
   TranscriptScanCache,
   buildLiveRightPanelSnapshot,
+  sanitizeCachedSnapshot,
   resolveJournalOfRecord,
   resolvePanelLayout,
   resolvePinnedRowsForGroup,
@@ -44,6 +48,383 @@ import {
   type SiblingBinaryTarget,
   type SiblingExecFn,
 } from "./right-panel-snapshot.js";
+
+function conductorFixture(
+  readConductorSeats: ConductorSeatReader, consultationMode = false,
+  extraGroups: readonly { title: string; projects: string[]; open: boolean }[] = [],
+) {
+  const home = makeTempDir("h2a-panel-seat-");
+  const h2aRoot = join(home, ".h2a");
+  const registryPath = join(home, "registry.json");
+  const path = join(home, "src", "orchard");
+  const common = join(path, ".git");
+  const conductor = "muse:meadow:harvest";
+  const terminal = "h2a-muse-companion";
+  const instances = [conductor, "agent:meadow:harvest", "agent:meadow:control"];
+  const terminalIds = [undefined, terminal, "h2a-second-control"];
+  const seen = new Date();
+  const worktrees = ["fruit", "seed"].map((name) => {
+    const tree = join(home, "src", name);
+    const gitdir = join(common, "worktrees", name);
+    mkdirSync(join(tree, "subfolder"), { recursive: true });
+    mkdirSync(gitdir, { recursive: true });
+    writeFileSync(join(tree, ".git"), `gitdir: ${gitdir}\n`);
+    writeFileSync(join(gitdir, "commondir"), "../..\n");
+    return join(tree, "subfolder");
+  });
+  mkdirSync(join(h2aRoot, "presence"), { recursive: true });
+  const entries = instances.flatMap<RegistryEntry>((instance, index) => {
+    const id = terminalIds[index];
+    const cwd = index === 0 ? path : worktrees[index - 1]!;
+    writeFileSync(join(h2aRoot, "presence", `${index}.json`), JSON.stringify({
+      instance, heartbeatAt: seen.toISOString(), workspace: { path: cwd },
+      ...(id ? { launchContext: { nativePty: { session: id } } } : {}),
+    }));
+    return id ? [{
+      id, cwd, label: index === 1 ? "Muse companion" : "Control lane",
+      ...(index === 2 ? { role: "control" } : {}),
+      tmuxSession: id, tool: index === 1 ? "muse" : "codex",
+      kind: "local-native" as const, source: "run" as const, sessionClass: "human" as const,
+      enrolledAt: seen.toISOString(), lastSeenAt: seen.toISOString(),
+    }] : [];
+  });
+  writeRegistry(registryPath, entries);
+  let clockOffset = 0;
+  const opts = {
+    currentSessionId: terminal, home, h2aRoot, registryPath, consultationMode,
+    config: { layout: { maxPerWindow: 12, sharedWindows: 2, groups: [
+      { title: "Garden", projects: ["orchard", "fruit", "seed"], open: true },
+      ...extraGroups,
+    ] } },
+    collectNative: async () => makeInventory(entries.map(({ id }) => makeNativeState(id))),
+    listTmux: async () => ({ known: true as const, sessions: [] }),
+    env: {},
+    unmanagedProbe: { listProcesses: () => [], readCwd: () => undefined, readUid: () => undefined },
+    listManagedTmuxPanes: async () => ({ known: true as const, panes: [] }),
+    activeWriterProbes: {
+      listClaudeSessions: () => [],
+      listProcProcesses: () => [],
+      listTmuxPanes: async () => ({ known: true as const, panes: [] }),
+    },
+    trackSources: [],
+    readConductorSeats,
+    conductorSeatClock: () => seen.getTime() + clockOffset,
+  };
+  return {
+    conductor, terminal, path, h2aRoot,
+    setClock: (offset: number) => { clockOffset = offset; },
+    snapshot: (offset = 0, signal?: AbortSignal) => {
+      clockOffset = offset;
+      return buildLiveRightPanelSnapshot({ ...opts, nowMs: seen.getTime(), ...(signal ? { signal } : {}) });
+    },
+  };
+}
+
+const projectedSeats = (snapshot: Awaited<ReturnType<typeof buildLiveRightPanelSnapshot>>) =>
+  snapshot.workspaces.flatMap((group) => group.conductorSeats ?? []);
+
+it.each([false, true])("projects one seat for two worktrees without waiting for the reader (consultation=%s)", async (consultation) => {
+  let settle!: (values: readonly ConductorSeat[]) => void;
+  const read = vi.fn<ConductorSeatReader>(() => new Promise((resolve) => { settle = resolve; }));
+  const fixture = conductorFixture(read, consultation);
+  expect(projectedSeats(await fixture.snapshot())).toEqual([]);
+  await vi.waitFor(() => expect(read).toHaveBeenCalledOnce());
+  expect(read.mock.calls[0]?.[0]).toBe(fixture.h2aRoot);
+  expect(read.mock.calls[0]?.[1]).toEqual([fixture.path]);
+  expect(projectedSeats(await fixture.snapshot())).toEqual([]);
+
+  settle([{ conductor: fixture.conductor, terminal: fixture.terminal }]);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  const snapshot = await fixture.snapshot();
+  expect(projectedSeats(snapshot)).toEqual([{
+    project: "orchard", workspace: "orchard", conductor: fixture.conductor, sessionId: fixture.terminal, stale: false,
+    projectAliases: ["fruit", "seed"],
+  }]);
+  const holder = snapshot.workspaces.flatMap((group) => group.sessions).find((row) => row.id === fixture.terminal);
+  expect(holder).toMatchObject({ id: fixture.terminal });
+  expect(holder).not.toHaveProperty("convId");
+  expect(projectedSeats(sanitizeCachedSnapshot(snapshot))).toEqual([]);
+  expect(projectedSeats(await fixture.snapshot(29_999))[0]?.stale).toBe(false);
+  expect(read).toHaveBeenCalledOnce();
+});
+
+it.each([
+  { value: { conductor: "muse:meadow:harvest" }, expected: [{ conductor: "muse:meadow:harvest" }] },
+  { value: { conductor: "muse:meadow:harvest", reason: "terminal-keeper-unverified" },
+    expected: [{ conductor: "muse:meadow:harvest", reason: "terminal-keeper-unverified" }] },
+  { value: { conductor: "muse:meadow:harvest", reason: "contested", terminal: "h2a-muse-companion" },
+    expected: [{ conductor: null, reason: "contested" }] },
+  { value: { conductor: null, reason: "vacant" }, expected: [{ conductor: null, reason: "vacant" }] },
+  { value: { conductor: null, reason: "unreadable" }, expected: [{ conductor: null, reason: "unreadable" }] },
+  { value: { conductor: null }, expected: [] },
+])("projects the seat reader result $value", async ({ value, expected }) => {
+  const read = vi.fn<ConductorSeatReader>().mockResolvedValue([value]);
+  const fixture = conductorFixture(read);
+  await fixture.snapshot();
+  await vi.waitFor(() => expect(read).toHaveBeenCalledOnce());
+  const seats = projectedSeats(await fixture.snapshot());
+  expect(seats.map(({ conductor, reason }) => ({ conductor, ...(reason !== undefined ? { reason } : {}) }))).toEqual(expected);
+  expect(seats.every((seat) => seat.sessionId === undefined)).toBe(true);
+});
+
+it("retains the last known holder across a timeout and rate limits retries", async () => {
+  const read = vi.fn<ConductorSeatReader>();
+  const fixture = conductorFixture(read);
+  const holder = { conductor: fixture.conductor, terminal: fixture.terminal };
+  read.mockResolvedValueOnce([holder]).mockRejectedValueOnce(Object.assign(new Error("seat timeout"), { code: "ETIMEDOUT" }));
+  await fixture.snapshot();
+  await vi.waitFor(() => expect(read).toHaveBeenCalledOnce());
+  expect(projectedSeats(await fixture.snapshot())[0]?.sessionId).toBe(fixture.terminal);
+  expect(projectedSeats(await fixture.snapshot(30_000))[0]?.stale).toBe(false);
+  await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+  expect(projectedSeats(await fixture.snapshot(31_000))).toEqual([{
+    project: "orchard", workspace: "orchard", conductor: fixture.conductor, sessionId: fixture.terminal, stale: true,
+    projectAliases: ["fruit", "seed"],
+  }]);
+  expect(read).toHaveBeenCalledTimes(2);
+});
+
+it("publishes a successful repo while a peer read is pending", async () => {
+  const root = makeTempDir("h2a-panel-seat-batch-");
+  const paths = ["orchard", "slow"].map((name) => {
+    const path = join(root, name);
+    mkdirSync(join(path, ".git"), { recursive: true });
+    return path;
+  });
+  const conductor = "agent:meadow:orchard";
+  let finish!: () => void;
+  const read = vi.fn<ConductorSeatReader>((_root, repos, _signal, publish) => {
+    publish(repos.indexOf(paths[0]!), { conductor });
+    return new Promise((resolve) => { finish = () => resolve([]); });
+  });
+  const cache = new ConductorSeatCache(root, read);
+  cache.refresh(new Set(paths), () => 0);
+  await vi.waitFor(() => expect(read).toHaveBeenCalledOnce());
+  expect(cache.observe(cache.repo(paths[0]!)!.key)?.value).toEqual({ conductor });
+  expect(cache.observe(cache.repo(paths[1]!)!.key)).toBeUndefined();
+  finish();
+});
+
+it("projects distinct checkout seats and repeats a shared holder across open and closed portfolios", async () => {
+  const read = vi.fn<ConductorSeatReader>();
+  const fixture = conductorFixture(read, false, [
+    { title: "Other garden", projects: ["orchard", "orchard/orchard"], open: true },
+    { title: "Closed garden", projects: ["orchard"], open: false },
+  ]);
+  const nested = join(fixture.path, "orchard");
+  mkdirSync(join(nested, ".git"), { recursive: true });
+  read.mockImplementation(async (_root, paths) => paths.map(path => path === nested
+    ? { conductor: "agent:meadow:nested" }
+    : { conductor: fixture.conductor, terminal: fixture.terminal }));
+  await fixture.snapshot();
+  await vi.waitFor(() => expect(read).toHaveBeenCalledOnce());
+  expect(read.mock.calls[0]?.[1]).toEqual(expect.arrayContaining([fixture.path, nested]));
+  const { workspaces } = await fixture.snapshot();
+  const seatsFor = (title: string) => workspaces.find(group => group.title === title)?.conductorSeats;
+  const parent = expect.objectContaining({ project: "orchard", sessionId: fixture.terminal });
+  expect(seatsFor("Garden")).toEqual([parent]);
+  expect(seatsFor("Other garden")).toEqual(expect.arrayContaining([
+    parent, expect.objectContaining({ project: "orchard/orchard", conductor: "agent:meadow:nested" }),
+  ]));
+  expect(seatsFor("Other garden")).toHaveLength(2);
+  expect(seatsFor("Closed garden")).toEqual([parent]);
+});
+
+it("projects the same repository seat for checkout, subdirectory and linked-worktree projects", async () => {
+  const read = vi.fn<ConductorSeatReader>(async (_root, paths) => paths.map(() => ({ conductor: null, reason: "vacant" })));
+  const projects = ["radar", "radar/radar", "radar/.claude/worktrees/x", "radar/tmp/worktrees/y"];
+  const fixture = conductorFixture(read, false, [{ title: "Radar", projects, open: true }]);
+  const src = dirname(fixture.path);
+  const common = join(src, "radar", ".git");
+  mkdirSync(join(src, "radar", "radar"), { recursive: true });
+  for (const project of projects.slice(2)) {
+    const checkout = join(src, project);
+    const gitDir = join(common, "worktrees", basename(project));
+    mkdirSync(checkout, { recursive: true });
+    mkdirSync(gitDir, { recursive: true });
+    writeFileSync(join(checkout, ".git"), `gitdir: ${gitDir}\n`);
+    writeFileSync(join(gitDir, "commondir"), "../..\n");
+  }
+  await fixture.snapshot();
+  await vi.waitFor(() => expect(read).toHaveBeenCalledOnce());
+  const { workspaces } = await fixture.snapshot();
+  expect(workspaces.find(group => group.title === "Radar")?.conductorSeats).toEqual([{
+    project: "radar", workspace: "radar", conductor: null, reason: "vacant", stale: false,
+    projectAliases: projects.slice(1),
+  }]);
+});
+
+it("uses the live seat clock and waits 30 seconds from batch completion with fixed snapshot time", async () => {
+  let finish!: (values: readonly ConductorSeat[]) => void;
+  const read = vi.fn<ConductorSeatReader>()
+    .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
+    .mockResolvedValue([]);
+  const fixture = conductorFixture(read);
+  await fixture.snapshot();
+  await vi.waitFor(() => expect(read).toHaveBeenCalledOnce());
+  fixture.setClock(5_000);
+  finish([{ conductor: fixture.conductor }]);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  await fixture.snapshot(34_999);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  expect(read).toHaveBeenCalledOnce();
+  await fixture.snapshot(35_000);
+  await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+});
+
+it("marks an old observation stale only after the running refresh completes", async () => {
+  let finish!: () => void;
+  const read = vi.fn<ConductorSeatReader>();
+  const fixture = conductorFixture(read);
+  read.mockResolvedValueOnce([{ conductor: fixture.conductor }]).mockImplementationOnce(
+    () => new Promise(resolve => { finish = () => resolve([]); }),
+  );
+  await fixture.snapshot();
+  await vi.waitFor(() => expect(read).toHaveBeenCalledOnce());
+  expect(projectedSeats(await fixture.snapshot(120_000))[0]?.stale).toBe(false);
+  await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+  expect(projectedSeats(await fixture.snapshot(180_000))[0]?.stale).toBe(false);
+  finish();
+  await new Promise<void>(resolve => setImmediate(resolve));
+  expect(projectedSeats(await fixture.snapshot(180_000))[0]?.stale).toBe(true);
+});
+
+it("aborts a running seat reader when the panel stops", async () => {
+  const stopped = new AbortController();
+  const read = vi.fn<ConductorSeatReader>((_root, _paths, signal) =>
+    new Promise(resolve => signal.addEventListener("abort", () => resolve([]), { once: true })));
+  const fixture = conductorFixture(read);
+  await fixture.snapshot(0, stopped.signal);
+  await vi.waitFor(() => expect(read).toHaveBeenCalledOnce());
+  const childSignal = read.mock.calls[0]![2];
+  expect(childSignal.aborted).toBe(false);
+  stopped.abort();
+  expect(childSignal.aborted).toBe(true);
+});
+
+it("purges unlisted paths and retains an unlisted repository observation for five minutes", async () => {
+  const root = makeTempDir("h2a-panel-seat-prune-");
+  const checkout = join(root, "orchard");
+  const subfolder = join(checkout, "subfolder");
+  mkdirSync(join(checkout, ".git"), { recursive: true });
+  mkdirSync(subfolder);
+  const read = vi.fn<ConductorSeatReader>().mockResolvedValue([{ conductor: "agent:meadow:orchard" }]);
+  const cache = new ConductorSeatCache(root, read);
+  cache.refresh(new Set([checkout, subfolder]), () => 0);
+  await vi.waitFor(() => expect(read).toHaveBeenCalledOnce());
+  const key = cache.repo(checkout)!.key;
+  cache.refresh(new Set([subfolder]), () => 0);
+  expect(cache.repo(checkout)).toBeUndefined();
+  expect(cache.observe(key)?.value.conductor).toBe("agent:meadow:orchard");
+  cache.refresh(new Set(), () => 0);
+  expect(cache.repo(subfolder)).toBeUndefined();
+  expect(cache.observe(key)?.value.conductor).toBe("agent:meadow:orchard");
+  cache.refresh(new Set([subfolder]), () => 10_000);
+  await vi.waitFor(() => expect(cache.repo(subfolder)?.key).toBe(key));
+  await new Promise<void>(resolve => setImmediate(resolve));
+  expect(cache.observe(key)?.value.conductor).toBe("agent:meadow:orchard");
+  expect(read).toHaveBeenCalledOnce();
+  cache.refresh(new Set(), () => 10_000);
+  cache.refresh(new Set(), () => 309_999);
+  expect(cache.observe(key)?.value.conductor).toBe("agent:meadow:orchard");
+  cache.refresh(new Set(), () => 310_000);
+  expect(cache.observe(key)).toBeUndefined();
+  cache.refresh(new Set([checkout]), () => 310_000);
+  await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+});
+
+it("keeps the holder after terminal proof fails and marks it stale if conductorView is missing", async () => {
+  const root = makeTempDir("h2a-panel-seat-worker-");
+  const checkout = join(root, "orchard");
+  mkdirSync(join(checkout, ".git", "objects"), { recursive: true });
+  mkdirSync(join(checkout, ".git", "refs"));
+  writeFileSync(join(checkout, ".git", "HEAD"), "ref: refs/heads/main\n");
+  const paths = new Set([checkout]);
+  const conductor = "muse:meadow:harvest";
+  const terminal = "h2a-muse-companion";
+  const reason = "terminal-session-unverified";
+  const dataModule = (source: string) => "data:text/javascript," + encodeURIComponent(source);
+  const viewModule = (value: ConductorSeat) => dataModule(
+    `export const conductorView = () => (${JSON.stringify({ ...value, live: true, claimedBy: null })});`,
+  );
+  let conductorModule = viewModule({ conductor, terminal });
+  const read: ConductorSeatReader = async (root, paths) => {
+    const payload = {
+      root, paths, conductorModule, source: seatWorker, workers: 1, timeout: 3_000,
+      workspaceModule: dataModule("export const resolveLocalWorkspace = path => ({ id: 'fixture', path });"),
+      permissions: ["--permission", "--allow-fs-read=*", "--allow-child-process"],
+    };
+    return new Promise((resolve, reject) => {
+      const child = execFileCb(process.execPath, ["--input-type=module", "--eval", seatBatch, "4000"], (error, stdout) => {
+        if (error) {
+          reject(error);
+          return;
+        }
+        resolve(stdout.trim().split("\n").filter(Boolean).map(line => (JSON.parse(line) as { value: ConductorSeat }).value));
+      });
+      child.stdin?.on("error", reject);
+      child.stdin?.write(JSON.stringify(payload) + "\n");
+    });
+  };
+  const cache = new ConductorSeatCache(root, read);
+  const observation = () => {
+    const repo = cache.repo(checkout);
+    return repo && cache.observe(repo.key);
+  };
+  cache.refresh(paths, () => 0);
+  await vi.waitFor(() => expect(observation()).toEqual({ value: { conductor, terminal }, stale: false }), { timeout: 4_500 });
+
+  conductorModule = viewModule({ conductor, reason });
+  cache.refresh(paths, () => 30_000);
+  await vi.waitFor(() => expect(observation()).toEqual({ value: { conductor, reason }, stale: false }), { timeout: 4_500 });
+
+  conductorModule = dataModule('export const conductorFor = () => ({ conductor: "legacy", live: true });');
+  cache.refresh(paths, () => 60_000);
+  await vi.waitFor(() => expect(observation()).toEqual({ value: { conductor, reason }, stale: true }), { timeout: 4_500 });
+}, 15_000);
+
+// These batch lifecycle tests use synthetic workers.
+it("the seat batch keeps a successful result next to a failing and a timed-out worker", async () => {
+  const payload = {
+    paths: ["failure", "timeout", "success"], permissions: [], workers: 1, timeout: 1_000,
+    source: `import { parentPort, workerData } from "node:worker_threads";
+      if (workerData.checkout === "failure") throw new Error("fixture read failed");
+      if (workerData.checkout === "timeout") Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);
+      parentPort.postMessage({ conductor: workerData.checkout });`,
+  };
+  const { error, stdout } = await new Promise<{ error: unknown; stdout: string }>(resolve => {
+    const child = execFileCb(process.execPath, ["--input-type=module", "--eval", seatBatch, "8000"],
+      { timeout: 9_000 }, (error, stdout) => resolve({ error, stdout }));
+    child.stdin?.on("error", () => {});
+    child.stdin?.write(JSON.stringify(payload) + "\n");
+  });
+  expect(error).toBeNull();
+  expect(stdout.trim().split("\n").map(line => JSON.parse(line)))
+    .toEqual([{ index: 2, value: { conductor: "success" } }]);
+}, 10_000);
+
+it.each(["stdin closed", "deadline"])("the batch exits on its own when %s", async (stop) => {
+  const deadline = stop === "deadline" ? "1000" : "5000";
+  const payload = {
+    paths: ["fixture"], permissions: [], workers: 1, timeout: 10_000,
+    source: `import { parentPort } from "node:worker_threads";
+      parentPort.postMessage({ conductor: "fixture" });
+      setInterval(() => {}, 1000);`,
+  };
+  const { code, stdout } = await new Promise<{ code: string | number | null | undefined; stdout: string }>(resolve => {
+    const child = execFileCb(process.execPath, ["--input-type=module", "--eval", seatBatch, deadline],
+      { timeout: 4_000 }, (error, stdout) => resolve({ code: error?.code, stdout }));
+    child.stdin?.on("error", () => {});
+    if (stop === "stdin closed") child.stdout?.once("data", () => child.stdin?.end());
+    child.stdin?.write(JSON.stringify(payload) + "\n");
+  });
+  if (stop === "stdin closed") {
+    expect(stdout).toContain('"conductor":"fixture"');
+    expect(code).toBeUndefined();
+  } else {
+    expect(code).toBe(1);
+  }
+}, 8_000);
 
 describe("pane role profiles", () => {
   it("should resolve each pin field independently and keep the explicit CONTROL supervisor role", () => {
@@ -246,6 +627,7 @@ describe("station snapshot cache writes", () => {
         ...buildRightPanelSnapshot({
           groups: [{
             title: "Portfolio",
+            conductorSeats: [{ workspace: "repo", conductor: `agent:seat:${tick}`, stale: tick > 0 }],
             sessions: [{
               id: "idle-session",
               label: "Idle session",
@@ -296,6 +678,33 @@ describe("station snapshot cache writes", () => {
       expect(loads).toBe(60);
       expect(writes + Number(statSync(filePath).ino !== previousInode)).toBe(0);
       expect(warmCache.get(partition, Date.now())?.attentionCount).toBe(60);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("omits last activity timestamps from disk and ignores them when deciding to write", async () => {
+    vi.useFakeTimers();
+    try {
+      const { filePath, cache } = fixture();
+      const snapshotWithActivity = (lastActivityAt: number) => buildRightPanelSnapshot({
+        groups: [{
+          title: "Portfolio",
+          sessions: [{ id: "live-1", label: "Live", status: "idle", lastActivityAt }],
+          pinned: [{ convId: "conv-1", label: "Pinned", lastActivityAt }],
+        }],
+        decisions: [],
+      });
+      const nowMs = Date.now();
+      cache.set(partition, nowMs, snapshotWithActivity(nowMs - 2));
+      await vi.advanceTimersByTimeAsync(intervalMs);
+      const inode = statSync(filePath).ino;
+      expect(readFileSync(filePath, "utf8")).not.toContain('"lastActivityAt"');
+
+      cache.set(partition, nowMs, snapshotWithActivity(nowMs - 1));
+      await vi.advanceTimersByTimeAsync(intervalMs);
+      expect(statSync(filePath).ino).toBe(inode);
+      cache.close();
     } finally {
       vi.useRealTimers();
     }
@@ -731,6 +1140,52 @@ describe("right-panel-snapshot — Étape 1/3/4/5 live projection & Track cache 
     rmSync(ready);
     expect(await cache.runCachedJson({ trackDir, args: [] })).toMatchObject({ ok: false });
     expect(existsSync(ready)).toBe(false);
+  });
+
+  it("carries known progress and start times and omits unknown activity times", async () => {
+    const home = makeTempDir("h2a-panel-activity-");
+    const registryPath = join(home, "registry.json");
+    const cwd = join(home, "src", "orchard");
+    const convId = "f0000000-0000-4000-8000-000000000001";
+    const nowMs = 1_800_000_000_000;
+    const nowIso = new Date(nowMs).toISOString();
+    const startedAt = nowMs - 60_000;
+    const progressAt = nowMs - 1_000;
+    const ids = ["h2a-orchard", "h2a-unknown"];
+    const subagentDir = join(home, ".claude", "projects", cwd.replace(/[^A-Za-z0-9]/g, "-"), convId, "subagents");
+    mkdirSync(cwd, { recursive: true });
+    mkdirSync(subagentDir, { recursive: true });
+    const transcript = join(subagentDir, "agent-child.jsonl");
+    writeFileSync(transcript, "");
+    utimesSync(transcript, new Date(progressAt), new Date(progressAt));
+    writeRegistry(registryPath, ids.map((id, index) => ({
+      id, cwd, tmuxSession: id, tool: index === 0 ? "claude" : "codex",
+      ...(index === 0 ? { convId } : {}),
+      kind: "local-native", source: "run", sessionClass: "human",
+      enrolledAt: nowIso, lastSeenAt: nowIso,
+    })));
+
+    const snapshot = await buildLiveRightPanelSnapshot({
+      home, env: {}, registryPath, h2aRoot: join(home, ".h2a"), nowMs,
+      config: { layout: { maxPerWindow: 12, sharedWindows: 1, groups: [{ title: "Orchard", projects: ["orchard"] }] } },
+      collectNative: async () => makeInventory([
+        makeNativeState("h2a-orchard", { startedAt }),
+        makeNativeState("h2a-unknown"),
+      ]),
+      listTmux: async () => ({ known: true, sessions: [] }),
+      unmanagedProbe: { listProcesses: () => [], readUid: () => undefined, readCwd: () => undefined },
+      trackSources: [],
+    });
+
+    const sessions = snapshot.workspaces.flatMap((workspace) => workspace.sessions);
+    const parent = sessions.find((row) => row.id === "h2a-orchard");
+    expect(parent?.lastActivityAt).toBe(startedAt);
+    expect(parent?.delegatedChildren).toContainEqual(expect.objectContaining({
+      origin: "claude-subagent", lastActivityAt: progressAt,
+    }));
+    const unknown = sessions.find((row) => row.id === "h2a-unknown");
+    expect(unknown).toBeDefined();
+    expect(unknown).not.toHaveProperty("lastActivityAt");
   });
 
   it("projects 15 sessions in one explicit group (uncapped) + 3 ungrouped projects in stable 'other' tab, excluding delegated", async () => {

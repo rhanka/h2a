@@ -740,7 +740,7 @@ for the reconciled design and cite an original scratch path only as additional s
 
 ## 12. Exit criteria for a later specification
 
-**PROPOSED BY THE DESIGN — hand-off guard:** A Engram specification may begin when it can name, without invention:
+**PROPOSED BY THE DESIGN — hand-off guard:** An Engram specification may begin when it can name, without invention:
 
 - the assertion-reconciliation algorithm and interval convention;
 - journal events, fold, snapshots, supersession/tombstone behavior, and failure visibility;

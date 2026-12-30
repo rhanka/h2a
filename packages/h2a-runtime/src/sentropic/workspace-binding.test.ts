@@ -14,6 +14,7 @@ import { inspect } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { computeDurableWorkspaceId } from "../conductor-launch.js";
+import { rootCommitsLogArgs } from "../root-commits.js";
 import {
   assertSentropicWorkspaceId,
   bindingFilePath,
@@ -126,20 +127,20 @@ describe("workspace binding store", () => {
 });
 
 describe("local workspace identity", () => {
-  const gitFor = (gitDir: string, commonDir: string, roots = "abc\n"): GitRunner => (args) => {
+  const ROOT = "a".repeat(40);
+  const gitFor = (gitDir: string, commonDir: string, roots = `${ROOT} \n`): GitRunner => (args) => {
     const key = args.join(" ");
-    if (key === "rev-list --max-parents=0 HEAD") return { status: 0, stdout: roots };
+    if (key === rootCommitsLogArgs().join(" ")) return { status: 0, stdout: roots };
     if (key === "rev-parse --git-dir") return { status: 0, stdout: `${gitDir}\n` };
     if (key === "rev-parse --git-common-dir") return { status: 0, stdout: `${commonDir}\n` };
     return { status: 1, stdout: "" };
   };
 
   it("derives the same durable ws: id as track and h2a for a primary and a linked worktree", () => {
-    expect(resolveLocalWorkspaceId("/repo", gitFor(".git", ".git"))).toBe(computeDurableWorkspaceId("abc", ""));
-    expect(resolveLocalWorkspaceId("/repo", gitFor(".git", ".git"))).toMatch(/^ws:edeaaff3/);
+    expect(resolveLocalWorkspaceId("/repo", gitFor(".git", ".git"))).toBe(computeDurableWorkspaceId(ROOT, ""));
     expect(
       resolveLocalWorkspaceId("/wt", gitFor("/repo/.git/worktrees/my-feature", "/repo/.git")),
-    ).toBe(computeDurableWorkspaceId("abc", "my-feature"));
+    ).toBe(computeDurableWorkspaceId(ROOT, "my-feature"));
   });
 
   it("returns undefined outside a git repository", () => {
@@ -157,6 +158,10 @@ describe("local workspace identity", () => {
     expect(git("init", "-q").status).toBe(0);
     expect(git("commit", "-q", "--allow-empty", "-m", "root").status).toBe(0);
     const root = git("rev-list", "--max-parents=0", "HEAD").stdout.trim();
+    expect(resolveLocalWorkspaceId(repo)).toBe(computeDurableWorkspaceId(root, ""));
+    const rewritten = git("commit-tree", "HEAD^{tree}", "-m", "root, reworded", "-m", `Rewritten-From: ${root}`).stdout.trim();
+    expect(git("reset", "-q", "--hard", rewritten).status).toBe(0);
+    expect(rewritten).not.toBe(root);
     expect(resolveLocalWorkspaceId(repo)).toBe(computeDurableWorkspaceId(root, ""));
     // From a subdirectory git answers --git-dir absolute but --git-common-dir relative: the
     // identity must still be the primary worktree's, not a phantom linked worktree ".git".

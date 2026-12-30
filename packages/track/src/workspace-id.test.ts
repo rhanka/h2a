@@ -1,11 +1,11 @@
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
-import { computeDurableWorkspaceId, durableWorkspaceId } from './workspace-id.js'
+import { computeDurableWorkspaceId, durableWorkspaceId, rootCommitsFromLog } from './workspace-id.js'
 
 // WP4 multi-worktree stable-id. The pure core is shipped BYTE-FOR-BYTE with a2a-cli (h2a 0.63.0):
 //   computeDurableWorkspaceId(root, rel) = 'ws:' + sha256hex(root + '\n' + rel)  (UTF-8)
@@ -49,6 +49,31 @@ describe('computeDurableWorkspaceId — framing', () => {
     const { createHash } = require('node:crypto') as typeof import('node:crypto')
     const expected = 'ws:' + createHash('sha256').update(Buffer.from('R\ncafé-é', 'utf8')).digest('hex')
     expect(computeDurableWorkspaceId('R', 'café-é')).toBe(expected)
+  })
+})
+
+describe('rootCommitsFromLog — vectors shared with h2a and cluster-mesh', () => {
+  type RootScenario = { rawLogOutput: string; effectiveRoots: string[]; worktreeName: string; expectedWorkspaceId: string }
+  // Same file as cluster-mesh: packages/cluster-mesh/tests/workstation/fixtures/rewritten-root-identity.json
+  const { scenarios } = JSON.parse(readFileSync(new URL('./fixtures/rewritten-root-identity.json', import.meta.url), 'utf8')) as { scenarios: Record<string, RootScenario> }
+  it.each(Object.entries(scenarios))('%s', (_name, { rawLogOutput, effectiveRoots, worktreeName, expectedWorkspaceId }) => {
+    expect(rootCommitsFromLog(rawLogOutput)).toBe(effectiveRoots.join(','))
+    expect(computeDurableWorkspaceId(rootCommitsFromLog(rawLogOutput), worktreeName)).toBe(expectedWorkspaceId)
+  })
+  it('keeps a SHA-256 commit id whole', () => {
+    const own = 'd'.repeat(64)
+    expect(rootCommitsFromLog(`${own} \n`)).toBe(own)
+    expect(rootCommitsFromLog(`${own} ${'a'.repeat(40)}\n`)).toBe('a'.repeat(40))
+    expect(rootCommitsFromLog(`${own} ${'a'.repeat(64)}\n`)).toBe('a'.repeat(64))
+  })
+  it('keeps the own id of the commit when an empty value stands beside the origin', () => {
+    const [own, old] = ['d', 'a'].map((x) => x.repeat(40))
+    expect(rootCommitsFromLog(`${own} ${old},\n`)).toBe(own)
+    expect(rootCommitsFromLog(`${own} ,${old}\n`)).toBe(own)
+  })
+  it('counts two roots with the same origin once, and reads Windows line ends', () => {
+    const [a, b, c] = ['a', 'b', 'c'].map((x) => x.repeat(40))
+    expect(rootCommitsFromLog(`${b} ${a}\r\n${c} ${a}\r\n`)).toBe(a)
   })
 })
 
@@ -115,6 +140,43 @@ describe('durableWorkspaceId — git I/O', () => {
     const plain = mkdtempSync(join(tmpdir(), 'track-wsid-nogit-'))
     tmps.push(plain)
     expect(durableWorkspaceId(plain)).toBeUndefined()
+  })
+
+  it('keeps the id of a repository whose root commits were rewritten, in clones and linked worktrees too', () => {
+    const before = durableWorkspaceId(repo)
+    const root = git(repo, 'rev-list', '--max-parents=0', 'HEAD')
+    const rewritten = git(repo, 'commit-tree', `${root}^{tree}`, '-m', 'root, reworded', '-m', `Rewritten-From: ${root}`)
+    const head = git(repo, 'commit-tree', 'HEAD^{tree}', '-p', rewritten, '-m', 'second')
+    git(repo, 'reset', '-q', '--hard', head)
+    git(repo, 'config', 'trailer.separators', '=')
+    git(repo, 'config', 'log.showSignature', 'true')
+    git(repo, 'config', 'i18n.logOutputEncoding', 'UTF-16')
+    git(repo, 'config', 'format.pretty', 'fuller')
+    expect(git(repo, 'rev-list', '--max-parents=0', 'HEAD')).toBe(rewritten)
+    expect(rewritten).not.toBe(root)
+    expect(durableWorkspaceId(repo)).toBe(before)
+
+    const clone = mkdtempSync(join(tmpdir(), 'track-wsid-clone-'))
+    tmps.push(clone)
+    git(clone, 'clone', '-q', repo, '.')
+    expect(durableWorkspaceId(clone)).toBe(before)
+  })
+
+  it('keeps the id of a shallow clone cut at a rewritten commit', () => {
+    const second = git(repo, 'rev-parse', 'HEAD')
+    git(repo, 'commit', '-q', '--allow-empty', '-m', 'third')
+    const shallow = (): string => {
+      const d = mkdtempSync(join(tmpdir(), 'track-wsid-shallow-'))
+      tmps.push(d)
+      git(d, 'clone', '-q', '--depth', '2', `file://${repo}`, '.')
+      return d
+    }
+    const before = durableWorkspaceId(shallow())
+    expect(before).toBe(computeDurableWorkspaceId(second, ''))
+    const root = git(repo, 'rev-list', '--max-parents=0', 'HEAD')
+    const cut = git(repo, 'commit-tree', `${second}^{tree}`, '-p', root, '-m', 'second', '-m', `Rewritten-From: ${second}`)
+    git(repo, 'reset', '-q', '--hard', git(repo, 'commit-tree', 'HEAD^{tree}', '-p', cut, '-m', 'third'))
+    expect(durableWorkspaceId(shallow())).toBe(before)
   })
 
   it('joins MULTIPLE root commits sorted ASCENDING with commas', () => {

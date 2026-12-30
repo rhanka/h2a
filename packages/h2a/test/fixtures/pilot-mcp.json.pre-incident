@@ -1,16 +1,16 @@
 {
   "mcpServers": {
-    "graphify-ts": {
+    "sample-graph": {
       "command": "npx.cmd",
       "args": [
         "--yes",
-        "@mohammednagy/graphify-ts@0.23.1",
+        "@example/sample-graph@0.23.1",
         "serve",
         "--stdio",
-        "C:\\work\\pilot-repo\\.engram\\graph.json"
+        "C:\\work\\pilot-repo\\sample-graph-out\\graph.json"
       ],
       "env": {
-        "ENGRAM_TOOL_PROFILE": "core"
+        "SAMPLE_GRAPH_TOOL_PROFILE": "core"
       }
     }
   }

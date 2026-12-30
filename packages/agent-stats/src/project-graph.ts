@@ -1,7 +1,7 @@
 /**
  * WP9 agent-stats → PROJECT/CONVERSATION graph.
  *
- * Turns agent-stats session facts into a engram `graph.json` (node-link
+ * Turns agent-stats session facts into an engram `graph.json` (node-link
  * format) the studio can render: nodes = project / repos / sessions / agents /
  * branches / commits; edges = rename-lineage, belongs-to, touched-branch,
  * produced, commit-parent, branch-head, derived-from. Repo/project lanes are
@@ -11,7 +11,7 @@
  * RENAME RECONCILIATION (the core of this module):
  *   agent-stats keys repo identity off the cwd *path* and does not persist the
  *   git remote, so a repo that was renamed/moved on disk fragments into several
- *   path identities (e.g. `~/src/sentropic` → `~/src/engram` → `/tmp/reengram`).
+ *   path identities (e.g. `~/src/sentropic` → `~/src/engram`).
  *   This builder reconciles those fragments into ONE canonical project node via
  *   a `ProjectIdentity` (a canonical id + an ordered list of path/remote
  *   aliases). Each distinct cwd root becomes a `repo` node; repo nodes that
@@ -372,7 +372,7 @@ function envelope(bounds: Iterable<number | undefined>): TemporalStamp {
  *
  * Only sessions that match an alias of the given identity are included — this is
  * what "start with just the sentropic repo, rename-aware" means: feed the
- * sentropic identity (with its sentropic/engram/reengram aliases) and every
+ * sentropic identity (with its sentropic/engram aliases) and every
  * session across those paths collapses into one project.
  */
 export function buildProjectGraph(opts: BuildProjectGraphOptions): ProjectGraph {

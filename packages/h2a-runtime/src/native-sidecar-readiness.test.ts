@@ -1,6 +1,7 @@
-import { describe, expect, it, vi } from "vitest";
-import { readFileSync, writeFileSync } from "node:fs";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 const { op, proc } = vi.hoisted(() => ({ op: vi.fn(), proc: new Map<string, string>() }));
 vi.mock("node:child_process", () => ({ spawnSync: op }));
@@ -16,6 +17,7 @@ vi.mock("node:fs", async (original) => {
   } };
 });
 import { startNativeH2aSidecar } from "./native-host.js";
+import { renderTerminalScreen } from "./native-terminal/screen.js";
 import type { StructuredReadinessFailure } from "./tmux.js";
 
 // All PID/group observations are synthetic: this test never inspects a host.
@@ -32,12 +34,36 @@ const EXPECTED_STEP: Record<string, string | undefined> = {
   "foreign-group": "ack-invalid", "foreign-parent": "ack-invalid", zombie: "ack-invalid",
   unreadable: "ack-invalid", "wrong-nonce": "ack-invalid", "wrong-mode": "ack-invalid",
   "parent-replaced": "probe-failed", "parent-exited": "agent-exited", "parent-unknown": "probe-failed",
+  "parent-exited-with-output": "agent-exited",
+  "parent-exited-with-wrapped-secret": "agent-exited",
+  "parent-exited-with-empty-output": "agent-exited",
+  "parent-exited-with-replay-gap": "agent-exited",
+  "parent-reclaimed-by-sidecar": "agent-exited",
   "sidecar-replaced": "sidecar-exited", "exited-without-ack": "sidecar-exited",
 };
 
 describe("native sidecar readiness", () => {
-  for (const scenario of ["ready", "foreign-group", "foreign-parent", "zombie", "unreadable", "wrong-nonce", "wrong-mode", "parent-replaced", "parent-exited", "parent-unknown", "sidecar-replaced", "exited-without-ack"]) {
-    it(`should ${scenario === "ready" ? "accept" : "refuse"} ${scenario} using the owned incarnation and correlated ACK`, () => {
+  let exitDir: string | undefined;
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    if (exitDir) rmSync(exitDir, { recursive: true, force: true });
+    exitDir = undefined;
+  });
+
+  for (const scenario of Object.keys(EXPECTED_STEP)) {
+    it(`should ${scenario === "ready" ? "accept" : "refuse"} ${scenario} using the owned incarnation and correlated ACK`, async () => {
+      const wrappedSecret = scenario === "parent-exited-with-wrapped-secret";
+      const emptyOutput = scenario === "parent-exited-with-empty-output";
+      const replayGap = scenario === "parent-exited-with-replay-gap";
+      const reclaimed = scenario === "parent-reclaimed-by-sidecar";
+      const exitedWithOutput = scenario === "parent-exited-with-output" || wrappedSecret || reclaimed;
+      const prefix = "x".repeat(149);
+      const secret = "fixtureOpaqueCredentialAcrossBothCuts";
+      vi.stubEnv("H2A_TEST_CUT_SECRET", secret);
+      const raw = wrappedSecret
+        ? `Starting Muse\r\n${prefix} ${secret} ghp_fake eyJhbGciOiJIUzI1NiJ9.e30.c2ln Authorization: Token x\r\n`
+        : "Starting Muse\r\nMuse refused a tool-output root inside the workspace token=fixture-secret\r\n\n";
+      const lastLine = exitedWithOutput ? await renderTerminalScreen(raw, undefined, undefined, true) : "";
       let created = false;
       let challengeFile: string | undefined;
       let sidecarProbes = 0;
@@ -54,7 +80,12 @@ describe("native sidecar readiness", () => {
         if (operation === "probe") {
           const id = argv[argv.indexOf("--id") + 1]!;
           if (created) expect(argv).toContain("/synthetic.sock");
-          if (!id.endsWith(".h2a")) payload = created && scenario === "parent-exited"
+          if (!id.endsWith(".h2a") && reclaimed) {
+            payload = created ? { verdict: "dead" }
+              : { verdict: "dead", state: { ...state(id, "parent", 222), status: "exited" } };
+          } else if (created && !id.endsWith(".h2a") && (exitedWithOutput || emptyOutput || replayGap)) {
+            payload = { verdict: "dead", state: { ...state(id, "parent", 222), status: "exited" } };
+          } else if (!id.endsWith(".h2a")) payload = created && scenario === "parent-exited"
             ? { verdict: "dead" }
             : created && scenario === "parent-unknown" ? { verdict: "unknown", reason: "fixture host unreachable" }
               : { verdict: "live", state: state(id, created && scenario === "parent-replaced" ? "replaced" : "parent", 222) };
@@ -77,16 +108,35 @@ describe("native sidecar readiness", () => {
           created = true;
           payload = state("h2a-worker.h2a", "sidecar", 333);
         }
+        if (operation === "capture-since" && (exitedWithOutput || emptyOutput || replayGap)) {
+          if (reclaimed) expect(created).toBe(false);
+          expect(argv).toEqual(expect.arrayContaining(["--id", "h2a-worker", "--socket", "/synthetic.sock", "--format", "last-line"]));
+          payload = { ...state("h2a-worker", "parent", 222), status: "exited", latestSeq: 1,
+            text: lastLine, ...(replayGap ? { gap: true } : {}) };
+        }
         return { status: 0, stdout: JSON.stringify(payload), stderr: "" };
       });
       op.mockClear();
       const failures: StructuredReadinessFailure[] = [];
+      exitDir = mkdtempSync(join(tmpdir(), "sidecar-exit-"));
+      const exitTailPath = join(exitDir, "exit.tail");
+      if (exitedWithOutput) writeFileSync(exitTailPath, raw, { mode: 0o600 });
       expect(startNativeH2aSidecar("h2a-worker", tmpdir(), "h2a mcp-serve --auto-open",
-        { verified: true, onFailure: failure => failures.push(failure) }))
+        { verified: true, exitTailPath, onFailure: failure => failures.push(failure) }))
         .toBe(scenario === "ready");
       // The gate names the step it refused at, so a caller never has to guess.
       const expected = EXPECTED_STEP[scenario];
       expect(failures.map(failure => failure.step)).toEqual(expected === undefined ? [] : [expected]);
+      if (expected === "agent-exited") {
+        const line = !exitedWithOutput ? ""
+          : wrappedSecret ? `: ${prefix} [REDACTED]`
+          : ": Muse refused a tool-output root inside the workspace [REDACTED]";
+        // The launching session keeps this one redacted line, JSON output included.
+        expect(failures[0]?.detail).toBe(`the agent session h2a-worker exited during sidecar readiness${line} (exit output: ${exitTailPath})`);
+        expect(statSync(exitTailPath).mode & 0o777).toBe(0o600);
+        const expectedTail = replayGap ? "output truncated\n" : emptyOutput ? "empty output\n" : "session gone\n";
+        expect(readFileSync(exitTailPath, "utf8")).toBe(exitedWithOutput ? raw : expectedTail);
+      }
       expect(challengeFile).toBeDefined();
       expect(() => readFileSync(challengeFile!, "utf8")).toThrow();
     });

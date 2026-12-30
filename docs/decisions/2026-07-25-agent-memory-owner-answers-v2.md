@@ -12,7 +12,8 @@ merged.
   This second pass does not rewrite that replayable artefact.
 - The machine-readable companion is `2026-07-25-agent-memory-owner-answers-v2.json`.
 - Every note below is reproduced **verbatim, in the owner's words (French)**. The note is the
-  reasoning; the selected option is only its label.
+  reasoning; the selected option is only its label. The former product name was
+  later replaced by `engram` inside the notes, at the owner's request; nothing else changed.
 
 ## New answers
 

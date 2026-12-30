@@ -66,10 +66,10 @@ const sErr = (s: fs.Stats, u: number, d: boolean, lnk = false): D | undefined =>
 const checkDir = (d: string, u: number, mk: boolean): D | undefined => (([, st, rp]) => !st.ok ? "insecure_state_root"
   : sErr(st.v, u, true) ?? (rp.ok && rp.v === d ? undefined : "symlink_rejected"))([mk && !safe(() => ls(d)).ok
   && safe(() => fs.mkdirSync(d, { mode: 0o700 })), safe(() => ls(d)), safe(() => fs.realpathSync(d))] as const);
-const rwFile = (p:string,u:number,d?:string) => { const fd = safe(() => fs.openSync(p, d==null ? O_R : O_W, 0o600));
+const rwFile = (p:string,u:number,d?:string,lnk=false) => { const fd = safe(() => fs.openSync(p, d==null ? O_R : O_W, 0o600));
   if (!fd.ok) return { ok: false as const, code: fd.code, err: (fd.code === "EEXIST" ? DN
     : fd.code === "ELOOP" ? "symlink_rejected" : SIE) as D };
-  const err = ((s) => !s.ok ? (SIE as D) : sErr(s.v, u, false))(safe(() => fs.fstatSync(fd.v)));
+  const err = ((s) => !s.ok ? (SIE as D) : sErr(s.v, u, false, lnk))(safe(() => fs.fstatSync(fd.v)));
   const res = err ? null : safe(() => d == null ? rd(fd.v, "utf8") : `${wr(fd.v, d)}${sy(fd.v)}`);
   if ([safe(() => fs.closeSync(fd.v)), d != null && (err || !res?.ok)][1]) safe(() => fs.unlinkSync(p));
   return !err && res?.ok ? { ok: true as const, v: res.v } : { ok: false as const, err: err ?? (SIE as D) };
@@ -120,7 +120,7 @@ export function openBrokerStateStore(polRaw: unknown, depsRaw?: unknown): HumanI
     if (!lk.ok) return ((t) => !t?.ok ? (t && "code" in t && t.code === "ENOENT" ? fOp("unknown_nonce", dig, REP)
       : fOp(t ? t.err : "state_io_error", dig)) : fOp(((p) => p.ok && isPlain(p.v) && own(p.v, "outcome")?.v === RST)(
       jp(t.v)) ? RST : "already_consumed", dig, REP))(lk.code === "ENOENT" || lk.code === "EEXIST"
-      ? rwFile(`${cDir}/${f}`, bUid) : null);
+      ? rwFile(`${cDir}/${f}`, bUid, undefined, true) : null);
     const [unlk, read] = [safe(() => fs.unlinkSync(`${pDir}/${f}`)), rwFile(`${cDir}/${f}`, bUid)];
     const [s, b, n, d, u, i, e] = unlk.ok && read.ok ? ((r) => (r.ok ? closed(r.v, G_KS) : []))(jp(read.v)) : [];
     const g = s === SCH && isRe(b, HEX) && n === nc && isRe(d, DIG) && isUint(u) && isUint(i) && isUint(e) && e > i

@@ -3,6 +3,9 @@ import test from "node:test";
 import { createHash, generateKeyPairSync } from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
 import { createServer } from "node:net";
+import { runRemoteSessionVerb } from "../dist/cli.js";
+import { resolveNodeKeyDir } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/keyring";
+import { RUNNER_LOCK_FILENAME } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/runner-lock";
 import {
   chmodSync,
   existsSync,
@@ -2143,3 +2146,41 @@ test("R11 inc-2: 34-byte sids, v1->v2 exclusions migration, and 66-byte CLI/API 
     cleanupFixture(fx);
   }
 });
+
+// Owner decision of 2026-12-28: an older agent cannot stop one share alone, so every share stops and the answer says so.
+for (const caller of ["runCli", "runRemoteSessionVerb", "h2a_remote_off"]) {
+  test(`off for one session under an older agent stops every share and says so (${caller})`, async () => {
+    const fx = makeFixtureEnv();
+    try {
+      const sids = ["h2a-one", "h2a-two"].map(nativeCatalogueSid);
+      const configDir = resolveNodeKeyDir({ env: fx.env });
+      mkdirSync(configDir, { recursive: true, mode: 0o700 });
+      for (const sid of sids) assert.equal(setShareOptIn({ sid, hostGeneration: "g1", incarnation: "i1", configDir, env: fx.env }).ok, true);
+      // A lock that carries no share list version counts as an older agent.
+      writeFileSync(join(configDir, RUNNER_LOCK_FILENAME), "{", { mode: 0o600 });
+
+      let result;
+      if (caller === "h2a_remote_off") {
+        result = await withProcessEnv(fx.env, () =>
+          createMcpServer({ root: fx.root, store: createLocalStore({ root: fx.root }) }).callTool("h2a_remote_off", { session: sids[0] }));
+      } else {
+        const cli = captureStreams();
+        const args = ["remote", "off", sids[0], "--root", fx.root];
+        const code = caller === "runCli"
+          ? await runCli(args, cli.streams, { env: fx.env })
+          : await runRemoteSessionVerb("off", args, {}, cli.streams, { env: fx.env });
+        result = JSON.parse(cli.out());
+        assert.equal(code, 1, "no agent confirmed the stop");
+        assert.ok(cli.err().includes(result.message), "the message is shown as is");
+      }
+      assert.equal(result.ok, true, JSON.stringify(result));
+      assert.equal(result.stoppedAll, true);
+      assert.equal(result.stoppedCount, 2);
+      assert.equal(result.acked, false);
+      assert.equal(result.enforcement, "committed-cleanup-unconfirmed");
+      assert.deepEqual(readShareAllowlist({ configDir, env: fx.env }).file.entries, []);
+    } finally {
+      cleanupFixture(fx);
+    }
+  });
+}

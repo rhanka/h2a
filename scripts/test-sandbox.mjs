@@ -10,8 +10,10 @@
  *   0   — confined command succeeded (and any role-scoped host export succeeded)
  *   2   — invalid CLI usage
  *   3   — qualification-incomplete (OS barrier unavailable or unverifiable)
+ *   4   — local launch refused because available memory is at or below the limit
  *   1/+ — command failure, signal, or CI proof exchange contract violation
  *
+ * Vitest started directly, without this sandbox, is outside the local worker cap.
  * Pure Node stdlib only (no external packages, runnable before build or npm ci).
  */
 import { assertWorkPath, scopedTempDir } from "../packages/h2a-runtime/src/scoped-temp.mjs";
@@ -77,6 +79,8 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(HERE, "..");
 const MAX_EXCHANGE_FILE_BYTES = 32 * 1024 * 1024;
 const TMPFS_MAGIC = 0x01021994;
+const LOCAL_MEMORY_LIMIT_MB = 8_000;
+const LOW_MEMORY_EXIT = 4;
 
 const STRIPPED_ENV_KEYS = new Set([
   "GITHUB_ENV",
@@ -798,12 +802,32 @@ function seedNpmCache(runRoot, env) {
   }
 }
 
-function sanitizeGuestEnv(rawEnv, { runRootVisible, nonce, receiptPath, roleInfo, m17StateRel, ciImports }) {
+export function localMemoryRefusal(env, readMeminfo = () => readFileSync("/proc/meminfo", "utf8")) {
+  if (env.CI !== undefined || env[TEST_STATE_BARRIER_ENV] === "1") return null;
+
+  let meminfo;
+  try {
+    meminfo = readMeminfo();
+  } catch {
+    return null;
+  }
+  const match = /^MemAvailable:[ \t]+(\d+)[ \t]+kB[ \t]*$/m.exec(meminfo);
+  if (!match) return null;
+  const availableMB = Number(match[1]) / 1024;
+  if (availableMB > LOCAL_MEMORY_LIMIT_MB) return null;
+  return `test-sandbox: available memory ${availableMB} MB is at or below the ${LOCAL_MEMORY_LIMIT_MB} MB limit. Wait for memory to free up or run on GitHub.`;
+}
+
+export function sanitizeGuestEnv(rawEnv, { command, runRootVisible, nonce, receiptPath, roleInfo, m17StateRel, ciImports }) {
   const clean = {};
   for (const [k, v] of Object.entries(rawEnv)) {
     if (v === undefined) continue;
     if (STRIPPED_ENV_KEYS.has(k)) continue;
     clean[k] = v;
+  }
+  if (clean.CI === undefined && clean.VITEST_MAX_WORKERS === undefined &&
+      !command.some((arg) => arg === "--maxWorkers" || arg.startsWith("--maxWorkers="))) {
+    clean.VITEST_MAX_WORKERS = "2";
   }
   // Never expose host physical temp paths to the guest.
   delete clean.RUNNER_TEMP;
@@ -910,6 +934,12 @@ async function main() {
   if (command.some((arg) => typeof arg !== "string" || arg.length === 0)) {
     process.stderr.write("test-sandbox: usage: non-empty command arguments required\n");
     process.exit(SANDBOX_USAGE_EXIT);
+  }
+
+  const refusal = localMemoryRefusal(process.env);
+  if (refusal) {
+    process.stderr.write(`${refusal}\n`);
+    process.exit(LOW_MEMORY_EXIT);
   }
 
   const workspace = resolve(process.env.GITHUB_WORKSPACE || REPO_ROOT);
@@ -1051,6 +1081,7 @@ async function main() {
       ];
 
       const guestEnv = sanitizeGuestEnv(process.env, {
+        command,
         runRootVisible: SANDBOX_MOUNT_ROOT,
         nonce,
         receiptPath: SANDBOX_RECEIPT_PATH,
@@ -1325,6 +1356,7 @@ async function main() {
       };
       writeFileSync(receiptHost, JSON.stringify(receipt, null, 2) + "\n", { mode: 0o444 });
       const guestEnv = sanitizeGuestEnv(process.env, {
+        command,
         runRootVisible: hostH,
         nonce,
         receiptPath: receiptHost,

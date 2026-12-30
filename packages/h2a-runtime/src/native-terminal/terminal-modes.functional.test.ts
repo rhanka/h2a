@@ -294,6 +294,8 @@ describe.skipIf(process.platform !== "linux")("native attach terminal modes on r
     // The outer PTY also carries the attach notice on stderr, which starts with [h2a].
     const wrapperExit = outer.output().indexOf(`[h2a] ${process.execPath} exited`);
     expect(outer.output().indexOf(RESET)).toBeLessThan(wrapperExit);
+    // Type only once the shell shows its prompt: bash may drop what comes before.
+    await until(() => /bash-[\d.]+[$#] /.test(outer.output().slice(wrapperExit)));
     // The inherited prompt hook must also clean modes from the next command.
     outer.terminal.write("printf '\\033[?1004hmanual-incarnation-done';\r");
     await until(() => outer.output().includes("\x1b[?1004hmanual-incarnation-done"));

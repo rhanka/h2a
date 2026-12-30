@@ -20,7 +20,8 @@ import { createHash, randomUUID } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 
-import { computeDurableWorkspaceId, normalizeRootCommits } from "../conductor-launch.js";
+import { computeDurableWorkspaceId } from "../conductor-launch.js";
+import { rootCommitsFromLog, rootCommitsLogArgs } from "../root-commits.js";
 import {
   federationKey,
   normalizeEndpointKey,
@@ -332,9 +333,9 @@ const defaultGit: GitRunner = (args, cwd) => {
  */
 export function resolveLocalWorkspaceId(cwd: string, git: GitRunner = defaultGit): string | undefined {
   try {
-    const roots = git(["rev-list", "--max-parents=0", "HEAD"], cwd);
+    const roots = git(rootCommitsLogArgs(), cwd);
     if (roots.status !== 0) return undefined;
-    const rootCommitSHA = normalizeRootCommits(roots.stdout.split("\n"));
+    const rootCommitSHA = rootCommitsFromLog(roots.stdout);
     if (!rootCommitSHA) return undefined;
     const dir = git(["rev-parse", "--git-dir"], cwd);
     const common = git(["rev-parse", "--git-common-dir"], cwd);

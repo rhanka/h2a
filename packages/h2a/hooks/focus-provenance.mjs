@@ -172,6 +172,17 @@ export function provenanced(value) {
     build.validatorSha256 === validatorSha256);
 }
 
+/**
+ * The build version a refused page names when it differs from every shipped renderer, for the
+ * refusal text only: the page is not trusted, so this never takes part in accepting it.
+ */
+export function otherBuildVersion(html) {
+  const version = typeof html === "string" ? payload(html)?.value.build.rendererVersion : undefined;
+  if (typeof version !== "string" || version.length > 64 || !/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?$/.test(version)) return undefined;
+  const shipped = kit.renderers.map(({ manifest }) => manifest.rendererVersion);
+  return shipped.includes(version) ? undefined : { page: version, shipped: shipped[0] };
+}
+
 /** Whether the page is a Focus build: provenance bound to the kit, and the kit's own page shape. */
 export function isFocusBuild(html) {
   if (typeof html !== "string") return false;

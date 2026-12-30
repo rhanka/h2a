@@ -80,7 +80,7 @@ cp.spawnSync=(command,args,options)=>{
   }
   const node=args.includes('--test');
   const bucket=node?(args.some(arg=>arg.endsWith('/drive-consent-index.test.js'))?'corpus':args.some(arg=>arg.endsWith('/native-inventory-absence.test.js'))?'native':'rest'):null;
-  if (${boundedWorkers} && !node && !args.includes('--maxWorkers=1')) throw Error('parallel suites must share the CPU budget');
+  if (${boundedWorkers} && !node && (!args.includes('--maxWorkers=1') || options.env.VITEST_MAX_WORKERS !== '1')) throw Error('parallel suites must share the CPU budget');
   if(!options.env.MH_L5_ARTIFACTS || !options.env.MH_L6_NATIVE_ASSETS) throw Error('mandatory MH fixtures were not passed to the suites');
   const suite=options.cwd.endsWith('packages/agent-stats')?'AgentStats':(options.cwd.endsWith('packages/focus')?'Focus':'Track');
   const actual=node ? args.filter((arg)=>arg.endsWith('.test.js')).map((arg)=>resolve(options.cwd,arg)) : args.filter((arg)=>arg.endsWith('.test.ts')||arg.endsWith('.spec.ts')).map((arg)=>resolve(options.cwd,arg));

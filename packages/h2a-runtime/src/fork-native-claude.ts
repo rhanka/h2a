@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { stripVTControlCharacters } from "node:util";
 import { scrubCallerSessionEnv } from "./caller-session-env.js";
+import { refreshInteractiveDisplayEnv } from "./interactive-display-env.js";
 import { nativeAgentPid } from "./native-agent-presence.js";
 import { ensureH2aBinOnPath, nativeSessionState } from "./native-host.js";
 import { NativeTerminalClient } from "./native-terminal/client.js";
@@ -68,6 +69,7 @@ export async function forkNativeClaude(
       const shell = await client.state(name);
       if (!samePane(shell) || shell.pid !== state.pid) throw new Error("native pane changed while Claude was exiting");
       if (shell.applicationFacet === "shell" && shell.foregroundRevision !== undefined && readPtyProcess(pid)?.birth !== birth) {
+        await refreshInteractiveDisplayEnv(env, sessionClass !== "background");
         await client.respawnIfIncarnation({ id: name, generation, incarnation, cwd, args, env,
           command: "/bin/bash", shellRevision: shell.foregroundRevision });
         const outputDeadline = Date.now() + 2_000;

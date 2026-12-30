@@ -352,8 +352,6 @@ test('the DS container owns a single side gutter: main content is 358 px at 390 
   } finally { await browser?.close(); rmSync(root, { recursive: true, force: true }); }
 });
 
-// Untyped 4-step LR flowchart now renders as process@1 simple boxes (scale >= 0.9, TB on 390/800 and
-// LR at 1.0 on 1440), while explicit diagramType "architecture" keeps reduced generic@1 cards.
 test('the takeaway marker carried by legacy dossiers is not displayed', async () => {
   const { buildFocusDossier } = await import('../../dist/focus-build.js');
   const { withoutTakeawayMarker } = await import('../src/takeaway.js');

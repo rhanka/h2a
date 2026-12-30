@@ -45,6 +45,16 @@ describe('journal identities (lot 4a)', () => {
     rmSync(scratch, { recursive: true, force: true })
   })
 
+  it('keeps the project identity of a repository whose root commit was rewritten', () => {
+    const repo = join(scratch, 'rewritten')
+    const root = initRepo(repo)
+    const before = projectIdentity(repo)
+    git(repo, ['reset', '-q', '--hard', git(repo, ['commit-tree', 'HEAD^{tree}', '-m', 'init', '-m', `Rewritten-From: ${root}`])])
+    expect(git(repo, ['rev-parse', 'HEAD'])).not.toBe(root)
+    expect(projectIdentity(repo)).toBe(before)
+    expect(projectIdentity(repo)).toBe(durableWorkspaceId(repo))
+  })
+
   it('two clones of one repository share the project identity (T4a-b)', () => {
     const repoA = join(scratch, 'repo-a')
     const rootSha = initRepo(repoA)

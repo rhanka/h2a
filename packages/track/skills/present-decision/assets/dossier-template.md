@@ -38,9 +38,10 @@ Include an ecosystem diagram when it helps explain the decision. For any diagram
 `sentropic:diagram-intent@1` with a purpose and a justification for peer review.
 Use `generic@2` or `archimate@2` for architecture on `0.21.0` with R6 repo/package
 origin and R7 zone `kicker` and `subtitle`. Use `engram:archi@2` at L3 (`>= 0.22.x`) with zero
-steps as boxes. For standalone diagrams with zero component boxes, use `sequence@1` for actor
-exchanges, `state@1` for lifecycles, `erd@1` for data models, `dataflow@1` for pipelines and
-`process@1` for step workflows. Present any included diagram before calling the native question tool.
+steps as boxes. Propose only two drawings, both with
+`sentropic:diagram-presentation@2`: the atlas (`generic@2`) by default, ArchiMate
+(`archimate@2`) for architecture. Keep `sequence@1`, `state@1`, `erd@1` and
+`dataflow@1` only in dossiers that already contain them. Present any included diagram before calling the native question tool.
 Use the exposed native question tool after presenting this dossier; never a bare text question.
 If unavailable, explain the limitation and leave the decision pending.
 

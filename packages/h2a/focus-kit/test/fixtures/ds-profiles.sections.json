@@ -1,13 +1,5 @@
 [
   {
-    "id": "process-3-diagram",
-    "kind": "diagram",
-    "targetRef": "focus-test",
-    "alt": "Three step process flow",
-    "syntax": "mermaid",
-    "source": "flowchart LR\na[\"Intake\"]\nb[\"Review\"]\nc[\"Publish\"]\na -->|Open| b\nb -->|Ship| c"
-  },
-  {
     "id": "erd-diagram",
     "kind": "diagram",
     "targetRef": "focus-test",

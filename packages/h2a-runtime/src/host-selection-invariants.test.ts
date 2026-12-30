@@ -47,6 +47,7 @@ vi.mock("./proc-cpu.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./proc-cpu.js")>()),
   readPtyProcess,
 }));
+vi.mock("./interactive-display-env.js", () => ({ refreshInteractiveDisplayEnv: vi.fn() }));
 
 vi.mock("./tmux.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./tmux.js")>();
@@ -71,6 +72,7 @@ vi.mock("./native-host.js", async (importOriginal) => {
     nativeSessionLiveness,
     nativeSessionState,
     nativeSessionStateAsync: async (name: string) => nativeSessionState(name),
+    nativeTreeCpuMs: () => undefined,
     nativeHostAvailable,
     startNativeSession,
     attachNativeSession,
@@ -584,13 +586,16 @@ describe("D2 — resume session class (attach + tty are both required)", () => {
 
   const DOWNGRADE_WARNING = "will have no claimable conductor";
 
-  it("detached_resume_of_human_row_warns (#1135)", async () => {
+  it.each(["native", "tmux"])("refreshes the display and warns on detached resume of a human %s row (#1135)", async (host) => {
     const slug = `w-human-detached-${process.pid}`;
-    writeRegistry([nativeRow(slug, { cwd: scratch })]);
+    const native = host === "native";
+    writeRegistry([(native ? nativeRow : tmuxRow)(slug, { cwd: scratch })]);
     nativeSessionLiveness.mockReturnValue(false);
     const code = await withResumeEnv(undefined, () => main(["node", "h2a", "resume", slug]));
     expect(code).toBe(0);
-    expect(startNativeSession.mock.calls[0]?.[5]).toMatchObject({ sessionClass: "background" });
+    const metadata = native ? startNativeSession.mock.calls[0]?.[5] : startLocalSession.mock.calls[0]?.[6];
+    expect(metadata).toMatchObject({ sessionClass: "background", refreshDisplayEnv: true });
+    expect(loadEntries().find((e) => e.id === slug)).toMatchObject({ sessionClass: "background" });
     const err = stderrLines.join("");
     expect(err).toContain(DOWNGRADE_WARNING);
     expect(err).toContain(`recorded as a human session`);
@@ -771,6 +776,20 @@ describe("--tmux stays a permanent first-class creation switch", () => {
     const row = loadEntries().find((e) => e.id === slug);
     expect(row?.kind).toBe("local-tmux");
   });
+});
+
+it("refreshes the display when relaunching a legacy native row enrolled as human", async () => {
+  const slug = "legacy-native-relaunch";
+  writeRegistry([nativeRow(slug, { cwd: scratch, sessionClass: undefined })]);
+  nativeSessionLiveness.mockReturnValue(true);
+
+  expect(await main(["node", "h2a", "relaunch", slug, "--apply"])).toBe(0);
+
+  expect(killNativeSessionTree).toHaveBeenCalledExactlyOnceWith(`h2a-${slug}`);
+  const metadata = startNativeSession.mock.calls[0]?.[5];
+  expect(metadata).toMatchObject({ refreshDisplayEnv: true });
+  expect(metadata).not.toHaveProperty("sessionClass");
+  expect(loadEntries().find((e) => e.id === slug)).toMatchObject({ sessionClass: "human" });
 });
 
 describe("dead legacy tmux row relaunch policy — NAMED DEBT, not covered", () => {
@@ -1060,11 +1079,14 @@ describe("#784 — resume --replace is disabled (fail-closed)", () => {
   it("EXPLICIT_NAME_HONOURED_ON_THE_SAME_COMMAND_WITHOUT_REPLACE", async () => {
     // The exact #784 command minus --replace: same --claude conv, same --gw,
     // same --remote-control, same attested workspace-derived row (dead host).
-    const workspaceName = slugify(process.cwd());
+    // D2 reads checkout-local permission settings, so use a private workspace.
+    const workspace = join(scratch, "explicit-name-workspace");
+    mkdirSync(workspace);
+    const workspaceName = slugify(workspace);
     const requestedName = "wanted-name";
     writeRegistry([
       nativeRow(workspaceName, {
-        cwd: process.cwd(),
+        cwd: workspace,
         launchConfigCapturedAt: iso,
         remoteControlName: workspaceName,
       }),
@@ -1077,13 +1099,18 @@ describe("#784 — resume --replace is disabled (fail-closed)", () => {
     expect(before?.kind).toBe("local-native");
     expect(before?.tool).toBe("claude");
     expect(before?.convId).toBe(CONV_ID);
-    expect(before?.cwd).toBe(process.cwd());
+    expect(before?.cwd).toBe(workspace);
     expect(before?.remoteControlName).toBe(workspaceName);
     expect(requestedName).not.toBe(workspaceName);
 
-    const code = await main(["node", "h2a", "resume", "--claude", CONV_ID, "--gw", "--remote-control", requestedName]);
+    const cwd = vi.spyOn(process, "cwd").mockReturnValue(workspace);
+    try {
+      const code = await main(["node", "h2a", "resume", "--claude", CONV_ID, "--gw", "--remote-control", requestedName]);
 
-    expect(code).toBe(0);
+      expect(code, stderrLines.join("")).toBe(0);
+    } finally {
+      cwd.mockRestore();
+    }
     expect(startNativeSession).toHaveBeenCalledTimes(1);
     const argv = startNativeSession.mock.calls[0]?.[3] as string[];
     // This resume is PROXIED (`--gw`), so the argv carries #783's D2 manual

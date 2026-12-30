@@ -454,5 +454,4 @@ export function resumeLocalIncarnation(
 
 export {
   computeDurableWorkspaceId,
-  normalizeRootCommits,
 } from "./conductor-launch.js";

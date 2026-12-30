@@ -586,11 +586,11 @@ test("memory skill is read from the published @sentropic/engram package source p
   symlinkSync(engramPath, fixture.producer);
   const pinned = JSON.parse(readFileSync(join(repoRoot, "packages/h2a/package.json"), "utf8")).dependencies["@sentropic/engram"];
   const producer = JSON.parse(readFileSync(join(fixture.producer, "package.json"), "utf8"));
-  assert.equal(pinned, "0.36.0");
+  assert.equal(pinned, "0.38.0");
   assert.equal(producer.name, "@sentropic/engram");
   assert.equal(producer.version, pinned);
   const raw = readFileSync(join(fixture.producer, "skills/engram-memory/SKILL.md"));
-  assert.equal(sha256(raw), "dd4f17695844a65ae10fa7c9b023578f0c9f8688b446e5ba790fbb39f3abfbaf");
+  assert.equal(sha256(raw), "bd12d2cd7a29d789eeb76f2c369d231d071ac0857108652e8a0aa505b40de2f3");
   const result = fixture.cli(["install-skills", "--host", "claude", "--scope", "user"]);
   assert.equal(result.status, 0, result.stderr);
   const report = result.json(), source = report.sources.find(s => s.source === "engram");

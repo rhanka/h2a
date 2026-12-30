@@ -1616,7 +1616,7 @@ var DIAGRAM_INTENTS = {
   "architecture-components": { kind: "architecture", viewKind: "component", allowedProfiles: ["archi@2", "generic@2"] },
   "architecture-mixed-erd": { kind: "architecture", viewKind: "component", allowedProfiles: ["archi@2", "erd@1", "archi2-erd-bridge@1", "generic@2"] },
   "architecture-deployment": { kind: "architecture", viewKind: "deployment", allowedProfiles: ["archi@2", "generic@2"] },
-  "process-flow": { kind: "non-architecture", viewKind: null, allowedProfiles: ["process@1", "bpmn@2"] },
+  "process-flow": { kind: "non-architecture", viewKind: null, allowedProfiles: ["generic@2", "bpmn@2"] },
   "actor-sequence": { kind: "non-architecture", viewKind: null, allowedProfiles: ["sequence@1"] },
   "state-lifecycle": { kind: "non-architecture", viewKind: null, allowedProfiles: ["state@1"] },
   "data-model": { kind: "non-architecture", viewKind: null, allowedProfiles: ["erd@1"] },
@@ -1631,12 +1631,49 @@ var fnv1a64Hex = (input) => {
   return `fnv1a64:${h.toString(16).padStart(16, "0")}`;
 };
 var recordBags = (scene) => [scene.entities, scene.relations, scene.ports];
+var hasProfile = (scene, profile) => Array.isArray(scene.profileRefs) && scene.profileRefs.includes(profile) || recordBags(scene).some((bag) => isObj(bag) && Object.values(bag).some((record2) => isObj(record2) && record2.profile === profile));
+var EXPLICIT_FLOWCHART_PROFILES = /* @__PURE__ */ new Set([
+  "generic@1",
+  "generic@2",
+  "archimate@2",
+  "archi@2",
+  "sequence@1",
+  "state@1",
+  "erd@1",
+  "dataflow@1",
+  "bpmn@2"
+]);
+function isMermaidFlowchart(section) {
+  if (section.syntax !== "mermaid") return false;
+  const source = section.source?.trim() ?? "";
+  const isFlowchart = (text2) => /^(?:flowchart|graph)\b/i.test(
+    text2.split(/\r?\n/).map((line) => line.trim()).find((line) => line && !line.startsWith("%%")) ?? ""
+  );
+  return isFlowchart(source) || isFlowchart(source.replace(/^---[^\S\n]*\n[\s\S]*?\n---[^\S\n]*(?:\n|$)/, "").replace(/%%\{[\s\S]*?\}%%/g, ""));
+}
+function refuseLegacyWorkflow(section, path) {
+  const scene = section.scene;
+  const profiles = new Set(Array.isArray(scene?.profileRefs) ? scene.profileRefs : []);
+  if (scene) {
+    for (const bag of recordBags(scene)) {
+      if (!isObj(bag)) continue;
+      for (const record2 of Object.values(bag)) if (isObj(record2)) profiles.add(record2.profile);
+    }
+  }
+  const explicitProfile = [...profiles].some((profile) => typeof profile === "string" && EXPLICIT_FLOWCHART_PROFILES.has(profile) && !(scene?.flowchart === true && profile === "generic@1"));
+  if (!profiles.has("process@1") && (explicitProfile || scene?.flowchart !== true && !isMermaidFlowchart(section))) return;
+  return {
+    path,
+    code: "diagram-workflow-profile-refused",
+    message: `Diagram "${section.id}": the step workflow drawing (process@1) is no longer accepted. Use the atlas presentation: a generic@2 scene with sentropic:diagram-presentation@2.`
+  };
+}
 var hasDisallowedSceneProfile = (scene, allowed) => {
   const refs = Array.isArray(scene.profileRefs) ? scene.profileRefs : [];
   if (refs.length === 0 || refs.some((p) => typeof p !== "string" || !allowed.includes(p))) return true;
   return recordBags(scene).some((bag) => isObj(bag) && Object.values(bag).some((r) => !isObj(r) || typeof r.profile !== "string" || !allowed.includes(r.profile)));
 };
-var hasArchi2Records = (section) => isObj(section.scene) && (Array.isArray(section.scene.profileRefs) && section.scene.profileRefs.includes("archi@2") || recordBags(section.scene).some((bag) => isObj(bag) && Object.values(bag).some((r) => isObj(r) && r.profile === "archi@2")));
+var hasArchi2Records = (section) => isObj(section.scene) && hasProfile(section.scene, "archi@2");
 var FOCUS_STATE1_NAMED_PSEUDO_STATE = "FOCUS_STATE1_NAMED_PSEUDO_STATE";
 var PSEUDO_STATE_KINDS = ["initial", "final"];
 var attributeText = (attribute) => {
@@ -1707,7 +1744,8 @@ var validateDiagramIntent = (section, path, options = {}) => {
       return fail2(`${path}.scene`, `Architecture intent "${purpose}" requires archi@2 and forbids disallowed profiles.`);
     }
   } else if (isObj(section.scene)) {
-    if (hasDisallowedSceneProfile(section.scene, spec.allowedProfiles) || hasArchi2Records(section)) {
+    const allowedProfiles = purpose === "process-flow" && options.mode === "history" && hasProfile(section.scene, "process@1") ? ["process@1", "bpmn@2"] : spec.allowedProfiles;
+    if (hasDisallowedSceneProfile(section.scene, allowedProfiles) || hasArchi2Records(section)) {
       return fail2(`${path}.scene`, `Non-architecture intent "${purpose}" forbids disallowed profiles and archi@2 records.`);
     }
   }
@@ -2323,10 +2361,16 @@ var validateDecisionDossierStructure = (value, options) => {
   }
   return validateLegacyStructure(value);
 };
-var checkDiagramIntents = (sections, issues) => {
+var checkDiagramIntents = (sections, issues, mode) => {
   sections.forEach((section, index) => {
     if (section.kind !== "diagram") return;
-    const intent = validateDiagramIntent(section, `$.sections[${index}]`, { requireIntent: hasArchi2Records(section) });
+    const path = `$.sections[${index}]`;
+    const workflow = mode === "authoring" ? refuseLegacyWorkflow(section, path) : void 0;
+    if (workflow) {
+      issues.push(workflow);
+      return;
+    }
+    const intent = validateDiagramIntent(section, path, { requireIntent: hasArchi2Records(section), mode });
     if (!intent.ok) issues.push(...intent.issues);
   });
 };
@@ -2336,9 +2380,9 @@ var checkState1PseudoStates = (sections, issues) => {
     issues.push(...validateState1NamedPseudoStates(section, `$.sections[${index}]`));
   });
 };
-var validateDocumentSemantics = (doc) => {
+var validateDocumentSemantics = (doc, mode = "history") => {
   const issues = [];
-  checkDiagramIntents(doc.sections, issues);
+  checkDiagramIntents(doc.sections, issues, mode);
   checkState1PseudoStates(doc.sections, issues);
   const seen = /* @__PURE__ */ new Map();
   const registerId = (id, path) => {
@@ -2438,11 +2482,11 @@ var validateDocumentSemantics = (doc) => {
   }
   return issues;
 };
-var validateDecisionDossierSemantics = (doc, _options) => validateDocumentSemantics(doc);
+var validateDecisionDossierSemantics = (doc, options) => validateDocumentSemantics(doc, options?.mode);
 var validateDocument = (value, options) => {
   const structural = validateDecisionDossierStructure(value, options);
   if (!structural.ok) return structural;
-  const semantic = validateDocumentSemantics(structural.value);
+  const semantic = validateDocumentSemantics(structural.value, options?.mode);
   if (semantic.length > 0) return { ok: false, issues: semantic };
   return structural;
 };
@@ -2468,7 +2512,7 @@ var validateFocusDocument = (value, options) => {
   if (!isRecord(value) || value.kind !== "report") return validateDecisionDossierDocument(value, options);
   if (value.schemaVersion !== 2) return { ok: false, issues: [issue("$.schemaVersion", "unsupported_version", "Reports require the evidence envelope schemaVersion: 2.")] };
   const { kind: _kind, ...base } = value;
-  const result = validateDocument(base);
+  const result = validateDocument(base, { mode: options?.mode });
   if (!result.ok) return result;
   const issues = [];
   result.value.sections.forEach((section, i) => {
@@ -2843,7 +2887,7 @@ function isAnchorableId(value) {
   return typeof value === "string" && value.length > 0 && value.length <= FOCUS_MAX_ANCHOR_LENGTH && !DISALLOWED_ANCHOR_CHARS_RE.test(value);
 }
 function checkFocusArtifact(input, options = {}) {
-  const structural = validateFocusDocument(input, { mode: options.mode, contractSnapshot: options.contractSnapshot, assetInventory: options.assetInventory });
+  const structural = validateFocusDocument(input, { mode: "authoring", contractSnapshot: options.contractSnapshot, assetInventory: options.assetInventory });
   if (!structural.ok) return { ok: false, issues: structural.issues };
   const doc = structural.value;
   const issues = [];

@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "ref": "0b9cf8862be689380c3bcb6e7cb35dc1e10b5cbf",
+  "ref": "31caf67f080d826ac8cd777f43286edc0fb8b805",
   "roots": [
     "packages/h2a-runtime/src/native-terminal/supervisor.ts",
     "packages/h2a-runtime/src/native-terminal/process.ts",
@@ -311,7 +311,7 @@
     {
       "source": "packages/h2a-runtime/src/plugin-manifest.ts",
       "emitted": "packages/h2a-runtime/dist/plugin-manifest.js",
-      "sourceDigest": "sha256:116ae590c959beb2aeb3ef37640ed2e67840cf99268e1afbcc6969bd3af9f19b"
+      "sourceDigest": "sha256:09df6728753965e8203a7ebbf6f9c477500998457ab972bdadd1dc1020f78d2c"
     },
     {
       "source": "packages/h2a-runtime/src/plugin.ts",
@@ -416,7 +416,7 @@
     {
       "source": "packages/h2a-runtime/src/skills-sync.ts",
       "emitted": "packages/h2a-runtime/dist/skills-sync.js",
-      "sourceDigest": "sha256:dd57cea9f9f8ac31b3a71fef4bb443235db26ba6f47128f7063fb30b1ba5a2e3"
+      "sourceDigest": "sha256:c8d6a2e60874a930714fd21fbee5911502cbcdeadd8889c565ad9577a1f86580"
     },
     {
       "source": "packages/h2a-runtime/src/smoke.ts",

@@ -45,7 +45,7 @@ const RUNTIME_DIST = join(REPO_ROOT, "packages", "h2a-runtime", "dist");
 const H2A_BIN = join(REPO_ROOT, "packages", "h2a", "dist", "bin.js");
 const MESH = "remote-test";
 const TENANT = "tenant-a";
-const ENDPOINT = "wss://remote.sent-tech.ca/trunk/v1";
+const ENDPOINT = "wss://remote.example.invalid/trunk/v1";
 
 const delay = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -396,6 +396,7 @@ function setupRealBridge(fx, sockets) {
     onCredit: (ch, available) => bridge.onCredit(ch, available),
     onRecord: (ch, record) => bridge.onRecord(ch, record),
     onClose: (ch, reason) => bridge.onClose(ch, reason),
+    closeWithdrawnChannels: () => bridge.closeWithdrawnChannels(),
     onLinkLost: (info) => bridge.onLinkLost(info),
     onLinkTerminated: (info) => bridge.onLinkTerminated(info),
     ...(bridge.onLinkReady ? { onLinkReady: (info) => bridge.onLinkReady(info) } : {})

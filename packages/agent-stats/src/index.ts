@@ -657,7 +657,7 @@ export function listSessions(repoRoot: string, filter: SessionFilter, storeOverr
  * PROJECT/CONVERSATION GRAPH — rename-aware.
  *
  * Load every session across a project's rename lineage (sentropic → engram →
- * reengram …) and build a engram graph.json from it. Unlike the per-repo
+ * …) and build an engram graph.json from it. Unlike the per-repo
  * stats store (which is scoped to ONE cwd path), this scans the transcripts of
  * EVERY alias path-prefix the project has lived at, so renames reconcile into a
  * single project node. Pure builder lives in `project-graph.ts`; this is the

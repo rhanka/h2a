@@ -12,12 +12,12 @@ import { nativeCatalogueSid } from "@sentropic/cluster-mesh/workstation/local/h2
 
 async function fixture(t) {
   const root = mkdtempSync(join(process.env.TMPDIR, "remote-h2-"));
-  const native = { id: "fixture", generation: "gen", incarnation: "inc", status: "running", socketPath: "fixture.sock" };
+  const native = { id: "fixture", generation: "gen", incarnation: "inc", status: "running", socketPath: "fixture.sock", cliHost: "claude" };
   const sid = nativeCatalogueSid(native.id);
   const options = {
     root, configDir: root, env: { H2A_REMOTE_CONTROL: "1", HOME: root }, session: sid,
     readNativeInventory: async () => ({ complete: true, sessions: [native] }),
-    confirm: "on", isInteractive: true, ackTimeoutMs: 0
+    confirm: "on", isInteractive: true, ackTimeoutMs: 0, askConversation: async () => "no-terminal"
   };
   enableRemoteControlServing(root);
   const catalogue = createCatalogueProjector({ ...options, readPresences: () => [] });
@@ -61,7 +61,15 @@ test("H2 explicit --live-chat requires interactive --confirm on and describes sh
   assert.match(err, /--confirm on/);
   assert.equal(f.entry(), undefined);
   assert.equal(await runRemoteSessionVerb("on", [...args, "--confirm", "on"], {}, io, f.options), 0);
-  assert.match(JSON.parse(out).warning.join(" "), /prompts.*replies.*tool/i);
+  assert.match(JSON.parse(out).warning.join(" "), /consent on a local terminal/);
+  assert.equal(f.entry().historyRevision, undefined);
+  const asked = [];
+  const accepted = await runRemoteControlVerbAsync("on", {
+    ...f.options, liveChat: true, askConversation: async (_session, tool) => { asked.push(tool); return "accepted"; }
+  });
+  assert.deepEqual(asked, ["claude"]);
+  assert.match(accepted.warning.join(" "), /messages.*replies.*tool/i);
+  assert.equal(f.entry().historyRevision, f.entry().shareRevision);
   assert.equal(f.bytes(f.entry().shareRevision), 7);
 });
 
@@ -150,7 +158,7 @@ test("H2 removing one of two live shares preserves the other and its revision", 
   });
   assert.ok(second.ok);
   assert.ok((await runRemoteControlVerbAsync("off", { ...f.options, session: other })).entryRemoved);
-  assert.equal(f.raw().version, 2);
+  assert.equal(f.raw().version, 4);
   assert.equal(f.bytes(revision), 7);
 });
 

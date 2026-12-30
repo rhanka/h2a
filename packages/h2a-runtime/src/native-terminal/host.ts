@@ -1,6 +1,9 @@
-import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, readSync, readdirSync, realpathSync, unlinkSync } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, readSync, readdirSync, realpathSync, rmSync, unlinkSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+import { stripVTControlCharacters } from "node:util";
+import { assertWorkPath } from "../scoped-temp.mjs";
+import { writeNativeExitTail } from "./exit-tail.js";
 import { laneAuthBase } from "../lane-account-adapters.js";
 import { LaneAccountSourceError, validCredentialValue } from "../lane-account-source.js";
 import { createSecretStreamScrubber, type SecretStreamScrubber } from "../secret-scrubber.js";
@@ -637,6 +640,7 @@ export type NativeTerminalSessionState = Readonly<{
   lastLocalSize?: NativeTerminalSize | null;
   status: NativeTerminalSessionStatus;
   latestSeq: number;
+  writeIfSeq?: 1;
   exit: NativeTerminalExit | null;
   stopSignal: string | null;
   /**
@@ -884,6 +888,7 @@ export type NativeTerminalReapOutcome = Readonly<
 >;
 
 type SessionRecord = {
+  exitTailPath?: string;
   readonly id: string;
   readonly incarnation: string;
   readonly memoryPolicy: NativeMemoryPolicy;
@@ -1230,6 +1235,16 @@ export class NativeTerminalHost {
       );
     }
 
+    const { H2A_NATIVE_EXIT_TAIL_DIR: exitTailDir, ...childEnv } = options.env;
+    let exitTailPath: string | undefined;
+    if (exitTailDir) {
+      try {
+        const path = join(assertWorkPath(exitTailDir), "exit.tail");
+        rmSync(path, { force: true });
+        exitTailPath = path;
+      } catch { /* The exit record is best effort. */ }
+    }
+
     // A per-session token, injected into the spawned tree's OWN environment
     // so every descendant inherits it — the group-MEMBERSHIP anchor for the
     // case the leader's start-time cannot cover: the leader (pid==pgid)
@@ -1258,7 +1273,7 @@ export class NativeTerminalHost {
       command: options.command,
       args: options.args,
       cwd: options.cwd,
-      env: { ...options.env, H2A_NATIVE_TERMINAL: "1", [H2A_SESSION_TOKEN_ENV_VAR]: groupToken },
+      env: { ...childEnv, H2A_NATIVE_TERMINAL: "1", [H2A_SESSION_TOKEN_ENV_VAR]: groupToken },
       cols: options.cols,
       rows: options.rows,
       memoryPolicy: scope.policy,
@@ -1314,6 +1329,7 @@ export class NativeTerminalHost {
     }
 
     const record: SessionRecord = {
+      ...(exitTailPath ? { exitTailPath } : {}),
       id: options.id,
       incarnation: options.launchFence?.incarnation ?? randomUUID(),
       memoryPolicy: scope.policy,
@@ -1416,6 +1432,14 @@ export class NativeTerminalHost {
         if (record.exit !== null) return;
         this.#dropScrubber(record);
         resetRelay.flush();
+        if (record.exitTailPath) {
+          // An exited record can be reclaimed by the very next create. Save
+          // its PTY output before publishing the exit, while replay is owned.
+          const replay = record.replay.readAfter(0);
+          const output = stripVTControlCharacters(replay.chunks.map(chunk => chunk.data).join(""));
+          const tail = output.replace(/\r\n/g, "\n").replace(/\r/g, "\n").trimEnd().split("\n").slice(-50).join("\n");
+          writeNativeExitTail(record.exitTailPath, tail.trim() ? tail : replay.gap ? "output truncated" : "empty output");
+        }
         // A durable row exists to make this session reapable after THIS host
         // dies. Once the group is confirmed empty the row can no longer make
         // anything reapable — it is a stale record that a later host death would
@@ -1848,6 +1872,19 @@ export class NativeTerminalHost {
       return;
     }
     record.pty.write(data);
+  }
+
+  writeIfSeq(lease: NativeTerminalControllerLease, expectedSeq: number, data: string): "written" | "stale-screen" | "stale-epoch" {
+    if (data.length === 0) throw new RangeError("terminal input must not be empty");
+    if (!Number.isSafeInteger(expectedSeq) || expectedSeq < 0) throw new RangeError("terminal sequence must be a non-negative safe integer");
+    const record = this.#sessions.get(lease.id);
+    if (!record || record.status !== "running" || !this.#leaseMatchesSession(record, lease)) return "stale-epoch";
+    if (record.respawning || record.controllerTerminalResponder || record.lateCprSwallowCount > 0 ||
+        record.pendingDsrQueue.length > 0 || record.cprReplyTail.length > 0 ||
+        record.replay.latestSeq !== expectedSeq) return "stale-screen";
+    record.pty.write(data);
+    if (record.controllerActivity === "human") record.lastHumanActivityAt = Date.now();
+    return "written";
   }
 
   resize(
@@ -3170,6 +3207,7 @@ export class NativeTerminalHost {
       lastLocalSize: record.lastLocalSize,
       status: record.status,
       latestSeq: record.replay.latestSeq,
+      writeIfSeq: 1,
       exit: record.exit,
       stopSignal: record.stopSignal,
       ...(processGroupEmpty !== undefined ? { processGroupEmpty } : {}),

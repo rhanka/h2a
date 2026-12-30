@@ -54,8 +54,10 @@ import {
   type NativeSessionClass,
 } from "../onboarding-core.js";
 import { NativeTerminalClient, NativeTerminalRequestTimeoutError } from "./client.js";
+import { refreshInteractiveDisplayEnv } from "../interactive-display-env.js";
 import { coreSpawnTarget } from "../identity-operator-break.js";
 import { loadRegistry, registryEntriesForNativeTarget, unreadableRowsForTarget } from "../registry.js";
+import { refreshPendingMuseConvIds } from "../pane-session.js";
 import {
   NATIVE_TERMINAL_AUTOMATION_ACTIVITY_FLOOR_MS,
   NATIVE_TERMINAL_INTERACTIVE_READ_TIMEOUT_MS,
@@ -72,7 +74,7 @@ import { proveNativeTerminalEndpointAbsent, withNativeTerminalStartupLock } from
 import { defaultNativeTerminalSocketPath, knownNativeTerminalSocketPaths,
   inspectPrivateNativeTerminalSocket, sameNativeTerminalSocket } from "./socket-path.js";
 import { collectNativeInventory, publicationContenderObserved, readNativeTerminalSuccessor, resolveNativeOwner, type NativeInventory } from "./fleet.js";
-import { renderTerminalScreen } from "./screen.js";
+import { renderTerminalLastLine, renderTerminalScreen } from "./screen.js";
 import { detectComposerDraft } from "../composer-draft.js";
 import { copyWithLocalTools, readPrimaryWithLocalTools } from "./clipboard.js";
 import { openLinkTarget } from "./link-opener.js";
@@ -85,7 +87,7 @@ import {
   type SessionPoint,
   type SessionSelection,
 } from "./session-selection.js";
-import { MAX_LINK_LENGTH, OSC8_CLOSE, linkAt as sessionLinkAt, linkLookupOf, osc8Open, wrappedUrlSpans } from "@sentropic/cluster-mesh/workstation/terminal";
+import { MAX_LINK_LENGTH, OSC8_CLOSE, cellUrlId, findUrls, linkLookupOf, osc8Open, plainUrlAt, wrappedUrlSpans } from "@sentropic/cluster-mesh/workstation/terminal";
 import {
   RightPanelController,
   buildRightPanelSnapshot,
@@ -124,6 +126,7 @@ import {
 import { CliQuestionWatcher } from "@sentropic/cluster-mesh/workstation/terminal";
 import {
   runStation,
+  type HistoryLinkGuard,
   type StationCliRequest,
   type StationCliResult,
   type StationRuntime,
@@ -1379,13 +1382,42 @@ class NativeStatusBarController {
    * live screen: its OSC 8 hyperlink, else a plain URL of its logical line
    * (wrapped rows joined). Raw: the opener validates it.
    */
-  linkAt(point: SessionPoint): string | undefined {
+  linkAt(point: SessionPoint, guard?: HistoryLinkGuard): string | undefined {
     const term = this.#selectionTerminal();
     const area = this.#sessionArea();
     if (!term || !area) return undefined;
     if (point.row < 0 || point.row >= Math.min(area.rows, term.rows)) return undefined;
     const buf = term.buffer.active;
-    return sessionLinkAt(buf, buf.baseY + point.row, point.col, term.cols, linkLookupOf(term));
+    if (point.col < 0 || point.col >= term.cols) return undefined;
+    const row = buf.baseY + point.row;
+    const line = buf.getLine(row);
+    const cell = line?.getCell(point.col);
+    const explicit = linkLookupOf(term)?.(cellUrlId(cell));
+    if (explicit) return explicit.uri;
+    const url = plainUrlAt(buf, row, point.col, term.cols);
+    if (url === undefined || !guard || !line) return url;
+
+    let end = row;
+    while (buf.getLine(end + 1)?.isWrapped) end += 1;
+    const endColumn = guard.uncertainEndColumn(end - buf.baseY);
+    if (endColumn === undefined || (row === end && point.col >= endColumn)) return url;
+    let start = row;
+    while (buf.getLine(start)?.isWrapped) start -= 1;
+    let text = "";
+    let clicked = 0;
+    const col = cell?.getWidth() === 0 ? point.col - 1 : point.col;
+    for (let y = start; y <= end; y += 1) {
+      const part = buf.getLine(y);
+      if (y === row) clicked = text.length + line.translateToString(false, 0, col).length;
+      text += part?.translateToString(false, 0, y === end ? endColumn : term.cols) ?? "";
+    }
+    // A probe character detects a URL that could extend past the edge, even
+    // when the last visible character was trimmed as trailing punctuation.
+    if (findUrls(text + "x").some((match) => match.start <= clicked && match.end > text.length)) {
+      guard.onCut();
+      return undefined;
+    }
+    return url;
   }
 
   /**
@@ -2407,6 +2439,11 @@ export async function runAttach(
           if (opt?.loadSnapshot) {
             return await opt.loadSnapshot();
           }
+          refreshPendingMuseConvIds({
+            registryPath: opt?.snapshotOptions?.registryPath,
+            home: opt?.snapshotOptions?.home,
+            env: opt?.snapshotOptions?.env ?? panelEnv,
+          });
           return buildLiveRightPanelSnapshot({
             ...opt?.snapshotOptions,
             currentSessionId: id,
@@ -3071,6 +3108,8 @@ export async function runNativeTerminalOp(
           );
       if (parsed.command.length === 0) throw new Error("create requires -- command");
       try {
+        await refreshInteractiveDisplayEnv(env, parsed.flags.get("refresh-display-env") === "true");
+        checkDeadline();
         const state = await client.create({
           ...(parsed.flags.has("incarnation") ? { launchFence: {
             generation: required(parsed, "generation"), incarnation: required(parsed, "incarnation"),
@@ -3193,6 +3232,7 @@ export async function runNativeTerminalOp(
               ),
             );
         if (parsed.command.length === 0) throw new Error("launch requires -- command");
+        await refreshInteractiveDisplayEnv(env, parsed.flags.get("refresh-display-env") === "true");
         checkDeadline();
         let state: Awaited<ReturnType<typeof client.create>>;
         try {
@@ -3394,9 +3434,13 @@ export async function runNativeTerminalOp(
       client.close();
       const raw = replay.chunks.map((chunk) => chunk.data).join("");
       const budget = Number(parsed.flags.get("bytes") ?? 16384);
-      const text = raw.length > 0 ? (await renderTerminalScreen(raw)).slice(-budget) : "";
+      const lastLineOnly = parsed.flags.get("format") === "last-line";
+      const screen = lastLineOnly
+        ? (raw ? await renderTerminalLastLine(raw, Boolean(replay.gap)) : "")
+        : (raw ? await renderTerminalScreen(raw) : "");
       emit({
-        text,
+        text: lastLineOnly ? screen : screen.slice(-budget),
+        ...(lastLineOnly && replay.gap ? { gap: true } : {}),
         latestSeq: replay.latestSeq,
         status: state.status,
         pid: state.pid,
@@ -3534,6 +3578,8 @@ export async function runNativeTerminalOp(
           appendCrashLog("cli", { event: "refusal", sessionId: id, instanceId: generation, reason: "stale-terminal-session-incarnation" });
           throw new Error("stale terminal session incarnation");
         }
+        await refreshInteractiveDisplayEnv(env, parsed.flags.get("refresh-display-env") === "true");
+        checkDeadline();
         const after = await client.respawnIfIncarnation({
           id,
           generation,

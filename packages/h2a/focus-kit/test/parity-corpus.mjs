@@ -17,7 +17,7 @@ const zones = [
   { id: 'journal', name: 'Journal', subtitle: 'Traçabilité des cycles', icon: 'identity', body: 'Trace' },
 ];
 
-const extension = (namespace, source) => ({
+export const extension = (namespace, source) => ({
   namespace, schemaVersion: '2', scope: { kind: 'document' }, validation: 'validated', contentHash: fnv1a64(source), source,
 });
 

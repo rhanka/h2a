@@ -103,14 +103,16 @@ export function readBootId(): string | undefined {
  * non-Linux platform (no /proc); callers must treat "unavailable" the same
  * conservative way `posixProcessGroupReaper.isGroupAlive` treats EPERM: as
  * "cannot prove", never as "prove me dead".
+ * With `liveOnly`, zombie and dead processes also return undefined.
  */
-export function readProcessStartTime(pid: number): number | undefined {
+export function readProcessStartTime(pid: number, { liveOnly = false }: { liveOnly?: boolean } = {}): number | undefined {
   if (process.platform !== "linux") return undefined;
   try {
     const raw = readFileSync(`/proc/${pid}/stat`, "utf8");
     const splitAt = raw.lastIndexOf(") ");
     if (splitAt < 0) return undefined;
     const rest = raw.slice(splitAt + 2).split(" ");
+    if (liveOnly && (rest[0] === "Z" || rest[0] === "X" || rest[0] === "x")) return undefined;
     const starttime = Number(rest[19]);
     if (!Number.isFinite(starttime) || starttime < 0) return undefined;
     const uptimeRaw = readFileSync("/proc/uptime", "utf8");

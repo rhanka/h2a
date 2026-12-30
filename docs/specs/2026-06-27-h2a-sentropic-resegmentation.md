@@ -34,7 +34,7 @@ C'est le point central que le double consensus doit trancher : **repointage d'um
 | **track** (record-only backlog) | **h2a-org (UX) + lib** | h2a expose org/report/decision/acceptance/provenance/canevas ; **consomme `@sentropic/track` comme lib/service** (record-only préservé, machine-contracts JSON/MCP intacts) — fold UX, PAS merge de modèle |
 | **remote** (orchestration K8s) | **h2a-cli (UX) + lib** | h2a expose run/attach/logs/wake/delegate ; **consomme les libs remote/gateway/transport sentropic** ; remote reste plateforme/lib autonome (transporte h2a) ; secrets/gw restent library-owned |
 | **harness** (méthode dev) | **h2a-org (méthode)** | h2a expose method/check/verify/plan/review ; reprend les kernels `@sentropic/harness` (qui supplante superpowers) ; ownership de `scope` **stratifié préservé** (track=règles, harness=verdict-commit, track=statut) |
-| **knowledge (ex-engram), design, app, agent-stats** | **h2a-org capabilities** consommant libs | sous-commandes h2a adossées aux libs sentropic correspondantes |
+| **knowledge (engram), design, app, agent-stats** | **h2a-org capabilities** consommant libs | sous-commandes h2a adossées aux libs sentropic correspondantes |
 | **canevas** | **h2a-org (sémantique)** | concept h2a (surface décision humaine) **rendu via design-system** ; données via lib sentropic |
 | **gateway, LLM-mesh, MCP/auth interop, transport/session/remote-exec, identité/crypto/NHI, k8s/deploy, design-system/rendering** | **sentropic (libs)** | packages techniques `@sentropic/*` consommés par h2a ; **n'importent jamais h2a** (anti-cycle) |
 | **agent offert (code + tâches tout-type)** | **h2a-cli** | un agent h2a faisant code (≈ Claude Code) + tâches tout-type (≈ délégation Hermes de remote) |

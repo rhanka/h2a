@@ -180,12 +180,18 @@ const PATH_ENV_KEYS = new Set([
  * CLI flags). Fail closed — an unrecognized `name=value` shape that names a
  * credential is redacted, never passed through.
  */
-export function redactCrashText(value: string): string {
-  let result = value.slice(0, 4096);
+export function redactCrashText(value: string, maxInputLength = 4096, matchTerminalNewlines = false): string {
+  let result = value.slice(0, maxInputLength)
+    .replace(/\b(?:sk-|ghp_)[A-Za-z0-9_-]+|\beyJ[A-Za-z0-9_-]*\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*/g, "[REDACTED]")
+    .replace(/["']?authorization["']?\s*[:=]\s*["']?token\s+[^\s"']+/gi, "[REDACTED]");
   try {
     for (const [key, secret] of Object.entries(process.env)) {
       if (!PATH_ENV_KEYS.has(key) && secret && secret.length >= 4) {
-        result = result.split(secret).join("[REDACTED]");
+        // A terminal turns LF into CRLF. Plain splits: a regular expression
+        // built from a very large value would throw and skip the next secrets.
+        const lf = matchTerminalNewlines ? secret.replaceAll("\r\n", "\n") : secret;
+        const forms = matchTerminalNewlines ? new Set([secret, lf, lf.replaceAll("\n", "\r\n")]) : [secret];
+        for (const form of forms) result = result.split(form).join("[REDACTED]");
       }
     }
   } catch {

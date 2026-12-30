@@ -186,6 +186,7 @@ import {
   slugify,
   cleanupHeadlessPromptFile,
   sessionExitOutput,
+  interactiveExitRecordDir,
   startH2aWindow,
   startH2aWindowVerified,
   startHeadlessSession,
@@ -429,7 +430,6 @@ import {
 import {
   buildConductorTask,
   computeDurableWorkspaceId,
-  normalizeRootCommits,
   detectAvailableHosts,
   freshestLaunchEnvelope,
   h2aReportsLiveConductor,
@@ -441,6 +441,7 @@ import {
   shouldLaunch,
   type ConductorLaunchRequest,
 } from "./conductor-launch.js";
+import { rootCommitsFromLog, rootCommitsLogArgs } from "./root-commits.js";
 import { defaultLocalH2aRoot } from "./h2a-bridge.js";
 import { operatorBreak as operatorBreakToCore } from "./identity-operator-break.js";
 // identity-cull is imported lazily at its verb below: cull.js needs the
@@ -5782,11 +5783,9 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
               encoding: "utf8",
               stdio: ["ignore", "pipe", "ignore"],
             });
-          const roots = git(["rev-list", "--max-parents=0", "HEAD"]);
+          const roots = git(rootCommitsLogArgs());
           if (roots.status === 0) {
-            const rootCommitSHA = normalizeRootCommits(
-              roots.stdout.split("\n"),
-            );
+            const rootCommitSHA = rootCommitsFromLog(roots.stdout);
             if (rootCommitSHA) {
               const dir = git(["rev-parse", "--git-dir"]);
               const common = git(["rev-parse", "--git-common-dir"]);
@@ -6947,7 +6946,8 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
         // #1135 (D2 kept): a detached resume of a recorded-human row is
         // downgraded to background; say so before the repo silently loses
         // its claimable conductor.
-        if (opts.attach !== true && registryEntry?.sessionClass === "human") {
+        const detachedHumanResume = opts.attach !== true && registryEntry?.sessionClass === "human";
+        if (detachedHumanResume) {
           const conv = explicitProfile && entry.convId ? ` --${explicitProfile} ${entry.convId}` : "";
           process.stderr.write(
             `[h2a] warning: ${resumeSlug} was recorded as a human session; this detached resume relaunches it as background, so the repository will have no claimable conductor.\n` +
@@ -6999,6 +6999,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
                 resumeSlug,
                 {
                   sessionClass,
+                  ...(detachedHumanResume ? { refreshDisplayEnv: true } : {}),
                   refuseExisting: true,
                   ...(entry.convId ? { resumeId: entry.convId } : {}),
                 },
@@ -7010,7 +7011,12 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
                 resumeArgs,
                 resumeSlug,
                 undefined,
-                { sessionClass, attachedTerminal: true, refuseExisting: true },
+                {
+                  sessionClass,
+                  ...(detachedHumanResume ? { refreshDisplayEnv: true } : {}),
+                  attachedTerminal: true,
+                  refuseExisting: true,
+                },
               );
         enrollFromRun({
           profile,
@@ -7811,6 +7817,9 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
                 headless: opts.headless === true,
                 humanTerminal: opts.attachedTerminal !== false,
               });
+        // The panel also restores AGY via run --no-attach.
+        const refreshDisplayEnv = profile === "agy" && opts.attach === false &&
+          !opts.background && !opts.headless && !opts.promptStdin && count === 1;
         let trustPreflight: ProfileTrustPreflight | undefined;
         if (profile === "agy") {
           // Best-effort version warning only: building its scoped launch env
@@ -8019,6 +8028,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
           let promptDelivery: PromptDeliveryResult | undefined;
           let launchGuard: LaunchGuard | undefined;
           let launchOwnership: LaunchOwnership | undefined;
+          const usesSharedHeadlessWrapper = profile === "codex" || profile === "claude";
           // Taken before any session is created: an end-record dated earlier
           // belongs to a previous launch of the same slug.
           const launchStartedAtMs = Date.now();
@@ -8058,7 +8068,9 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
             resultJson = join(runDir, "result.json");
             // Name admission above has completed. Retire the previous result
             // before returning a path or starting the new run-once supervisor.
-            if (profile === "agy" || profile === "muse") rmSync(resultJson, { force: true });
+            if (usesSharedHeadlessWrapper || profile === "agy" || profile === "muse") {
+              rmSync(resultJson, { force: true });
+            }
             const agyReview = profile === "agy" && opts.role === "review";
             const agyCage = shouldUseAgyCage({ profile, role: opts.role, headless: true, model: runModel ?? opts.model, effort: opts.effort, worktree: cwd });
             const headlessPromptInput =
@@ -8135,6 +8147,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
                   launchGuard = startLaunchGuard(join(cwd, ".h2a", "runs", slugify(label ?? cwd)), launchOwnership);
                 } } : {}),
                 sessionClass,
+                ...(refreshDisplayEnv ? { refreshDisplayEnv: true } : {}),
                 ...(launchBudgetMs !== undefined ? { launchBudgetMs } : {}),
               },
             ));
@@ -8158,6 +8171,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
                 ...(structuredLaunch ? { refuseExisting: true } : {}),
                 attachedTerminal: opts.attachedTerminal !== false,
                 sessionClass,
+                ...(refreshDisplayEnv ? { refreshDisplayEnv: true } : {}),
                 ...(launchBudgetMs !== undefined ? { launchBudgetMs } : {}),
               },
             ));
@@ -8219,6 +8233,8 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
             const startNativeSidecar = () => startNativeH2aSidecar(name, cwd, h2a.command, {
               onCreateAttempt,
               ...(structuredLaunch ? { verified: true, onFailure: onReadinessFailure } : {}),
+              ...(structuredLaunch && initialPrompt !== undefined && !opts.headless
+                ? { exitTailPath: join(interactiveExitRecordDir(cwd, slug), "exit.tail") } : {}),
               ...(launchGuard && launchOwnership?.host === "native" ? { beforeCreate: (owned: NativeLaunchOwnership) => {
                 if (launchOwnership?.host === "native") {
                   launchOwnership.sessions.push(owned);
@@ -8359,16 +8375,34 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
             }
           }
           const reportHeadlessCompletion = (): boolean => {
-            if (!((profile === "agy" || profile === "muse") && opts.headless && resultJson)) return false;
+            if (!opts.headless || !resultJson) return false;
             try {
-              const completed = JSON.parse(readFileSync(resultJson, "utf8"));
+              let completed = JSON.parse(readFileSync(resultJson, "utf8"));
               // The previous result was removed before this supervisor started.
               // Filesystem and wall-clock timestamps cannot prove generation.
-              if (!["h2a.run.failure", "h2a.run.completion"].includes(completed.kind)) return false;
+              let wrapperMessage: string | undefined;
+              if (usesSharedHeadlessWrapper) {
+                const { state, exitCode } = completed;
+                if ((state !== "done" && state !== "failed") || !Number.isInteger(exitCode)) return false;
+                let lastLine: string | undefined;
+                if (state === "failed" && outputLog) {
+                  try {
+                    const line = readFileSync(outputLog, "utf8").trimEnd().split(/\r?\n/).at(-1);
+                    if (line) lastLine = redactCrashText(line);
+                  } catch {} // The result still reports the exit if the log is unavailable.
+                }
+                wrapperMessage = `${profile} run ${state} (exit code ${exitCode})`;
+                if (lastLine) wrapperMessage += `: ${lastLine}`;
+                completed = {
+                  kind: state === "done" ? "h2a.run.completion" : "h2a.run.failure",
+                  version: 1, state, exitCode,
+                  ...(state === "failed" ? { error: wrapperMessage, lastLine, retrySafe: false } : {}),
+                };
+              } else if (!["h2a.run.failure", "h2a.run.completion"].includes(completed.kind)) return false;
               recordLane({ id: slug, cwd, close_reason: completed.state === "done" ? "done" : "failed" });
               launchGuard?.complete();
               if (opts.json) process.stdout.write(`${JSON.stringify({ ...completed, launchId: slug, result: { path: resultJson }, logs: { path: outputLog } })}\n`);
-              else process.stderr.write(`[h2a] ${completed.error ?? (profile === "muse" ? "Muse" : "AGY") + " run completed"}\n`);
+              else process.stderr.write(`[h2a] ${wrapperMessage ?? completed.error ?? (profile === "muse" ? "Muse" : "AGY") + " run completed"}\n`);
               process.exitCode = completed.state === "done" ? 0 : 1;
               return true;
             } catch { return false; } // Still running; the durable result may appear later.
@@ -9844,9 +9878,9 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
           stdio: ["ignore", "pipe", "ignore"],
         });
       // rootCommitSHA = ALL root commits, sorted asc, joined "," (a2a-cli/track algo).
-      const roots = git(["rev-list", "--max-parents=0", "HEAD"]);
+      const roots = git(rootCommitsLogArgs());
       if (roots.status !== 0) return undefined;
-      const rootCommitSHA = normalizeRootCommits(roots.stdout.split("\n"));
+      const rootCommitSHA = rootCommitsFromLog(roots.stdout);
       if (!rootCommitSHA) return undefined;
       // worktreeRelPath = "" for the primary worktree, else basename(git-dir)
       // for a linked one (git-dir !== git-common-dir).
@@ -10830,7 +10864,7 @@ export async function main(argv: ReadonlyArray<string>, authorizeVibe?: VibeDele
               ...(nativeEntry.convId ? { resumeId: nativeEntry.convId } : {}),
               ...(nativeEntry.sessionClass !== undefined
                 ? { sessionClass: nativeEntry.sessionClass }
-                : {}),
+                : { refreshDisplayEnv: true }),
             },
           );
           enrollFromRun({
