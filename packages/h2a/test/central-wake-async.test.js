@@ -246,7 +246,7 @@ setTimeout(() => {}, 60000);
   );
   assert.equal(ptyRes.value, false, "hanging nativePty wake must report false (not delivered)");
   assert.ok(ptyRes.elapsedMs < 3_000, `hanging wake took too long: ${ptyRes.elapsedMs.toFixed(1)} ms`);
-  assert.ok(ptyRes.maxIntervalGapMs < 100 && ptyRes.maxHistogramMs < 100, `event loop lagged during hang kill: gap=${ptyRes.maxIntervalGapMs.toFixed(1)}ms`);
+  assert.ok(ptyRes.maxIntervalGapMs < 100 && ptyRes.maxHistogramMs < 100, `event loop lagged during hang kill: gap=${ptyRes.maxIntervalGapMs.toFixed(1)}ms, histogram=${ptyRes.maxHistogramMs.toFixed(1)}ms`);
   const ptyPid = Number(fs.readFileSync(pidFilePty, "utf8").trim());
   assert.equal(await waitForPidDead(ptyPid), true, `hanging nativePty child pid ${ptyPid} remained alive`);
 
@@ -276,7 +276,7 @@ wait
   );
   assert.equal(tmuxRes.value, false, "hanging localTmux wake must report false (not delivered)");
   assert.ok(tmuxRes.elapsedMs < 3_000, `hanging tmux wake took too long: ${tmuxRes.elapsedMs.toFixed(1)} ms`);
-  assert.ok(tmuxRes.maxIntervalGapMs < 100 && tmuxRes.maxHistogramMs < 100);
+  assert.ok(tmuxRes.maxIntervalGapMs < 100 && tmuxRes.maxHistogramMs < 100, `event loop lagged during tmuxRes: gap=${tmuxRes.maxIntervalGapMs.toFixed(1)}ms, histogram=${tmuxRes.maxHistogramMs.toFixed(1)}ms`);
   const tmuxPids = fs.readFileSync(pidFileTmux, "utf8").trim().split("\n").map(Number);
   assert.ok(tmuxPids.length >= 1 && tmuxPids.every((p) => Number.isInteger(p) && p > 0));
   for (const tmuxPid of tmuxPids) {
@@ -309,7 +309,7 @@ wait
   );
   assert.equal(nativeRes.value, false, "hanging native fallback must report false (not delivered)");
   assert.ok(nativeRes.elapsedMs < 3_000, `hanging native fallback took too long: ${nativeRes.elapsedMs.toFixed(1)} ms`);
-  assert.ok(nativeRes.maxIntervalGapMs < 100 && nativeRes.maxHistogramMs < 100);
+  assert.ok(nativeRes.maxIntervalGapMs < 100 && nativeRes.maxHistogramMs < 100, `event loop lagged during nativeRes: gap=${nativeRes.maxIntervalGapMs.toFixed(1)}ms, histogram=${nativeRes.maxHistogramMs.toFixed(1)}ms`);
   const nativePids = fs.readFileSync(pidFileNative, "utf8").trim().split("\n").map(Number);
   assert.ok(nativePids.length >= 1 && nativePids.every((p) => Number.isInteger(p) && p > 0));
   for (const nativePid of nativePids) {
