@@ -2822,6 +2822,11 @@ function repairClaude(
   }
   const canonical = h2aPluginEntries(initialPlugins[H2A_PLUGIN_SELECTOR]);
   const action = canonical.length === 0 ? "install" : "update";
+  if (needsPlugin && !needsMarketplace) {
+    // Claude compares with its local copy of the marketplace: without this, an
+    // outdated plugin is reported as already up to date.
+    replacementCommandsSucceeded = runCommand(before, runner, "claude", ["plugin", "marketplace", "update", H2A_MARKETPLACE_NAME], dryRun, nativeCliReachable);
+  }
   if (needsPlugin && replacementCommandsSucceeded) {
     replacementCommandsSucceeded = runCommand(before, runner, "claude", ["plugin", action, H2A_PLUGIN_SELECTOR], dryRun, nativeCliReachable);
   }

@@ -3417,6 +3417,26 @@ test("doctor keeps orphan caches informational and gives their exact manual remo
   }
 });
 
+test("doctor refreshes the Claude marketplace before it updates an outdated plugin", () => {
+  const { home } = cleanShippedLayoutHome();
+  const calls = [];
+  try {
+    productionDoctorHostInstallations({
+      home,
+      version: "99.0.0",
+      repair: true,
+      testHostCliReachable: () => true,
+      runHostCommand: (command, args) => {
+        if (command === "claude") calls.push(args.join(" "));
+        return { ok: true };
+      }
+    });
+    assert.deepEqual(calls.slice(0, 2), ["plugin marketplace update sentropic", "plugin update h2a@sentropic"]);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
 test("doctor reports a disabled canonical Claude plugin", () => {
   const { home, version } = cleanShippedLayoutHome();
   const settingsPath = join(home, ".claude", "settings.json");
