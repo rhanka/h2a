@@ -10,8 +10,19 @@ import { Command } from "commander";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { registerClusterCommand } from "./cluster-registry.js";
-import { authFilePath, readAuth, serverKey, writeAuth, type SentropicAuthToken } from "./auth-token.js";
-import { configAuthScope, qualificationPublishConfig, resolveAllPublishConfigs, resolvePublishConfig, SENTROPIC_ENVIRONMENTS, type SentropicPublishConfig } from "./publish-config.js";
+import {
+  authFilePath,
+  readAuth,
+  serverKey,
+  writeAuth,
+  type SentropicAuthToken,
+  configAuthScope,
+  qualificationPublishConfig,
+  resolveAllPublishConfigs,
+  resolvePublishConfig,
+  SENTROPIC_ENVIRONMENTS,
+  type SentropicPublishConfig,
+} from "@sentropic/cluster-mesh/workstation/publish-client";
 import type { RemoteProfileCandidate } from "./remote-chooser.js";
 import type { RemoteClientProfile } from "./remote-profile.js";
 import { bindingsDir, writeBinding } from "./workspace-binding.js";

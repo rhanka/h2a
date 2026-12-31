@@ -1,4 +1,4 @@
-import { assertSafeEndpoint } from "./publish-config.js";
+import { assertSafeEndpoint } from "@sentropic/cluster-mesh/workstation/publish-client";
 
 export type SessionTurnCaller = { readonly tenantId: string; readonly principalId: string };
 

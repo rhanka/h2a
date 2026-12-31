@@ -21,6 +21,11 @@ import { createAsyncRelauncherRuntime } from "@sentropic/cluster-mesh/workstatio
 import { runMcpStdio } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/stdio";
 import { qualificationRoot, qualifiedEnvironment } from "./helpers/qual-env.js";
 
+// Every child here runs for at least 300 ms, so a synchronous wait freezes the loop
+// longer than this limit, while a slow machine alone stays under it. If a run still
+// exceeds it, find the cause: do not raise the limit.
+const MAX_LOOP_LAG_MS = 200;
+
 function makeFixture(t) {
   fs.mkdirSync(qualificationRoot, { recursive: true, mode: 0o700 });
   const dir = fs.mkdtempSync(join(qualificationRoot, "wake-async-"));
@@ -108,7 +113,7 @@ exit 0
   );
 }
 
-test("#917 RC-1: localTmuxDriver with async wake runtime stays responsive (< 100 ms lag) while tmux sleeps 1.5 s", { timeout: 15_000 }, async (t) => {
+test("#917 RC-1: localTmuxDriver with async wake runtime stays responsive while tmux sleeps 1.5 s", { timeout: 15_000 }, async (t) => {
   const f = makeFixture(t);
   const env = { ...qualifiedEnvironment(f.dir), PATH: `${f.binDir}:${process.env.PATH ?? ""}` };
   writeMockTmux(join(f.binDir, "tmux"));
@@ -140,12 +145,12 @@ test("#917 RC-1: localTmuxDriver with async wake runtime stays responsive (< 100
   assert.ok(elapsedMs >= 1400, `expected >= 1400 ms command duration, got ${elapsedMs.toFixed(1)} ms`);
   assert.ok(tickCount >= 20, `expected timer ticks while child slept, got ${tickCount}`);
   assert.ok(
-    maxIntervalGapMs < 100 && maxHistogramMs < 100,
+    maxIntervalGapMs < MAX_LOOP_LAG_MS && maxHistogramMs < MAX_LOOP_LAG_MS,
     `event loop stalled during 1.5s tmux wake: intervalGap=${maxIntervalGapMs.toFixed(1)}ms, histogramMax=${maxHistogramMs.toFixed(1)}ms`,
   );
 });
 
-test("#917 RC-1: nativeBackchannelDriver fallback with async runtime stays responsive (< 100 ms lag) while command sleeps 1.5 s", { timeout: 15_000 }, async (t) => {
+test("#917 RC-1: nativeBackchannelDriver fallback with async runtime stays responsive while command sleeps 1.5 s", { timeout: 15_000 }, async (t) => {
   const f = makeFixture(t);
   const env = { ...qualifiedEnvironment(f.dir), PATH: `${f.binDir}:${process.env.PATH ?? ""}` };
   writeExecutable(
@@ -174,12 +179,12 @@ setTimeout(() => process.exit(0), 1500);
   assert.ok(elapsedMs >= 1400, `expected >= 1400 ms command duration, got ${elapsedMs.toFixed(1)} ms`);
   assert.ok(tickCount >= 20, `expected timer ticks while child slept, got ${tickCount}`);
   assert.ok(
-    maxIntervalGapMs < 100 && maxHistogramMs < 100,
+    maxIntervalGapMs < MAX_LOOP_LAG_MS && maxHistogramMs < MAX_LOOP_LAG_MS,
     `event loop stalled during 1.5s native fallback: intervalGap=${maxIntervalGapMs.toFixed(1)}ms, histogramMax=${maxHistogramMs.toFixed(1)}ms`,
   );
 });
 
-test("#917 RC-1: nativePtyBackchannelDriver (async) stays responsive (< 100 ms lag) while op sleeps 1.5 s", { timeout: 15_000 }, async (t) => {
+test("#917 RC-1: nativePtyBackchannelDriver (async) stays responsive while op sleeps 1.5 s", { timeout: 15_000 }, async (t) => {
   const f = makeFixture(t);
   const env = qualifiedEnvironment(f.dir);
   const fakeOp = join(f.binDir, "fake-op.mjs");
@@ -207,7 +212,7 @@ test("#917 RC-1: nativePtyBackchannelDriver (async) stays responsive (< 100 ms l
   assert.ok(elapsedMs >= 1400);
   assert.ok(tickCount >= 20);
   assert.ok(
-    maxIntervalGapMs < 100 && maxHistogramMs < 100,
+    maxIntervalGapMs < MAX_LOOP_LAG_MS && maxHistogramMs < MAX_LOOP_LAG_MS,
     `event loop stalled during 1.5s nativePty wake: intervalGap=${maxIntervalGapMs.toFixed(1)}ms, histogramMax=${maxHistogramMs.toFixed(1)}ms`,
   );
   assert.ok(logs.some((l) => l.includes("(ok)")));
@@ -246,7 +251,7 @@ setTimeout(() => {}, 60000);
   );
   assert.equal(ptyRes.value, false, "hanging nativePty wake must report false (not delivered)");
   assert.ok(ptyRes.elapsedMs < 3_000, `hanging wake took too long: ${ptyRes.elapsedMs.toFixed(1)} ms`);
-  assert.ok(ptyRes.maxIntervalGapMs < 100 && ptyRes.maxHistogramMs < 100, `event loop lagged during hang kill: gap=${ptyRes.maxIntervalGapMs.toFixed(1)}ms`);
+  assert.ok(ptyRes.maxIntervalGapMs < MAX_LOOP_LAG_MS && ptyRes.maxHistogramMs < MAX_LOOP_LAG_MS, `event loop lagged during hang kill: gap=${ptyRes.maxIntervalGapMs.toFixed(1)}ms, histogram=${ptyRes.maxHistogramMs.toFixed(1)}ms`);
   const ptyPid = Number(fs.readFileSync(pidFilePty, "utf8").trim());
   assert.equal(await waitForPidDead(ptyPid), true, `hanging nativePty child pid ${ptyPid} remained alive`);
 
@@ -276,7 +281,7 @@ wait
   );
   assert.equal(tmuxRes.value, false, "hanging localTmux wake must report false (not delivered)");
   assert.ok(tmuxRes.elapsedMs < 3_000, `hanging tmux wake took too long: ${tmuxRes.elapsedMs.toFixed(1)} ms`);
-  assert.ok(tmuxRes.maxIntervalGapMs < 100 && tmuxRes.maxHistogramMs < 100);
+  assert.ok(tmuxRes.maxIntervalGapMs < MAX_LOOP_LAG_MS && tmuxRes.maxHistogramMs < MAX_LOOP_LAG_MS, `event loop lagged during tmuxRes: gap=${tmuxRes.maxIntervalGapMs.toFixed(1)}ms, histogram=${tmuxRes.maxHistogramMs.toFixed(1)}ms`);
   const tmuxPids = fs.readFileSync(pidFileTmux, "utf8").trim().split("\n").map(Number);
   assert.ok(tmuxPids.length >= 1 && tmuxPids.every((p) => Number.isInteger(p) && p > 0));
   for (const tmuxPid of tmuxPids) {
@@ -309,7 +314,7 @@ wait
   );
   assert.equal(nativeRes.value, false, "hanging native fallback must report false (not delivered)");
   assert.ok(nativeRes.elapsedMs < 3_000, `hanging native fallback took too long: ${nativeRes.elapsedMs.toFixed(1)} ms`);
-  assert.ok(nativeRes.maxIntervalGapMs < 100 && nativeRes.maxHistogramMs < 100);
+  assert.ok(nativeRes.maxIntervalGapMs < MAX_LOOP_LAG_MS && nativeRes.maxHistogramMs < MAX_LOOP_LAG_MS, `event loop lagged during nativeRes: gap=${nativeRes.maxIntervalGapMs.toFixed(1)}ms, histogram=${nativeRes.maxHistogramMs.toFixed(1)}ms`);
   const nativePids = fs.readFileSync(pidFileNative, "utf8").trim().split("\n").map(Number);
   assert.ok(nativePids.length >= 1 && nativePids.every((p) => Number.isInteger(p) && p > 0));
   for (const nativePid of nativePids) {
@@ -317,13 +322,13 @@ wait
   }
 });
 
-test("#917 RC-1: buildDriveDriver('auto', { async: true }) chains unresolved nativePty -> async localTmux (< 100 ms lag)", { timeout: 15_000 }, async (t) => {
+test("#917 RC-1: buildDriveDriver('auto', { async: true }) chains unresolved nativePty -> async localTmux", { timeout: 15_000 }, async (t) => {
   const f = makeFixture(t);
   const env = { ...qualifiedEnvironment(f.dir), PATH: `${f.binDir}:${process.env.PATH ?? ""}` };
   const unresolvedOp = join(f.binDir, "unresolved-op.mjs");
   fs.writeFileSync(
     unresolvedOp,
-    `setTimeout(() => { process.stdout.write(JSON.stringify({ outcome: "unresolved" }) + "\\n"); process.exit(0); }, 200);\n`,
+    `setTimeout(() => { process.stdout.write(JSON.stringify({ outcome: "unresolved" }) + "\\n"); process.exit(0); }, 300);\n`,
   );
   writeMockTmux(join(f.binDir, "tmux"));
   const driver = buildDriveDriver("auto", () => {}, env, { async: true, opPath: unresolvedOp });
@@ -338,8 +343,8 @@ test("#917 RC-1: buildDriveDriver('auto', { async: true }) chains unresolved nat
     ),
   );
   assert.equal(res.value, true);
-  assert.ok(res.elapsedMs >= 1600);
-  assert.ok(res.maxIntervalGapMs < 100 && res.maxHistogramMs < 100, `chain lag too high: gap=${res.maxIntervalGapMs.toFixed(1)}ms`);
+  assert.ok(res.elapsedMs >= 1700);
+  assert.ok(res.maxIntervalGapMs < MAX_LOOP_LAG_MS && res.maxHistogramMs < MAX_LOOP_LAG_MS, `chain lag too high: gap=${res.maxIntervalGapMs.toFixed(1)}ms, histogram=${res.maxHistogramMs.toFixed(1)}ms`);
 });
 
 test("#917 RC-1: central runMcpStdio wake path (centralAttachment + buildDriveDriver async) stays non-blocking while tmux sleeps 1.5 s", { timeout: 20_000 }, async (t) => {
@@ -442,7 +447,7 @@ test("#917 RC-1: central runMcpStdio wake path (centralAttachment + buildDriveDr
   });
   assert.equal(lagRes.value, true, `expected central wake to deliver; stderr=${stderrText}`);
   assert.ok(
-    lagRes.maxIntervalGapMs < 100 && lagRes.maxHistogramMs < 100,
+    lagRes.maxIntervalGapMs < MAX_LOOP_LAG_MS && lagRes.maxHistogramMs < MAX_LOOP_LAG_MS,
     `central event loop stalled during 1.5s wake: intervalGap=${lagRes.maxIntervalGapMs.toFixed(1)}ms, histogramMax=${lagRes.maxHistogramMs.toFixed(1)}ms`,
   );
 });

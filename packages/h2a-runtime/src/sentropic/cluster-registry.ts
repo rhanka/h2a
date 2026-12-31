@@ -4,8 +4,12 @@ import { dirname, join } from "node:path";
 import type { Command } from "commander";
 import { resolveXdgConfigHome } from "../onboarding-core.js";
 import { authStateLine, registerClusterAuthVerbs, sentropicCliDeps, type SentropicCliDeps } from "./cli.js";
-import { readSentropicUserConfig, SENTROPIC_ENVIRONMENTS } from "./publish-config.js";
-import { publicErrorMessage, SentropicPublishError } from "./publish-errors.js";
+import {
+  readSentropicUserConfig,
+  SENTROPIC_ENVIRONMENTS,
+  publicErrorMessage,
+  SentropicPublishError,
+} from "@sentropic/cluster-mesh/workstation/publish-client";
 
 export interface ClusterRecord {
   alias: string;

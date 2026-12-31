@@ -1,6 +1,11 @@
 import { readFileSync } from "node:fs";
-import { NO_HOST_TEMP_POLICY } from "@sentropic/h2a-runtime/scoped-temp";
 import { shellWords } from "./workspace-scope-shell.mjs";
+
+// An installed plugin has no node_modules: the refusal must work without the full policy text.
+const { NO_HOST_TEMP_POLICY } = await import("@sentropic/h2a-runtime/scoped-temp").catch((error) => {
+  if (error?.code !== "ERR_MODULE_NOT_FOUND") throw error;
+  return { NO_HOST_TEMP_POLICY: "No harness work may read or write the host's /tmp: use <repo>/tmp/.h2a-tmp/<scope> or the session scratchpad." };
+});
 
 const input = JSON.parse(readFileSync(0, "utf8"));
 const command = input.tool_input?.command;
