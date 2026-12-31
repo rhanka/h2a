@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-import { scopedMkdtemp } from "./scoped-temp.mjs";
 /**
  * Attribution trailer & owner-only commit identity guard — single source of
  * truth for commit-msg hooks, PreToolUse guards, audit tooling, and reusable
@@ -39,6 +38,13 @@ import {
 import { basename, dirname, join, resolve } from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
+
+// An installed plugin has no node_modules. Only the GPG checks need this
+// helper, so its absence must not stop the scan of a Bash command.
+const { scopedMkdtemp } = await import("./scoped-temp.mjs").catch((error) => {
+  if (error?.code !== "ERR_MODULE_NOT_FOUND") throw error;
+  return { scopedMkdtemp: () => { throw error; } };
+});
 
 export const GUARD_VERSION = "2";
 export const GUARD_MARKER = "# h2a-attribution-trailer-guard: v2";

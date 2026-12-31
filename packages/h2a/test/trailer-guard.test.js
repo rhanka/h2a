@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import {
   chmodSync,
+  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -909,6 +910,32 @@ test("PreToolUse hook blocks git commit and gh pr commands with trailers (even w
   assert.equal(scanBashCommand("git status").ok, true);
   assert.equal(scanPrText("Co-Authored-By: Bot <b@x.y>").ok, false);
   assert.equal(scanPrText("Co-Authored-By: Alice <alice@example.com>").ok, false);
+});
+
+test("every packaged Claude hook runs in an installed plugin, without node_modules", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "plugin-alone-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const packageRoot = fileURLToPath(new URL("..", import.meta.url));
+  const { files } = JSON.parse(readFileSync(join(packageRoot, "package.json"), "utf8"));
+  for (const path of files.filter((file) => /^(hooks|scripts|focus-kit)(\/|$)/.test(file))) {
+    cpSync(join(packageRoot, path), join(root, path), { recursive: true });
+  }
+  // An empty folder hides the package that the checkout may offer higher up.
+  mkdirSync(join(root, "node_modules/@sentropic/h2a-runtime"), { recursive: true });
+  const env = { PATH: process.env.PATH, HOME: root, CLAUDE_PLUGIN_ROOT: root };
+  const run = (command, input) =>
+    spawnSync("sh", ["-c", command], { cwd: root, env, encoding: "utf8", input: JSON.stringify(input) });
+  const { hooks } = JSON.parse(readFileSync(join(root, "hooks/hooks.json"), "utf8"));
+  const commands = Object.entries(hooks).flatMap(([event, groups]) =>
+    groups.flatMap((group) => group.hooks.map((hook) => [event, hook.command])));
+  assert.ok(commands.length >= 4);
+  for (const [event, command] of commands) {
+    const result = run(command, { hook_event_name: event, tool_name: "Bash", tool_input: { command: "ls" }, cwd: root });
+    assert.equal(result.status, 0, `${command}: ${result.stderr}`);
+  }
+  const guard = commands.find(([, command]) => command.includes("deny-attribution-trailer"))[1];
+  const refused = run(guard, { tool_name: "Bash", tool_input: { command: "git commit -m 'x\n\nCo-Authored-By: A <a@example.invalid>'" } });
+  assert.equal(refused.status, 2, refused.stderr);
 });
 
 test("installAgentRules idempotently deploys the no-trailer rule to Claude, Codex, agy/Gemini, Muse, and Vibe instruction files", (t) => {
