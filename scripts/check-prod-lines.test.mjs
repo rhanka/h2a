@@ -1172,6 +1172,7 @@ describe('G2 path policy (structural low-risk eligibility only; no gate relaxati
     'packages/h2a/src/runtime/mcp-central-policy.ts',
     'packages/h2a/src/runtime/mcp-http/readonly-allowlist.ts',
     'packages/h2a/src/runtime/mcp/transport/streamable-http.ts',
+    'packages/cli/src/agent/gateway.mjs',
   ]);
   const assertListedPathExists = (p, root = ROOT) => {
     try {
