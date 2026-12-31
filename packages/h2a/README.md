@@ -24,7 +24,8 @@ Current bootstrap surface:
 
 Installing this package also installs `cluster-mesh`, the command of the bundled `@sentropic/cluster-mesh`.
 If npm stops with `EEXIST` on that file, `@sentropic/cluster-mesh` is already installed globally: run
-`npm uninstall -g @sentropic/cluster-mesh`, then install again. Do not use `--force`.
+`npm uninstall -g @sentropic/cluster-mesh`, then install again.
+If it is not installed, a file was left at the path that npm names: remove that file, then install again. Do not use `--force`.
 
 ## Migration / Transition
 
