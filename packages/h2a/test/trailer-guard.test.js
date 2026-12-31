@@ -936,6 +936,11 @@ test("every packaged Claude hook runs in an installed plugin, without node_modul
   const guard = commands.find(([, command]) => command.includes("deny-attribution-trailer"))[1];
   const refused = run(guard, { tool_name: "Bash", tool_input: { command: "git commit -m 'x\n\nCo-Authored-By: A <a@example.invalid>'" } });
   assert.equal(refused.status, 2, refused.stderr);
+  const noHostTemp = 'node "${CLAUDE_PLUGIN_ROOT}/hooks/no-host-temp.mjs"';
+  assert.equal(run(noHostTemp, { tool_input: { command: "ls" } }).status, 0);
+  const hostTemp = run(noHostTemp, { tool_input: { command: "ls /tmp/x" } });
+  assert.equal(hostTemp.status, 2, hostTemp.stderr);
+  assert.match(hostTemp.stderr, /host's \/tmp/);
 });
 
 test("installAgentRules idempotently deploys the no-trailer rule to Claude, Codex, agy/Gemini, Muse, and Vibe instruction files", (t) => {
