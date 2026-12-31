@@ -21,12 +21,12 @@ import {
   validateFocusArtifactManifest,
   validateFocusViewsDocument
 } from "@sentropic/focus/artifact";
-import { writeAuth } from "../../h2a-runtime/dist/sentropic/auth-token.js";
-import { serverKey } from "../../h2a-runtime/dist/sentropic/auth-token.js";
-import { resolvePublishConfig } from "../../h2a-runtime/dist/sentropic/publish-config.js";
 import {
-  configAuthScope
-} from "../../h2a-runtime/dist/sentropic/publish-config.js";
+  writeAuth,
+  serverKey,
+  resolvePublishConfig,
+  configAuthScope,
+} from "@sentropic/cluster-mesh/workstation/publish-client";
 
 import {
   createFocusBuildManager,

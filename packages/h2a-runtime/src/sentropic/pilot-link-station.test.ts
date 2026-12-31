@@ -2,9 +2,8 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "vitest";
-import { writeAuth } from "./auth-token.js";
+import { writeAuth, SENTROPIC_ENVIRONMENTS } from "@sentropic/cluster-mesh/workstation/publish-client";
 import { pilotLinkStationForH2a } from "./pilot-link-station.js";
-import { SENTROPIC_ENVIRONMENTS } from "./publish-config.js";
 
 // Fictitious tokens: the audience and issuer claims are the only parts the federation guard reads.
 // No built-in preprod and no fallback (Remote V6 §1 P): the station targets the selected built-in prod entry.

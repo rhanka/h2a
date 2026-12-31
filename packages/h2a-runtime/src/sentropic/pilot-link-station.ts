@@ -5,8 +5,7 @@
  */
 import { homedir } from "node:os";
 import { ensureFreshToken, type PublishRuntime } from "./publish-client.js";
-import { resolvePublishConfig } from "./publish-config.js";
-import { REFRESH_LOCK_WAIT_MS } from "./refresh-lock.js";
+import { resolvePublishConfig, REFRESH_LOCK_WAIT_MS } from "@sentropic/cluster-mesh/workstation/publish-client";
 
 export function pilotLinkStationForH2a(request: { readonly env?: NodeJS.ProcessEnv; readonly homeDir?: string } = {}) {
   const config = resolvePublishConfig(request.env ?? process.env, request.homeDir ?? homedir());

@@ -14,7 +14,7 @@ import { procReaderDeps } from "./tmux.js";
 import { recordLane } from "./lane-journal.js";
 import {
   readyVibeGate, resolveVibeGate, vibeGateCommand, VIBE_GATE_ENV, VIBE_GATE_TIMEOUT_CODE, VIBE_GATE_TIMEOUT_EXIT,
-} from "./vibe-gate.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/vibe-gate";
 
 const DEFAULT_IDLE_MS = 120_000;
 /**

@@ -77,7 +77,7 @@ import {
   withAgyStartQueueSync,
 } from "./onboarding-core.js";
 import { guardPaneBeforeAutomatedInput, type PaneGuardDecision, type PaneGuardMode } from "./prompt-delivery.js";
-import { detectComposerDraft } from "./composer-draft.js";
+import { detectComposerDraft } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/composer-draft";
 import type { TunnelConfig } from "./config.js";
 import {
   statusFromSpawnResult,

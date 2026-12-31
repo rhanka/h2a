@@ -18,8 +18,7 @@
 import { spawn as nodeSpawn, type ChildProcess, type SpawnOptions } from "node:child_process";
 import { win32 } from "node:path";
 
-import { isLoopbackHostname } from "./publish-config.js";
-import { SentropicPublishError } from "./publish-errors.js";
+import { isLoopbackHostname, SentropicPublishError } from "@sentropic/cluster-mesh/workstation/publish-client";
 
 export interface BrowserCommand {
   readonly command: string;

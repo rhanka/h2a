@@ -29,9 +29,10 @@ import {
   serverKey,
   type AuthTarget,
   type SentropicFederationScope,
-} from "./auth-token.js";
-import { assertFederationName, isFederationName } from "./publish-config.js";
-import { SentropicPublishError } from "./publish-errors.js";
+  assertFederationName,
+  isFederationName,
+  SentropicPublishError,
+} from "@sentropic/cluster-mesh/workstation/publish-client";
 
 export interface WorkspaceBinding {
   /** The local h2a workspace: its durable `ws:<sha256>` identity. */

@@ -31,9 +31,13 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 
-import { verifyCallbackState } from "./enroll-flow.js";
-import { assertSafeEndpoint } from "./publish-config.js";
-import { SentropicPublishError, safeErrorCode, type SentropicPublishErrorCode } from "./publish-errors.js";
+import {
+  verifyCallbackState,
+  assertSafeEndpoint,
+  SentropicPublishError,
+  safeErrorCode,
+  type SentropicPublishErrorCode,
+} from "@sentropic/cluster-mesh/workstation/publish-client";
 
 export type FetchLike = typeof fetch;
 

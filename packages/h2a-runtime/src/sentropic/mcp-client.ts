@@ -18,14 +18,15 @@
  * error code — never a body, and never a server message that is not a plain code.
  */
 
-import { assertServerBound, type SentropicAuthToken } from "./auth-token.js";
-import { readBoundedText, sendRequest, type FetchLike } from "./oauth-pkce.js";
 import {
+  assertServerBound,
+  type SentropicAuthToken,
   SentropicLoginRequiredError,
   SentropicPublishError,
   SentropicWorkspaceAccessError,
   safeErrorCode,
-} from "./publish-errors.js";
+} from "@sentropic/cluster-mesh/workstation/publish-client";
+import { readBoundedText, sendRequest, type FetchLike } from "./oauth-pkce.js";
 
 const MCP_PROTOCOL_VERSION = "2025-06-18";
 const MAX_PAGES = 10;

@@ -13499,7 +13499,7 @@ export { getH2aConfig, resolveConfigPath } from "./config.js";
 export {
   readyVibeGate, resolveVibeGate, vibeGateCommand,
   VIBE_GATE_ENV, VIBE_GATE_TIMEOUT_CODE, VIBE_GATE_TIMEOUT_EXIT,
-} from "./vibe-gate.js";
+} from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/vibe-gate";
 /** @deprecated Compatibility for older h2a cores; new cores require dispatchH2a. */
 export { main as dispatch };
 export { ensureCentralMcp } from "./central-mcp.js";
