@@ -4,8 +4,8 @@
 
 - **stp:** `h2a stp` starts `cluster-mesh-stp`, the terminal agent of the installed cluster-mesh.
 - **Removed from `@sentropic/cli`:** `stp chat`, `stp -p TEXT` and the bare terminal chat.
-  Use `h2a stp` to talk, and `h2a stp -p "TEXT"` to ask once. `--model` and `--prompt` are
-  replaced by the terminal agent's own options.
+  Use `h2a stp` to talk, and `h2a stp -p "TEXT"` to ask once (`--prompt TEXT` becomes `-p TEXT`;
+  there is no `--model` option any more).
 
 - **resume (#784):** `h2a resume --replace` is intentionally and temporarily disabled: it fails before any kill or session creation ("Resume replacement is disabled for safety. Stop the intended session explicitly, then resume."). An explicit `--remote-control <name>` is honoured verbatim or rejected, never substituted. Supersedes #786.
 
