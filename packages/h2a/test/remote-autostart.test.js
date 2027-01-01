@@ -123,10 +123,16 @@ test("autostart passes the only saved ceremony and absolute store paths to clust
 
 test("remote service hands its words to cluster-mesh and keeps the exit code, without a terminal", (t) => {
   const { service } = ownerActivation(t, { terminal: false });
-  for (const [words, status] of [[["run"], 3], [["stop"], 0], [["uninstall"], 2], [["stop", "extra"], 0]]) {
+  for (const [words, status] of [[["run"], 3], [["stop"], 0], [["uninstall"], 2]]) {
     const result = service(...words);
     assert.equal(result.status, status, result.stderr);
     assert.deepEqual(JSON.parse(result.stdout), words);
+  }
+  for (const words of [[], ["--help"], ["status"], ["stop", "extra"]]) {
+    const refused = service(...words);
+    assert.equal(refused.status, 2, refused.stderr);
+    assert.equal(refused.stderr, "usage: h2a remote service run|stop|uninstall\n");
+    assert.equal(refused.stdout, "");
   }
 });
 
