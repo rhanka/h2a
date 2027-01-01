@@ -646,14 +646,6 @@ describe("1.1.0 / 2.1.0 readability extensions & 11/11 anti-wall-of-text rules (
     expect(validateDecisionDossierForPresentation(noTakeaway, { profile: "legacy" }).ok).toBe(true);
   });
 
-  it("keeps the Focus writing guide in sync with the decision-dossier skill", () => {
-    const extract = (s: string) => s.split("<!-- FOCUS-WRITING-START -->")[1]?.split("<!-- FOCUS-WRITING-END -->")[0];
-    const source = readFileSync(new URL("../skills/focus/SKILL.md", import.meta.url), "utf8");
-    const copy = readFileSync(new URL("../../h2a/skills/decision-dossier/SKILL.md", import.meta.url), "utf8");
-    expect(extract(source)).toBeTruthy();
-    expect(extract(copy)).toBe(extract(source));
-  });
-
   it("checks process@1 step subtitle and transition label text in readability", () => {
     const validProcess = mutate((d) => {
       d.sections.push({

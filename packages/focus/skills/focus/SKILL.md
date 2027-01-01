@@ -1,12 +1,15 @@
 ---
 name: focus
 version: 2.0.0
-description: Prepare and review readable decision dossiers that trace the owner's request, expose real stakes and offer short explicit choices. Read-only snapshots; no decisions, signatures, amendments or Track writes.
+description: Read and maintain existing Focus documents only. Abandoned for new owner dossiers since 29 December 2026; use the decision-dossier skill for every new decision dossier or report.
 category: decision
 tools: []
 ---
 
 # Focus — help the owner make a real decision
+
+> Abandoned for owner dossiers since 29 December 2026. Use the `decision-dossier` skill for every new
+> dossier. This text only serves to read and maintain existing Focus documents.
 
 Method capability: `sentropic.focus.decision-dossier`. Prepare a
 `DecisionDossierDocument` using schema

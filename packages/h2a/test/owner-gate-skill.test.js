@@ -133,10 +133,10 @@ test('conductor exception precedes reversible choices in using-harness and draft
     'no meaningful security, privacy, data-loss, frozen-contract or cross-owner impact',
     'When an owner preference is missing, decide alone (or keep it configurable), state the assumption within existing authorization, and ask for option confirmation if needed.',
     'Two moderate triggers also qualify; explain the concrete owner impact, not the trigger.',
-    '**R1** Focus builder only, never hand-made HTML/SVG/Mermaid;',
+    '**R1** design-system module only, never hand-made HTML/SVG/Mermaid;',
     '**R4** check every diagram at 412 px (overflow blocks delivery);',
     '**R6** architecture cards name repo/package;',
-    '**R7** Zones/cards carry non-empty `kicker` and `subtitle`/`body`.'
+    '**R7** Zones/cards carry a kicker, a title and a short text.'
   ]) {
     assert.ok(flatPresent.includes(originalClause), `present-decision/SKILL.md must preserve original rule: ${originalClause}`);
   }
@@ -153,12 +153,6 @@ test('sibling skills, vocabulary, decisions and shared blocks align verbatim on 
   const dossier = dossierRaw.replace(/\s+/g, ' ');
   assert.match(dossier, /\*\*Owner-request role boundary\*\* in the h2a skill/);
   assert.ok(dossier.includes(OWNER_DECISIONS_MD), 'decision-dossier/SKILL.md must carry the identical labelled Q1/Q2 paragraph');
-  const focusRaw = fs.readFileSync(new URL('../../focus/skills/focus/SKILL.md', import.meta.url), 'utf8');
-  assert.equal(
-    extractBoundedBlock(dossierRaw, '<!-- FOCUS-WRITING-START -->', '<!-- FOCUS-WRITING-END -->'),
-    extractBoundedBlock(focusRaw, '<!-- FOCUS-WRITING-START -->', '<!-- FOCUS-WRITING-END -->'),
-    'decision-dossier/SKILL.md must keep FOCUS-WRITING block byte-identical to focus/SKILL.md'
-  );
 
   const runRaw = fs.readFileSync(new URL('../skills/h2a-run/SKILL.md', import.meta.url), 'utf8');
   const runSkill = runRaw.replace(/\s+/g, ' ');

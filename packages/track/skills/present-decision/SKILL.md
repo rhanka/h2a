@@ -34,7 +34,7 @@ Analyst: start with what changes for the owner; agent inconvenience never justif
   Two moderate triggers also qualify; explain the concrete owner impact, not the trigger.
 
 Declare a reading budget proportional to the stakes: each self-contained question, context,
-options and recommendation fit **2 minutes** (400 words). State questions and time.
+options and recommendation take about **2 minutes** (400 words); length is advice, never a blocker. State questions and time.
 No choice or risk hidden.
 
 ## 2. Ground the decision
@@ -71,19 +71,18 @@ Owner gates: read `assets/owner-gates.md`; record their outcome only from the re
 
 Analyst: run `assets/self-audit.md`, fix failures and re-check before handoff. Conductor: present the supplied dossier and follow up.
 
-**Default output: a bound-surface Focus artifact or standalone portable Focus HTML, never a claude.ai artifact.**
-Analyst: author the `DecisionDossierDocument` JSON with its ecosystem diagram. Validate it against the Focus gate. Deliver it through the decision-dossier workflow.
-Penalty rules R1–R7 bind every dossier (`decision-dossier` skill):
-**R1** Focus builder only, never hand-made HTML/SVG/Mermaid;
-**R2** selectable cards + copyable response line (static export reads only);
+**Default output: a native design-system page, delivered as one standalone file, never a claude.ai artifact and never a page of the old Focus tools.**
+Analyst: build it with the `decision-dossier` skill, which gives the design-system module, the place of publication and the writing rules. These rules bind every dossier:
+**R1** design-system module only, never hand-made HTML/SVG/Mermaid;
+**R2** selectable cards + copyable response line;
 **R3** ask natively too, recommended first;
 **R4** check every diagram at 412 px (overflow blocks delivery);
-**R5** published artifacts use Focus publication (DS diagrams, selectable options, anchored comments);
+**R5** each question and the whole dossier can be commented;
 **R6** architecture cards name repo/package;
-**R7** Zones/cards carry non-empty `kicker` and `subtitle`/`body`.
-R6 intent `sentropic:diagram-intent@1`: declare it on every diagram. Reserve `engram:archi@2` (`0` steps as boxes) for L3. Keep other diagrams free of component boxes. For a new diagram, propose only atlas (`generic@2`, default) or ArchiMate (`archimate@2`, architecture), with `sentropic:diagram-presentation@2`. Keep `sequence@1`/`state@1`/`erd@1`/`dataflow@1` only in existing dossiers. Peer editorial review checks `justification`.
+**R7** Zones/cards carry a kicker, a title and a short text.
+Use only three diagrams: simple for steps, ArchiMate for architecture, atlas to explore the ecosystem. Each one can be folded.
 
-Refusals block output verbatim. **R10 full-viewport proof:** full-viewport screenshots at 360, 412, 1440 px. Cover light/dark, expanded/folded. Show `document.scrollingElement.scrollWidth <= window.innerWidth`, 2 equal-width cards per row in 9:16, zero clipping. Cards never record approval.
+Refusals block output verbatim. **R10 full-viewport proof:** full-viewport screenshots at 360, 390, 412, 1440 px. Cover light/dark, expanded/folded. No horizontal overflow, zero clipping. A second reader checks the page before the owner gets it. Cards never record approval.
 Read `assets/native-questions.md`. Conductor: use the native question tool after a decision dossier with a diagram. If unavailable, leave the decision pending.
 
 Track writer: record when `.track/` exists or the owner approves tracking:
@@ -104,7 +103,5 @@ Agent-facing method; h2a negotiations stay inter-agent. Existing repo methods wi
 
 ## Embedded evidence (H1)
 
-Use the version 2 embedded-evidence Focus schema: original bytes/digests,
-citations, separate annexes. Keep material risks primary; disclose consultation
-separately. Test offline search/download/back. DS in-canvas controls await
-H2/H3. Never rewrite renderer/geometry.
+Keep original bytes and digests, citations and separate annexes. Keep material risks primary;
+disclose consultation separately. Never rewrite the renderer or the geometry.

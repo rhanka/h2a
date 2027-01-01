@@ -7,7 +7,7 @@
       "kind": "skill",
       "id": "sentropic.focus",
       "name": "focus",
-      "description": "Prepare and review readable decision dossiers that trace the owner's request, expose real stakes and offer short explicit choices. Read-only snapshots; no decisions, signatures, amendments or Track writes.",
+      "description": "Read and maintain existing Focus documents only. Abandoned for new owner dossiers since 29 December 2026; use the decision-dossier skill for every new decision dossier or report.",
       "entryVersion": "2.0.0",
       "publisher": {
         "packageName": "@sentropic/focus",
@@ -76,7 +76,7 @@
           "role": "skill-instructions",
           "path": "skills/focus/SKILL.md",
           "mediaType": "text/markdown",
-          "sha256": "a61c252f74ac5e7cffc4bfb8d4ab8bb456ce54864d6a352510a29584f5db48fd"
+          "sha256": "7efa64a627de76c33a2b8b77d121de17d54fb800533635fe0ef1d6affc4d89ed"
         },
         {
           "role": "document-schema",

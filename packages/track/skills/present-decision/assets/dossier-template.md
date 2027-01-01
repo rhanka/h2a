@@ -1,7 +1,7 @@
 # Decision <subject> — <decision object>
 
-Default delivery: a Focus artifact on the bound surface or a standalone portable Focus HTML file, never a claude.ai artifact.
-Author `dossier.json` from the Focus schema (v1 or v2 embedded evidence), replacing every example, validate against the Focus gate, and deliver through the host's decision-dossier workflow.
+Default delivery: a native design-system page in one standalone file, never a claude.ai artifact and never a page of the old Focus tools.
+Build it with the `decision-dossier` skill and the design-system module, and replace every example.
 Use the following as the content checklist for the document sections, not an alternative renderer.
 
 > Title: one short line, plain words, no slogan/thesis. HTML `<title>` identical to visible title;
@@ -34,14 +34,9 @@ self-contained question within the declared total budget. Explain dependencies b
 
 **Request trace / acceptance:** <each demand → option or criterion; explicit gaps/departures>.
 **Answer needed:** <smallest concrete choice>.
-Include an ecosystem diagram when it helps explain the decision. For any diagram you include, declare
-`sentropic:diagram-intent@1` with a purpose and a justification for peer review.
-Use `generic@2` or `archimate@2` for architecture on `0.21.0` with R6 repo/package
-origin and R7 zone `kicker` and `subtitle`. Use `engram:archi@2` at L3 (`>= 0.22.x`) with zero
-steps as boxes. Propose only two drawings, both with
-`sentropic:diagram-presentation@2`: the atlas (`generic@2`) by default, ArchiMate
-(`archimate@2`) for architecture. Keep `sequence@1`, `state@1`, `erd@1` and
-`dataflow@1` only in dossiers that already contain them. Present any included diagram before calling the native question tool.
+Include an ecosystem diagram when it helps explain the decision. Use simple for
+steps, ArchiMate for architecture, atlas to explore. Architecture cards name their repository and
+package. Every card and zone has a kicker, a title and a short text. Present any included diagram before calling the native question tool.
 Use the exposed native question tool after presenting this dossier; never a bare text question.
 If unavailable, explain the limitation and leave the decision pending.
 
