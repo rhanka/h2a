@@ -2,7 +2,7 @@
 /**
  * Claude Code PreToolUse guard for the packaged H2A plugin.
  *
- * Owner decision dossiers and reports are published only from a Focus build:
+ * As claude.ai artifacts, only Focus builds are published (reports, existing decision dossiers):
  * the page must carry the `data-focus-document` provenance payload that
  * `h2a focus build` (MCP `h2a_focus_build`) writes into the HTML it emits.
  * A hand-written page — own palette, hand-made SVG — is refused before it
@@ -84,7 +84,7 @@ if (!PAYLOADS.includes(input?.tool_name)) process.exit(0);
 const { unsheets } = pages(input.tool_name, input.tool_input);
 const unreadable = unsheets.find((page) => page.html === undefined);
 if (unreadable) {
-  deny(`Blocked artifact publish: ${unreadable.label} cannot be read (${unreadable.reason}). Build the page with h2a_focus_build first.`);
+  deny(`Blocked artifact publish: ${unreadable.label} cannot be read (${unreadable.reason}). Only a readable Focus build is published (h2a_focus_build, for reports and existing dossiers).`);
 }
 const refused = unsheets.find((page) => !isFocusBuild(page.html));
 if (refused) {
@@ -96,7 +96,9 @@ if (refused) {
     );
   }
   deny(
-    "Blocked artifact publish: this page is not a Focus build. Decision dossiers and reports are published only from a Focus build " +
-    "(build with h2a_focus_build, see the decision-dossier skill); hand-written HTML is refused.",
+    "Blocked artifact publish: this page is not a Focus build. Only Focus builds are published as artifacts: informational reports " +
+    "and existing Focus decision dossiers (build with h2a_focus_build). No new owner dossier with Focus: ask the Design System " +
+    "session to build it (see the decision-dossier skill). " +
+    "Hand-written HTML is refused.",
   );
 }

@@ -1,6 +1,8 @@
 # Decision <subject> — <decision object>
 
-Default delivery: a Focus artifact on the bound surface or a standalone portable Focus HTML file, never a claude.ai artifact.
+**No new owner dossier with Focus.** The format is the decision-dossier module of Design System, not on npm yet: until then, ask the Design System session to build it.
+
+For an existing Focus document: a Focus artifact on the bound surface or a standalone portable Focus HTML file, never a claude.ai artifact.
 Author `dossier.json` from the Focus schema (v1 or v2 embedded evidence), replacing every example, validate against the Focus gate, and deliver through the host's decision-dossier workflow.
 Use the following as the content checklist for the document sections, not an alternative renderer.
 
