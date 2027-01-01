@@ -83,7 +83,7 @@
     "@modelcontextprotocol/sdk": "^1.30.0",
     "@sentropic/bash": "0.1.0-rc.0",
     "@sentropic/chat-core": "^0.3.7",
-    "@sentropic/cluster-mesh": "0.61.0",
+    "@sentropic/cluster-mesh": "0.61.1",
     "@sentropic/contracts": "^0.3.0",
     "@sentropic/engram": "0.38.0",
     "@sentropic/events": "^0.2.0",
