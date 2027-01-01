@@ -75,7 +75,8 @@ const BIN = join(REPO_ROOT, "packages", "h2a", "dist", "bin.js");
 // PR-H1 / A2 (B4): remote control enabled by default (+1541 bytes: 8 remote verbs shown,
 // `enrol` line and `needs H2A_REMOTE_CONTROL=1` removed).
 // Combined delta over 17,719-byte merge-base stream: +2075 bytes (= 19,794 bytes).
-const CORE_HELP_SHA256 = "64afb7a59c110f9fc4e14f60b03882e40d9565e5510b89bf870584e5f97e7be8";
+// cluster-mesh 0.58.0: adds `, cluster_mesh_accounts` in `MCP tools:` (+23 bytes, mcp.ts).
+const CORE_HELP_SHA256 = "7b090a3c268d1cebd27a36865297fc915dd073488213c047cae994a10433e442";
 
 const RUNTIME_MISSING =
   "ce verbe requiert le runtime h2a (sessions / k8s / tunnel).\n" +
@@ -207,7 +208,7 @@ function assertCoreHelp(result) {
   // + 1541 for PR-H1 / A2 (B4): remote control verbs shown by default (no `enrol`, no `needs H2A_REMOTE_CONTROL=1`).
   // + 70 for `h2a remote off`: an older agent stops every shared session.
   // + 130 for `--all` on `h2a remote off` (+56) and `h2a remote on` (+74).
-  assert.equal(Buffer.byteLength(result.stdout), 20183);
+  assert.equal(Buffer.byteLength(result.stdout), 20206);
 }
 
 function assertMissingRuntime(result, firstToken) {
