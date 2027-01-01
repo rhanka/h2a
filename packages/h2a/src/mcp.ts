@@ -68,8 +68,6 @@ export const H2A_CLI_MCP_TOOL_NAMES = [
   "h2a_remote_off",
   "h2a_remote_kill",
   "h2a_remote_rc",
-  // Read-only usage per account; cluster-mesh answers only after the owner granted it.
-  "cluster_mesh_accounts",
   // Sanctioned unmanaged central handover: status/check are reads; execute is
   // role-guarded (h2a.central.handoverExecute, default CONTROL only).
   "h2a_central_status",

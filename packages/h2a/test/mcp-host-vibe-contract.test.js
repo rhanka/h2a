@@ -161,14 +161,12 @@ test("tool names: every tool carries h2a_/track_ except the documented UI-render
     const unprefixed = tools
       .map((tool) => tool.name)
       .filter((name) => !H2A_TOOL_NAME_PREFIXES.some((prefix) => name.startsWith(prefix)));
-    // `cluster_mesh_accounts` belongs to cluster-mesh and is named after `cluster-mesh accounts`.
-    // This exact name only; remove it once cluster-mesh documents it itself.
     const undocumented = unprefixed.filter(
-      (name) => name !== "cluster_mesh_accounts" && !isDocumentedUnprefixedToolName(name)
+      (name) => !isDocumentedUnprefixedToolName(name)
     );
     assert.deepEqual(undocumented, [], "no unprefixed tool outside the documented exceptions");
     const uiRenderNames = createUiRenderModule().tools.listTools().map((tool) => tool.name);
-    assert.deepEqual([...unprefixed].sort(), [...uiRenderNames, ...BROWSER_TOOL_NAMES, "cluster_mesh_accounts"].sort());
+    assert.deepEqual([...unprefixed].sort(), [...uiRenderNames, ...BROWSER_TOOL_NAMES].sort());
     assert.equal(isDocumentedUnprefixedToolName("browser_unknown"), false);
     for (const name of UI_RENDER_TOOL_NAMES) assert.ok(unprefixed.includes(name), `${name} is served`);
   } finally {
