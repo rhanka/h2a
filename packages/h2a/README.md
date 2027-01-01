@@ -20,6 +20,12 @@ Current bootstrap surface:
 - authority matrix for role/artifact signing rights
 - canonical protocol constants
 
+## The `cluster-mesh` command
+
+Installing this package also installs `cluster-mesh`, the command of the bundled `@sentropic/cluster-mesh`.
+If npm stops with `EEXIST` on that file, `@sentropic/cluster-mesh` is already installed globally: run
+`npm uninstall -g @sentropic/cluster-mesh`, then install again. Do not use `--force`.
+
 ## Migration / Transition
 
 Moving from the `remote` or `track` CLIs to `h2a`? See the transition guide:

@@ -71,11 +71,12 @@
     "access": "public"
   },
   "bin": {
-    "h2a": "dist/bin.js"
+    "h2a": "dist/bin.js",
+    "cluster-mesh": "dist/cluster-mesh-bin.js"
   },
   "scripts": {
     "build": "node ../../scripts/clean-workspace-dist.mjs && tsc -b --force && node ../../scripts/copy-vendored-engram-live.mjs",
-    "prepack": "node ../../scripts/check-focus-app.mjs && node ../../scripts/build-focus-dossier.mjs --check && node ../../scripts/check-publish-payload.mjs && chmod +x dist/bin.js"
+    "prepack": "node ../../scripts/check-focus-app.mjs && node ../../scripts/build-focus-dossier.mjs --check && node ../../scripts/check-publish-payload.mjs && chmod +x dist/bin.js dist/cluster-mesh-bin.js"
   },
   "dependencies": {
     "@sentropic/focus": "0.6.2",

@@ -11,7 +11,7 @@ Start with `h2a focus template -o dossier.json`; see [portable dossiers](docs/fo
 | **Published packages** | `@sentropic/h2a@0.1.24` (core), `@sentropic/h2a-cli@0.1.24` (CLI binary + MCP server + skills) ; OCI image `ghcr.io/rhanka/h2a-cli:latest` |
 | **License** | [Apache-2.0](./LICENSE) for H2A-owned material. See the [licensing inventory](./docs/licensing/apache-2.0-inventory.md) for third-party exclusions. |
 | **Status** | V1 end-to-end usable: protocol + local runtime + 3 hosts (Claude / Codex / Gemini) + skills + K8s (sidecar & tenant). V2 shipping on the 0.2.x line: first-class subagents + signed-bearer remote transport. Network broker (Scenario C) still under design. |
-| **Quickstart** | `npm i -g @sentropic/h2a-cli`, then see [§5-minute getting started](#5-minute-getting-started). |
+| **Quickstart** | `npm i -g @sentropic/h2a-cli`, then see [§5-minute getting started](#5-minute-getting-started). This package installs the `h2a` command only; to get `h2a` and `cluster-mesh`, install `@sentropic/h2a` instead. |
 
 ---
 

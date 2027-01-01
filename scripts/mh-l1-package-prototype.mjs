@@ -462,13 +462,17 @@ async function buildPayload(root, { buildId, managedRoot, releaseVersion, packag
   }
   // npm regenerates bundled dependency bins during install. Include their
   // internal links in the expected payload rather than excluding .bin.
-  for (const [path, metadata] of records) {
+  // When two packages declare one command, npm keeps the first by path.
+  const linked = new Set();
+  for (const [path, metadata] of [...records].sort(([a], [b]) => a.localeCompare(b))) {
     if (!path) continue;
     const bins = typeof metadata.bin === 'string'
       ? { [metadata.name.split('/').at(-1)]: metadata.bin } : metadata.bin ?? {};
     const moduleDirectory = join(root, path.slice(0, -metadata.name.length));
     for (const [name, bin] of Object.entries(bins)) {
       const directory = join(moduleDirectory, '.bin'); mkdirSync(directory, { recursive: true, mode: 0o755 });
+      if (linked.has(join(directory, name))) continue;
+      linked.add(join(directory, name));
       symlinkSync(relative(directory, join(root, path, bin)), join(directory, name));
     }
   }
