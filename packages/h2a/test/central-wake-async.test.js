@@ -21,7 +21,7 @@ import { createAsyncRelauncherRuntime } from "@sentropic/cluster-mesh/workstatio
 import { runMcpStdio } from "@sentropic/cluster-mesh/workstation/local/h2a/runtime/mcp/stdio";
 import { qualificationRoot, qualifiedEnvironment } from "./helpers/qual-env.js";
 
-// Every child here runs for at least 300 ms, so a synchronous wait freezes the loop
+// Every slow child and every kill delay here lasts at least 300 ms, so a synchronous wait freezes the loop
 // longer than this limit, while a slow machine alone stays under it. If a run still
 // exceeds it, find the cause: do not raise the limit.
 const MAX_LOOP_LAG_MS = 200;
@@ -238,7 +238,7 @@ setTimeout(() => {}, 60000);
     async: true,
     opPath: hangOp,
     timeoutMs: 800,
-    killGraceMs: 150,
+    killGraceMs: 300,
   });
   const ptyRes = await measureLoopLagDuring(() =>
     Promise.resolve(
@@ -267,7 +267,7 @@ wait
 `,
   );
   const tmuxDriver = localTmuxDriver({
-    runtime: createAsyncRelauncherRuntime(env, { timeoutMs: 300, killGraceMs: 150 }),
+    runtime: createAsyncRelauncherRuntime(env, { timeoutMs: 300, killGraceMs: 300 }),
   });
   const tmuxRes = await measureLoopLagDuring(() =>
     Promise.resolve(
@@ -300,7 +300,7 @@ wait
 `,
   );
   const nativeFallbackDriver = nativeBackchannelDriver({
-    runtime: createAsyncRelauncherRuntime(env, { timeoutMs: 300, killGraceMs: 150 }),
+    runtime: createAsyncRelauncherRuntime(env, { timeoutMs: 300, killGraceMs: 300 }),
   });
   const nativeRes = await measureLoopLagDuring(() =>
     Promise.resolve(
