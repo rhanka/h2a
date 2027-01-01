@@ -83,7 +83,7 @@
           "role": "manifest",
           "path": "registry/manifest.h2a.json",
           "mediaType": "application/json",
-          "sha256": "b22228b96abab33799a2bc1ba3cf000c821825b2a028be185c43e92db92efb89"
+          "sha256": "90e78a775ee44763cce1c93d4f39de0d45dc20013fc49beb3e0901f216bcfbe7"
         }
       ],
       "mcp": {
@@ -205,8 +205,7 @@
               "browser_close",
               "browser_console_messages",
               "browser_network_requests",
-              "browser_read_artifact",
-              "cluster_mesh_accounts"
+              "browser_read_artifact"
             ],
             "resources": [],
             "prompts": [],

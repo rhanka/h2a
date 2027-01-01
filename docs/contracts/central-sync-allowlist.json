@@ -39,15 +39,15 @@
       "count": 1,
       "reason": "central boot: creates the state directory 0700 before durable marker publication"
     },
-    "runtime/mcp/server.ts:488 checkProfileTrustPreflightSync": {
+    "runtime/mcp/server.ts:469 checkProfileTrustPreflightSync": {
       "count": 1,
       "reason": "h2a_run handler: synchronous trust preflight (policy + grant ledger reads); bounded sync on the handler path, targeted for async conversion by MR-23..MR-27b"
     },
-    "runtime/mcp/server.ts:601 tryGetProviderEvidenceSync": {
+    "runtime/mcp/server.ts:582 tryGetProviderEvidenceSync": {
       "count": 1,
       "reason": "session creation reads the provider-evidence module registered in memory (inject-ports); a field read, no I/O"
     },
-    "runtime/mcp/server.ts:607 tryGetProviderEvidenceSync": {
+    "runtime/mcp/server.ts:588 tryGetProviderEvidenceSync": {
       "count": 1,
       "reason": "session creation reads the provider-evidence module registered in memory (inject-ports); a field read, no I/O"
     },

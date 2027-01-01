@@ -2487,15 +2487,6 @@
           "handle"
         ]
       }
-    },
-    {
-      "name": "cluster_mesh_accounts",
-      "description": "Read local subscription usage for the workstation owner.",
-      "inputSchema": {
-        "type": "object",
-        "properties": {},
-        "additionalProperties": false
-      }
     }
   ],
   "resources": [],

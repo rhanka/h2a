@@ -3221,8 +3221,7 @@ export async function runRemoteAutoStart(args: readonly string[]): Promise<numbe
   try {
     // The text carries a one-time code: it goes to the owner terminal only.
     const request = { root, configDir, env, confirm, ...(clusterId !== undefined ? { clusterId } : {}) };
-    // `clusterId` is optional from cluster-mesh 0.60.0.
-    process.stdout.write(`${await enableRemoteAutoStart(request as Parameters<typeof enableRemoteAutoStart>[0])}\n`);
+    process.stdout.write(`${await enableRemoteAutoStart(request)}\n`);
   } catch (error) {
     // A refusal from cluster-mesh already names the command; anything else is a fatal error.
     const message = (error as Error).message;

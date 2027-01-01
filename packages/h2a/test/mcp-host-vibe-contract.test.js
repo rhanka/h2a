@@ -161,9 +161,7 @@ test("tool names: every tool carries h2a_/track_ except the documented UI-render
     const unprefixed = tools
       .map((tool) => tool.name)
       .filter((name) => !H2A_TOOL_NAME_PREFIXES.some((prefix) => name.startsWith(prefix)));
-    const undocumented = unprefixed.filter(
-      (name) => !isDocumentedUnprefixedToolName(name)
-    );
+    const undocumented = unprefixed.filter((name) => !isDocumentedUnprefixedToolName(name));
     assert.deepEqual(undocumented, [], "no unprefixed tool outside the documented exceptions");
     const uiRenderNames = createUiRenderModule().tools.listTools().map((tool) => tool.name);
     assert.deepEqual([...unprefixed].sort(), [...uiRenderNames, ...BROWSER_TOOL_NAMES].sort());
