@@ -9,7 +9,7 @@ Missing input means **Incomplete**. Request input, never validation.
   recommendation: 2 minutes, 400 words max.
 - [ ] **Self-contained:** representative scenario, behavior, affected people,
   constraints clear without links. Plain words; no opaque codes.
-- [ ] **Penalty rules R1–R7 & R6 intent**: Focus builder/publication only; selectable cards+answer line;
+- [ ] **Penalty rules R2–R7 & R6 intent**: Focus publication only; selectable cards+answer line;
   native tool recommended first; cards name repo/package; zones/cards carry `kicker`/`subtitle`/`body`;
   declare `sentropic:diagram-intent@1` with `purpose`; peer review checks `justification`;
   `engram:archi@2` for L3 (`>= 0.22.x`); other diagrams free of

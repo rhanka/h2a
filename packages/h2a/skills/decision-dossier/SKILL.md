@@ -1,9 +1,17 @@
 ---
 name: decision-dossier
-description: Author, validate, preview, publish and review Focus decision dossiers and informational reports using MCP tools only. Defers effort sizing to present-decision, imports Focus writing rules byte-for-byte, and hands decision recording to the single Track writer.
+description: No new owner dossier with Focus; use the Design System decision-dossier module. Manual for existing Focus decision dossiers and informational reports, using MCP tools only. Defers effort sizing to present-decision, imports Focus writing rules byte-for-byte, and hands decision recording to the single Track writer.
 ---
 
 # Decision Dossier
+
+## New dossiers
+
+**No new owner dossier with Focus.** The format is the decision-dossier module of Design System, not on npm yet: until then, ask the Design System session to build it.
+
+An architecture dossier opens on the current Sentropic governance map, folded and never redrawn, with the subject marked at its place.
+
+The rest of this manual applies to Focus documents that already exist.
 
 ## When
 
@@ -21,9 +29,9 @@ Do not duplicate `present-decision`'s owner-criteria table or self-audit here; f
 
 ## Owner penalty rules (MUST)
 
-The owner penalised the 05/12 deliveries and added strict rules on 05/12 and 06/12. Seven rules (R1–R7) apply to every dossier from now on. Each one is a delivery blocker; a violated rule means no dossier is delivered.
+The owner penalised the 05/12 deliveries and added strict rules on 05/12 and 06/12. R1 is retired; rules R2–R7 apply to every Focus dossier. Each one is a delivery blocker; a violated rule means no dossier is delivered.
 
-- **R1 — Focus builder only.** An owner dossier is never produced outside the Focus builder. If the builder refuses or is blocked, wait or fix the input (`h2a_focus_check` refusals, schema, scene). No hand-made HTML/SVG/Mermaid fallback, ever.
+- **R1 — Retired.** It imposed the Focus builder, which the owner abandoned for new dossiers (December 2026). See **New dossiers**.
 - **R2 — The owner must be able to answer.** The delivered version offers selectable option cards and a copyable answer line (`Réponse : D1 A · D2 B`). A script-free static export is for reading only and never replaces the interactive Focus version: deliver both, and say which one records nothing.
 - **R3 — Ask natively too.** Every question is also asked through the host's native question tool (for example `AskUserQuestion` in Claude Code), recommended option first and labelled as recommended, so the owner answers in one gesture; the answer is recorded in track.
 - **R4 — Zoom check before delivery.** Inspect every diagram zoomed at 412 px width as well as in the overview: zones contain their cards and no text is clipped. A narrow-view overflow or geometry diagnostic blocks delivery.
@@ -281,7 +289,7 @@ Use **MCP tools only** for every Focus, artifact, review, and coordination step.
 
 ### 2. Validate through the gate
 
-- **Never render outside this builder (R1).** A refusal or a blocked builder is answered by waiting or fixing the input, never by hand-made HTML, SVG or Mermaid.
+- **Never hand-render a Focus document.** A refusal or a blocked builder is answered by waiting or fixing the input, never by hand-made HTML, SVG or Mermaid.
 - Always call `h2a_focus_check` (`{ input }` or `{ input, previousManifest }` for a revision) before any preview or publication.
 - Fix every structured refusal at its reported field path and re-run `h2a_focus_check` until `ok: true`.
 - Never deduce document validity from HTML rendering alone, never drop evidence to bypass a refusal, and never fabricate or alter `ownerRequestQuote`.

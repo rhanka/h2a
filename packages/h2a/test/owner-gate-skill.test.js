@@ -133,7 +133,7 @@ test('conductor exception precedes reversible choices in using-harness and draft
     'no meaningful security, privacy, data-loss, frozen-contract or cross-owner impact',
     'When an owner preference is missing, decide alone (or keep it configurable), state the assumption within existing authorization, and ask for option confirmation if needed.',
     'Two moderate triggers also qualify; explain the concrete owner impact, not the trigger.',
-    '**R1** Focus builder only, never hand-made HTML/SVG/Mermaid;',
+    '**R1** retired;',
     '**R4** check every diagram at 412 px (overflow blocks delivery);',
     '**R6** architecture cards name repo/package;',
     '**R7** Zones/cards carry non-empty `kicker` and `subtitle`/`body`.'

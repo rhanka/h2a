@@ -71,10 +71,11 @@ Owner gates: read `assets/owner-gates.md`; record their outcome only from the re
 
 Analyst: run `assets/self-audit.md`, fix failures and re-check before handoff. Conductor: present the supplied dossier and follow up.
 
-**Default output: a bound-surface Focus artifact or standalone portable Focus HTML, never a claude.ai artifact.**
+**No new Focus dossier:** Design System's module.
+**Existing ones: bound-surface Focus artifact or standalone portable Focus HTML, never a claude.ai artifact.**
 Analyst: author the `DecisionDossierDocument` JSON with its ecosystem diagram. Validate it against the Focus gate. Deliver it through the decision-dossier workflow.
-Penalty rules R1–R7 bind every dossier (`decision-dossier` skill):
-**R1** Focus builder only, never hand-made HTML/SVG/Mermaid;
+Penalty rules R2–R7 bind it (`decision-dossier` skill):
+**R1** retired;
 **R2** selectable cards + copyable response line (static export reads only);
 **R3** ask natively too, recommended first;
 **R4** check every diagram at 412 px (overflow blocks delivery);

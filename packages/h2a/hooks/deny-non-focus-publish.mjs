@@ -97,6 +97,7 @@ if (refused) {
   }
   deny(
     "Blocked artifact publish: this page is not a Focus build. Decision dossiers and reports are published only from a Focus build " +
-    "(build with h2a_focus_build, see the decision-dossier skill); hand-written HTML is refused.",
+    "(for an existing Focus document, build with h2a_focus_build). No new owner dossier with Focus: see the decision-dossier skill. " +
+    "Hand-written HTML is refused.",
   );
 }
