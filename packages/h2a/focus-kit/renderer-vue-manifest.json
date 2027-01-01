@@ -13,7 +13,7 @@
     "evidence-download",
     "evidence-annexes"
   ],
-  "rendererVersion": "0.98.13-rc.34",
+  "rendererVersion": "0.98.13-rc.35",
   "validatorVersion": "0.6.2",
   "sources": {
     "vue/package.json": "77cbc9e4c0d65dc2f0b74b2623296cfc10b52d80e0963a2ceb7e34476a836477",
