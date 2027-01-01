@@ -2,18 +2,25 @@ name: Focus portable dossier
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, edited]
   push:
     branches: [main]
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  # Every run is isolated at entry; the edit gate decides coverage.
+  group: ${{ github.workflow }}-run-${{ github.run_id }}
+  cancel-in-progress: false
 
 permissions:
   contents: read
 
 jobs:
+  edit-gate:
+    uses: ./.github/workflows/pr-edit-gate.yml
+    permissions: {}
   portable-focus:
+    needs: edit-gate
+    if: needs.edit-gate.result == 'success' && needs.edit-gate.outputs.run == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
