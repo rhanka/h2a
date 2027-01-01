@@ -89,9 +89,10 @@ async function handshake(h) {
   // L3 adds seven ui-render tools to the core tools; the browser driver adds
   // eighteen, the subcontractor harness seven, remote-v6 row 14 h2a_remote_rc,
   // and operator-seat-grant (#1230) h2a_conductor_grant / h2a_conductor_revoke.
+  // cluster-mesh 0.58.0 serves cluster_mesh_accounts (read-only, behind an owner grant).
   const uiTools = ["list_components", "get_schema", "render", "render_BarChart",
     "render_BpmnCanvas", "render_DecisionDossier", "submit_intent"];
-  assert.equal(tools.length, 107);
+  assert.equal(tools.length, 108);
   assert.deepEqual(tools.filter(tool => uiTools.includes(tool.name)).map(tool => tool.name).sort(), uiTools.sort());
   assert.notEqual(parseToolJson(await callTool(h, "h2a_discover_instances", { limit: 5 }))?.code, "identity_pending");
 }
