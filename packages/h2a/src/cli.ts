@@ -463,6 +463,8 @@ export interface H2ACliStreams {
 
 /** Injectable only for embedders that need hermetic host-installation checks. */
 export interface H2ACliOptions {
+  /** Test seam: the owner terminal check of a confirmed `remote on`. */
+  ownerTerminal?: () => boolean;
   agentSwitch?: import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/agent-switch").SwitchDeps;
   readonly doctorHostInstallations?: (
     options: HostInstallationDoctorOptions
@@ -3153,6 +3155,11 @@ function readRemoteAutoStartSite(path: string): string {
   return record.clusterId;
 }
 
+/** `autostart` and a confirmed `on` are started by the owner at a local terminal. */
+function isOwnerTerminal(): boolean {
+  return !process.connected && !ownerTerminalRefusal({}) && evaluateInteractiveOwnerBareContext().allowed;
+}
+
 export async function runRemoteAutoStart(args: readonly string[]): Promise<number> {
   if (args.length === 1 && (args[0] === "--help" || args[0] === "-h")) {
     process.stdout.write(`${REMOTE_AUTOSTART_USAGE}\n${REMOTE_AUTOSTART_HELP}\n`);
@@ -3164,7 +3171,7 @@ export async function runRemoteAutoStart(args: readonly string[]): Promise<numbe
     process.stderr.write(`Usage: ${REMOTE_AUTOSTART_USAGE}\n`);
     return 1;
   }
-  if (process.connected || ownerTerminalRefusal({}) || !evaluateInteractiveOwnerBareContext().allowed) {
+  if (!isOwnerTerminal()) {
     process.stderr.write("h2a remote autostart: remote-terminal-required\n");
     return 1;
   }
@@ -3173,13 +3180,14 @@ export async function runRemoteAutoStart(args: readonly string[]): Promise<numbe
   const root = resolvePath(resolveRoot({}, process.cwd));
   const configDir = resolvePath(resolveNodeKeyDir({ env }));
   const { resolveEnrolmentRecordPath } = await import("@sentropic/cluster-mesh/workstation/enrolment-client");
-  let clusterId: string;
+  let clusterId: string | undefined;
   try {
     if (site !== undefined) {
       clusterId = readRemoteAutoStartSite(resolveEnrolmentRecordPath(configDir, site));
       if (clusterId !== site) throw new Error("remote-pairing-invalid");
     } else {
-      const records = readdirSync(configDir).filter((file) => /^enrolment-record(?:\..+)?\.json$/.test(file));
+      const records = (existsSync(configDir) ? readdirSync(configDir) : [])
+        .filter((file) => /^enrolment-record(?:\..+)?\.json$/.test(file));
       if (records.length > 1) {
         const sites: string[] = [];
         for (const file of records) {
@@ -3195,12 +3203,13 @@ export async function runRemoteAutoStart(args: readonly string[]): Promise<numbe
         process.stderr.write(`h2a remote autostart: remote-pairing-ambiguous.${names} Choose a saved site with ${REMOTE_AUTOSTART_COMMAND} --site <name>.\n`);
         return 1;
       }
-      if (records.length === 0 || !/^enrolment-record\.[a-f0-9]{16}\.json$/.test(records[0])) {
-        throw new Error("remote-pairing-unavailable");
+      // With no record at all, cluster-mesh writes it from the running agent.
+      if (records.length === 1) {
+        if (!/^enrolment-record\.[a-f0-9]{16}\.json$/.test(records[0])) throw new Error("remote-pairing-unavailable");
+        const path = join(configDir, records[0]);
+        clusterId = readRemoteAutoStartSite(path);
+        if (path !== resolveEnrolmentRecordPath(configDir, clusterId)) throw new Error("remote-pairing-invalid");
       }
-      const path = join(configDir, records[0]);
-      clusterId = readRemoteAutoStartSite(path);
-      if (path !== resolveEnrolmentRecordPath(configDir, clusterId)) throw new Error("remote-pairing-invalid");
     }
   } catch (error) {
     const message = (error as Error).message;
@@ -3210,7 +3219,10 @@ export async function runRemoteAutoStart(args: readonly string[]): Promise<numbe
   }
   const { enableRemoteAutoStart } = await import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/runner-worker");
   try {
-    process.stdout.write(`${await enableRemoteAutoStart({ root, configDir, clusterId, env, confirm })}\n`);
+    // The text carries a one-time code: it goes to the owner terminal only.
+    const request = { root, configDir, env, confirm, ...(clusterId !== undefined ? { clusterId } : {}) };
+    // `clusterId` is optional from cluster-mesh 0.60.0.
+    process.stdout.write(`${await enableRemoteAutoStart(request as Parameters<typeof enableRemoteAutoStart>[0])}\n`);
   } catch (error) {
     // A refusal from cluster-mesh already names the command; anything else is a fatal error.
     const message = (error as Error).message;
@@ -3261,6 +3273,8 @@ export async function runRemoteSessionVerb(
     readNativeInventory?: RemoteNativeInventoryReader;
     /** Test seam: the cluster-mesh verb. */
     runVerb?: typeof runRemoteControlVerbAsync;
+    /** Test seam: the owner terminal check of a confirmed `on`. */
+    ownerTerminal?: () => boolean;
   }
 ): Promise<number> {
   const tokens = argv.slice(2);
@@ -3312,6 +3326,12 @@ export async function runRemoteSessionVerb(
   }
   if (parseError !== undefined) {
     streams.stderr.write(`h2a remote ${verb}: ${parseError}\n`);
+    return 1;
+  }
+
+  // The preview (no `--confirm on`) changes nothing and stays available anywhere.
+  if (verb === "on" && confirm === "on" && !(options?.ownerTerminal ?? isOwnerTerminal)()) {
+    streams.stderr.write("h2a remote on: remote-terminal-required\n");
     return 1;
   }
 
@@ -9428,6 +9448,12 @@ export function runCli(
               ...(options?.env !== undefined ? { env: options.env } : {})
             });
             streams.stderr.write(`${disabled.ok ? "" : disabled.message}\n`);
+            return 1;
+          }
+          // Same order as the binary path: the owner terminal is checked before the cluster verb.
+          if (sub === "on" && parseError === undefined && parsedConfirm === "on" &&
+              !(options?.ownerTerminal ?? isOwnerTerminal)()) {
+            streams.stderr.write("h2a remote on: remote-terminal-required\n");
             return 1;
           }
           if (sub === "on") {

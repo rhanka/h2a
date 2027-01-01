@@ -17,7 +17,7 @@ async function fixture(t) {
   const options = {
     root, configDir: root, env: { H2A_REMOTE_CONTROL: "1", HOME: root }, session: sid,
     readNativeInventory: async () => ({ complete: true, sessions: [native] }),
-    confirm: "on", isInteractive: true, ackTimeoutMs: 0, askConversation: async () => "no-terminal"
+    confirm: "on", isInteractive: true, ownerTerminal: () => true, ackTimeoutMs: 0, askConversation: async () => "no-terminal"
   };
   enableRemoteControlServing(root);
   const catalogue = createCatalogueProjector({ ...options, readPresences: () => [] });

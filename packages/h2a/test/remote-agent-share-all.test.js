@@ -29,7 +29,7 @@ function tempRoot(t) {
   return root;
 }
 
-async function run(t, verb, args, result) {
+async function run(t, verb, args, result, owner = true) {
   const root = tempRoot(t);
   const env = { H2A_REMOTE_CONTROL: "1", HOME: root };
   const calls = [];
@@ -37,6 +37,7 @@ async function run(t, verb, args, result) {
   const code = await runRemoteSessionVerb(verb, ["remote", verb, ...args, "--root", root], {}, io.streams, {
     env,
     configDir: root,
+    ownerTerminal: () => owner,
     runVerb: async (...call) => {
       calls.push(call);
       return result;
@@ -44,6 +45,24 @@ async function run(t, verb, args, result) {
   });
   return { code, calls, out: io.out(), err: io.err(), base: { root, configDir: root, env } };
 }
+
+test("a confirmed on needs the owner terminal, the preview does not", async t => {
+  const done = { ok: true, message: "done" };
+  for (const args of [["--all", "--confirm", "on"], ["sid", "--confirm", "on"]]) {
+    const refused = await run(t, "on", args, done, false);
+    assert.equal(refused.code, 1);
+    assert.equal(refused.calls.length, 0);
+    assert.equal(refused.err, "h2a remote on: remote-terminal-required\n");
+  }
+  // The in-process dispatcher has the same check.
+  const root = tempRoot(t), io = capture();
+  assert.equal(await runCli(["remote", "on", "sid", "--confirm", "on", "--root", root], io.streams,
+    { env: { H2A_REMOTE_CONTROL: "1", HOME: root }, ownerTerminal: () => false }), 1);
+  assert.equal(io.err(), "h2a remote on: remote-terminal-required\n");
+  const preview = await run(t, "on", ["--all"], done, false);
+  assert.equal(preview.code, 0);
+  assert.equal(preview.calls.length, 1);
+});
 
 test("on --all --confirm on --live-chat calls the verb once, without a session", async t => {
   const r = await run(t, "on", ["--all", "--confirm", "on", "--live-chat"], { ok: true, verb: "on", all: true, message: SHARED });
