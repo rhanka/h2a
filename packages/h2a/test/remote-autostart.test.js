@@ -76,14 +76,20 @@ function ownerActivation(t) {
             'export * from ' + JSON.stringify(url + '?original') + '; ' +
             'export function enableRemoteAutoStart({ root, configDir, clusterId, env, confirm }) {' +
             'if (clusterId === "site-refused") throw new Error("h2a remote autostart: refused for an older agent"); ' +
-            'return JSON.stringify({ root, configDir, clusterId, confirm, liveEnv: env === process.env }); }' };
+            'return JSON.stringify({ root, configDir, clusterId, confirm, liveEnv: env === process.env }); }' +
+            'export function runRemoteServiceCli(args) { process.stdout.write(JSON.stringify(args)); ' +
+            'return Promise.resolve(args[0] === "run" ? 3 : 0); }' };
         }
         return next(url, context);
       }
     });
   `)}`;
   mkdirSync(configDir, { recursive: true, mode: 0o700 });
-  return { env, configDir, setting, activate: (...flags) => run([...AUTOSTART, ...flags], env, ["--import", preload]) };
+  return {
+    env, configDir, setting,
+    activate: (...flags) => run([...AUTOSTART, ...flags], env, ["--import", preload]),
+    service: (...words) => run(["remote", "service", ...words], env, ["--import", preload])
+  };
 }
 
 function saveSite(configDir, name) {
@@ -94,10 +100,10 @@ function saveSite(configDir, name) {
 
 test("autostart passes the only saved ceremony and absolute store paths to cluster-mesh", (t) => {
   const { env, configDir, activate } = ownerActivation(t);
+  // No saved record: cluster-mesh is asked to write it, with no cluster id.
   const missing = activate();
-  assert.equal(missing.status, 1);
-  assert.match(missing.stderr, /remote-pairing-unavailable/);
-  assert.equal(missing.stdout, "");
+  assert.equal(missing.status, 0, missing.stderr);
+  assert.deepEqual(JSON.parse(missing.stdout), { root: env.H2A_ROOT, configDir, confirm: "autostart", liveEnv: true });
 
   saveSite(configDir, "site-alpha");
   const result = activate();
@@ -110,6 +116,15 @@ test("autostart passes the only saved ceremony and absolute store paths to clust
   assert.equal(unknown.status, 1);
   assert.match(unknown.stderr, /remote-pairing-unavailable/);
   assert.equal(unknown.stdout, "");
+});
+
+test("remote service hands its words to cluster-mesh and keeps the exit code", (t) => {
+  const { service } = ownerActivation(t);
+  for (const [word, status] of [["run", 3], ["stop", 0], ["uninstall", 0]]) {
+    const result = service(word);
+    assert.equal(result.status, status, result.stderr);
+    assert.deepEqual(JSON.parse(result.stdout), [word]);
+  }
 });
 
 test("autostart shows a cluster-mesh refusal as is, without a fatal prefix", (t) => {

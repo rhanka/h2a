@@ -224,6 +224,16 @@ if (argv[0] === "__operator-break") {
     import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/runner-worker")
       .then(({ runRemoteAutoStartWorker }) => runRemoteAutoStartWorker(process.env, readOwnVersion()))
   );
+} else if (argv[0] === "remote" && argv[1] === "service") {
+  // cluster-mesh owns the words and the exit codes: 2 and 3 stop the systemd restarts.
+  runAsync(
+    "remote service",
+    import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/runner-worker").then((worker) =>
+      // Typed here until the pinned cluster-mesh exports it (0.60.0).
+      (worker as unknown as { runRemoteServiceCli(args: readonly string[]): Promise<number> })
+        .runRemoteServiceCli(argv.slice(2))
+    )
+  );
 } else if (argv[0] === "remote" && argv[1] === "autostart") {
   runAsync("remote autostart", runRemoteAutoStart(argv.slice(2)));
 } else if (argv[0] === "remote" && argv[1] === "__runner-worker") {

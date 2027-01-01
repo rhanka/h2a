@@ -3180,13 +3180,14 @@ export async function runRemoteAutoStart(args: readonly string[]): Promise<numbe
   const root = resolvePath(resolveRoot({}, process.cwd));
   const configDir = resolvePath(resolveNodeKeyDir({ env }));
   const { resolveEnrolmentRecordPath } = await import("@sentropic/cluster-mesh/workstation/enrolment-client");
-  let clusterId: string;
+  let clusterId: string | undefined;
   try {
     if (site !== undefined) {
       clusterId = readRemoteAutoStartSite(resolveEnrolmentRecordPath(configDir, site));
       if (clusterId !== site) throw new Error("remote-pairing-invalid");
     } else {
-      const records = readdirSync(configDir).filter((file) => /^enrolment-record(?:\..+)?\.json$/.test(file));
+      const records = (existsSync(configDir) ? readdirSync(configDir) : [])
+        .filter((file) => /^enrolment-record(?:\..+)?\.json$/.test(file));
       if (records.length > 1) {
         const sites: string[] = [];
         for (const file of records) {
@@ -3202,12 +3203,13 @@ export async function runRemoteAutoStart(args: readonly string[]): Promise<numbe
         process.stderr.write(`h2a remote autostart: remote-pairing-ambiguous.${names} Choose a saved site with ${REMOTE_AUTOSTART_COMMAND} --site <name>.\n`);
         return 1;
       }
-      if (records.length === 0 || !/^enrolment-record\.[a-f0-9]{16}\.json$/.test(records[0])) {
-        throw new Error("remote-pairing-unavailable");
+      // With no record at all, cluster-mesh writes it from the running agent.
+      if (records.length === 1) {
+        if (!/^enrolment-record\.[a-f0-9]{16}\.json$/.test(records[0])) throw new Error("remote-pairing-unavailable");
+        const path = join(configDir, records[0]);
+        clusterId = readRemoteAutoStartSite(path);
+        if (path !== resolveEnrolmentRecordPath(configDir, clusterId)) throw new Error("remote-pairing-invalid");
       }
-      const path = join(configDir, records[0]);
-      clusterId = readRemoteAutoStartSite(path);
-      if (path !== resolveEnrolmentRecordPath(configDir, clusterId)) throw new Error("remote-pairing-invalid");
     }
   } catch (error) {
     const message = (error as Error).message;
@@ -3217,7 +3219,10 @@ export async function runRemoteAutoStart(args: readonly string[]): Promise<numbe
   }
   const { enableRemoteAutoStart } = await import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/runner-worker");
   try {
-    process.stdout.write(`${await enableRemoteAutoStart({ root, configDir, clusterId, env, confirm })}\n`);
+    // The text carries a one-time code: it goes to the owner terminal only.
+    const request = { root, configDir, env, confirm, ...(clusterId !== undefined ? { clusterId } : {}) };
+    // `clusterId` is optional from cluster-mesh 0.60.0.
+    process.stdout.write(`${await enableRemoteAutoStart(request as Parameters<typeof enableRemoteAutoStart>[0])}\n`);
   } catch (error) {
     // A refusal from cluster-mesh already names the command; anything else is a fatal error.
     const message = (error as Error).message;
