@@ -463,6 +463,8 @@ export interface H2ACliStreams {
 
 /** Injectable only for embedders that need hermetic host-installation checks. */
 export interface H2ACliOptions {
+  /** Test seam: the owner terminal check of a confirmed `remote on`. */
+  ownerTerminal?: () => boolean;
   agentSwitch?: import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/agent-switch").SwitchDeps;
   readonly doctorHostInstallations?: (
     options: HostInstallationDoctorOptions
@@ -3153,6 +3155,11 @@ function readRemoteAutoStartSite(path: string): string {
   return record.clusterId;
 }
 
+/** `autostart` and a confirmed `on` are started by the owner at a local terminal. */
+function isOwnerTerminal(): boolean {
+  return !process.connected && !ownerTerminalRefusal({}) && evaluateInteractiveOwnerBareContext().allowed;
+}
+
 export async function runRemoteAutoStart(args: readonly string[]): Promise<number> {
   if (args.length === 1 && (args[0] === "--help" || args[0] === "-h")) {
     process.stdout.write(`${REMOTE_AUTOSTART_USAGE}\n${REMOTE_AUTOSTART_HELP}\n`);
@@ -3164,7 +3171,7 @@ export async function runRemoteAutoStart(args: readonly string[]): Promise<numbe
     process.stderr.write(`Usage: ${REMOTE_AUTOSTART_USAGE}\n`);
     return 1;
   }
-  if (process.connected || ownerTerminalRefusal({}) || !evaluateInteractiveOwnerBareContext().allowed) {
+  if (!isOwnerTerminal()) {
     process.stderr.write("h2a remote autostart: remote-terminal-required\n");
     return 1;
   }
@@ -3261,6 +3268,8 @@ export async function runRemoteSessionVerb(
     readNativeInventory?: RemoteNativeInventoryReader;
     /** Test seam: the cluster-mesh verb. */
     runVerb?: typeof runRemoteControlVerbAsync;
+    /** Test seam: the owner terminal check of a confirmed `on`. */
+    ownerTerminal?: () => boolean;
   }
 ): Promise<number> {
   const tokens = argv.slice(2);
@@ -3312,6 +3321,12 @@ export async function runRemoteSessionVerb(
   }
   if (parseError !== undefined) {
     streams.stderr.write(`h2a remote ${verb}: ${parseError}\n`);
+    return 1;
+  }
+
+  // The preview (no `--confirm on`) changes nothing and stays available anywhere.
+  if (verb === "on" && confirm === "on" && !(options?.ownerTerminal ?? isOwnerTerminal)()) {
+    streams.stderr.write("h2a remote on: remote-terminal-required\n");
     return 1;
   }
 
@@ -9471,6 +9486,10 @@ export function runCli(
           // cleanup acknowledgement. The binary already routes them through
           // `runRemoteSessionVerb`; the in-process dispatcher must do the same,
           // or it reports `async-required` instead of acting.
+          if (sub === "on" && parsedConfirm === "on" && !(options?.ownerTerminal ?? isOwnerTerminal)()) {
+            streams.stderr.write("h2a remote on: remote-terminal-required\n");
+            return 1;
+          }
           const result = await runRemoteControlVerbAsync(sub, {
             root: effectiveRoot,
             configDir: effectiveConfigDir,
