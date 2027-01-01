@@ -9450,6 +9450,12 @@ export function runCli(
             streams.stderr.write(`${disabled.ok ? "" : disabled.message}\n`);
             return 1;
           }
+          // Same order as the binary path: the owner terminal is checked before the cluster verb.
+          if (sub === "on" && parseError === undefined && parsedConfirm === "on" &&
+              !(options?.ownerTerminal ?? isOwnerTerminal)()) {
+            streams.stderr.write("h2a remote on: remote-terminal-required\n");
+            return 1;
+          }
           if (sub === "on") {
             const gatedCheck = runRemoteControlVerb("on", {
               root: effectiveRoot,
@@ -9491,10 +9497,6 @@ export function runCli(
           // cleanup acknowledgement. The binary already routes them through
           // `runRemoteSessionVerb`; the in-process dispatcher must do the same,
           // or it reports `async-required` instead of acting.
-          if (sub === "on" && parsedConfirm === "on" && !(options?.ownerTerminal ?? isOwnerTerminal)()) {
-            streams.stderr.write("h2a remote on: remote-terminal-required\n");
-            return 1;
-          }
           const result = await runRemoteControlVerbAsync(sub, {
             root: effectiveRoot,
             configDir: effectiveConfigDir,
