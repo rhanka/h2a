@@ -224,6 +224,16 @@ if (argv[0] === "__operator-break") {
     import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/runner-worker")
       .then(({ runRemoteAutoStartWorker }) => runRemoteAutoStartWorker(process.env, readOwnVersion()))
   );
+} else if (argv[0] === "remote" && argv[1] === "service" && !(argv.length === 3 && ["run", "stop", "uninstall"].includes(argv[2] as string))) {
+  // Anything else would reach the general help of cluster-mesh: refuse it here.
+  process.stderr.write("usage: h2a remote service run|stop|uninstall\n");
+  process.exitCode = 2;
+} else if (argv[0] === "remote" && argv[1] === "service") {
+  // cluster-mesh owns the exit codes: 2 and 3 stop the systemd restarts.
+  runAsync(
+    "remote service",
+    import("@sentropic/cluster-mesh/workstation/local/h2a/runtime/remote-agent/runner-worker").then(({ runRemoteServiceCli }) => runRemoteServiceCli(argv.slice(2)))
+  );
 } else if (argv[0] === "remote" && argv[1] === "autostart") {
   runAsync("remote autostart", runRemoteAutoStart(argv.slice(2)));
 } else if (argv[0] === "remote" && argv[1] === "__runner-worker") {

@@ -770,7 +770,7 @@ test('post-publish smoke waits for exact registry visibility, packument, and tar
 test("a held candidate never takes the next dist-tag", () => {
   const steps = job("publish").steps, base = (name) => JSON.parse(readFileSync(new URL(`../../${name}/package.json`, import.meta.url), "utf8")).version.split("-")[0];
   const bash = (script, value) => execFileSync("bash", ["-euo", "pipefail", "-c", script, "bash", value], { encoding: "utf8" });
-  for (const [version, tag] of [["0.98.13-rc.28", "next"], ["0.98.13-rc.29", "hold"], ["0.98.13-rc.30", "next"], ["0.98.13-rc.32", "next"], ["0.98.13-rc.33", "next"]]) {
+  for (const [version, tag] of [["0.98.13-rc.28", "next"], ["0.98.13-rc.29", "hold"], ["0.98.13-rc.30", "next"], ["0.98.13-rc.32", "next"], ["0.98.13-rc.33", "next"], ["0.98.13-rc.34", "next"]]) {
     assert.equal(candidateTag(version), tag, "the attestation reads the same tag");
     const packages = Object.entries(packageVersionsFor(version, base("focus"), base("cli")));
     assert.equal(packages.length, 6);

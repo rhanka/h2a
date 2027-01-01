@@ -256,13 +256,27 @@ function runCliAsync(args, env) {
   });
 }
 
+// The process lineage proofs of the owner terminal depend on where the tests run (an agent CLI or an
+// h2a session has agent ancestors). Only they are replaced; the TTY and variable checks stay real.
+const NO_AGENT_LINEAGE = `data:text/javascript,${encodeURIComponent(`
+  import { registerHooks } from "node:module";
+  registerHooks({
+    load(url, context, next) {
+      if (!url.endsWith("/dist/bin-routing.js")) return next(url, context);
+      return { format: "module", shortCircuit: true, source:
+        'export * from ' + JSON.stringify(url + '?original') + '; ' +
+        'export const evaluateInteractiveOwnerBareContext = () => ({ allowed: true });' };
+    }
+  });
+`)}`;
+
 async function runInRealPty(args, env) {
   const ptyMod = await import("node-pty");
   const spawnPty = ptyMod.spawn ?? ptyMod.default?.spawn;
   assert.equal(typeof spawnPty, "function", "node-pty must be available for real PTY test");
   return new Promise((resolvePromise, rejectPromise) => {
     let output = "";
-    const term = spawnPty(process.execPath, [H2A_BIN, ...args], {
+    const term = spawnPty(process.execPath, ["--import", NO_AGENT_LINEAGE, H2A_BIN, ...args], {
       name: "xterm-256color",
       cols: 120,
       rows: 30,

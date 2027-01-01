@@ -317,6 +317,17 @@
       "note": ".keyring-write.lock in the remote node key dir, outside the h2a store root"
     },
     {
+      "file": "runtime/remote-agent/phone.ts",
+      "roles": [
+        "remote-control"
+      ],
+      "primitives": [
+        "withLockSync"
+      ],
+      "domain": "other",
+      "note": "lock beside the Remote service state file (phone code and key), outside the h2a store root"
+    },
+    {
       "file": "runtime/remote-agent/share-allowlist.ts",
       "roles": [
         "remote-control"

@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { copyFileSync, cpSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { constants } from "node:os";
 import { delimiter, join } from "node:path";
 import { test } from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { createPrivateTestDirectory, nativeTestEnvironment } from "./helpers/native-isolation.js";
 import { runStp } from "../../h2a-runtime/src/stp.mjs";
 import cliManifest from "../../cli/package.json" with { type: "json" };
@@ -38,8 +38,6 @@ function fixture(overrides = {}) {
   const output = [], errors = [], sessions = [], imports = [];
   const deps = {
     version: cliManifest.version,
-    credential: () => true,
-    terminal: true,
     log: line => output.push(line),
     error: line => errors.push(line),
     session: request => { sessions.push(request); return 7; },
@@ -127,7 +125,7 @@ test("reserved commands pass arguments and exit codes through", async () => {
 
 test("reserved names never start a session when their handler fails or is unavailable", async () => {
   for (const [name] of reserved) {
-    const cli = fixture({ credential: () => assert.fail("session credential read") });
+    const cli = fixture();
     const status = await cli.run([name, "--fixture-unknown"]);
     assert.equal(status, 1, name);
     assert.match(cli.errors.join("\n"), new RegExp(name));
@@ -142,67 +140,40 @@ test("a broken installed delegate reports its import failure", async () => {
   assert.deepEqual(cli.sessions, []);
 });
 
-for (const [argv, request] of [
-  [["-c"], { mode: "continue" }],
-  [["-r"], { mode: "resume" }],
-  [["-r", "fixture-id"], { mode: "resume", id: "fixture-id" }],
-  [[], { mode: "new" }],
-]) {
-  test(`interactive dispatch for ${JSON.stringify(argv)}`, async () => {
+for (const argv of [[], ["-c"], ["-r"], ["-r", "fixture-id"], ["-p", "a question"], ["--conductor", "-c"], ["key"], ["models"], ["some words", "--help"]]) {
+  test(`the terminal agent receives ${JSON.stringify(argv)} unchanged`, async () => {
     const cli = fixture();
     assert.equal(await cli.run(argv), 7);
-    assert.deepEqual(cli.sessions, [request]);
+    assert.deepEqual(cli.sessions, [argv]);
     assert.deepEqual(cli.imports, []);
   });
 }
 
-test("bare invocation without credentials prints setup and help without loading delegates", async t => {
-  const fetch = t.mock.method(globalThis, "fetch", () => assert.fail("network request"));
-  const cli = fixture({ credential: () => false });
-  assert.equal(await cli.run([]), 0);
-  assert.match(cli.output.join("\n"), /credential[\s\S]*Usage:/i);
+function meshFixture(t, bin) {
+  const root = createPrivateTestDirectory("stp-terminal-");
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  writeFileSync(join(root, "package.json"), JSON.stringify({ name: "@sentropic/cluster-mesh", version: "9.9.9", type: "module", bin }));
+  writeFileSync(join(root, "index.js"), "");
+  writeFileSync(join(root, "agent.js"), `import { writeFileSync } from "node:fs";
+writeFileSync(new URL("argv.json", import.meta.url), JSON.stringify(process.argv.slice(2)));
+process.exit(7);\n`);
+  return { root, mesh: () => pathToFileURL(join(root, "index.js")).href };
+}
+
+test("the installed cluster-mesh-stp runs with the same arguments and its exit code comes back", async t => {
+  const { root, mesh } = meshFixture(t, { "cluster-mesh-stp": "./agent.js" });
+  const cli = fixture({ session: undefined, mesh });
+  assert.equal(await cli.run(["-r", "fixture-id"]), 7);
+  assert.deepEqual(JSON.parse(readFileSync(join(root, "argv.json"), "utf8")), ["-r", "fixture-id"]);
   assert.deepEqual(cli.errors, []);
-  assert.deepEqual(cli.sessions, []);
-  assert.deepEqual(cli.imports, []);
-  assert.equal(fetch.mock.callCount(), 0);
 });
 
-test("each explicit session request requires local credentials", async () => {
-  for (const argv of [["-c"], ["-r"], ["-r", "fixture-id"]]) {
-    const cli = fixture({ credential: () => false });
-    assert.equal(await cli.run(argv), 1);
-    assert.match(cli.errors.join("\n"), /credential/i);
-    assert.deepEqual(cli.sessions, []);
-    assert.deepEqual(cli.imports, []);
-  }
+test("a cluster-mesh without the terminal agent is reported with its version", async t => {
+  const { mesh } = meshFixture(t, {});
+  const cli = fixture({ session: undefined, mesh });
+  assert.equal(await cli.run([]), 1);
+  assert.match(cli.errors.join("\n"), /9\.9\.9 has no cluster-mesh-stp/);
 });
-
-test("configured bare invocation without a terminal explains the terminal requirement before help", async () => {
-  const cli = fixture({ terminal: false });
-  assert.equal(await cli.run([]), 0);
-  assert.match(cli.output.join("\n"), /interactive terminal is required[\s\S]*Usage:/i);
-  assert.deepEqual(cli.sessions, []);
-});
-
-test("each explicit session request requires a terminal", async () => {
-  for (const argv of [["-c"], ["-r"], ["-r", "fixture-id"]]) {
-    const cli = fixture({ terminal: false });
-    assert.equal(await cli.run(argv), 1);
-    assert.match(cli.errors.join("\n"), /terminal/i);
-    assert.deepEqual(cli.sessions, []);
-  }
-});
-
-test("unknown first arguments, including positional prompts, are syntax errors", async () => {
-  for (const first of ["some prompt", "--unknown", "", "-v"]) {
-    const cli = fixture({ credential: () => assert.fail("session credential read") });
-    assert.equal(await cli.run([first, "--help"]), 2);
-    assert.match(cli.errors.join("\n"), /syntax/i);
-    assert.deepEqual(cli.sessions, []);
-    assert.deepEqual(cli.imports, []);
-  }
-});
-
 
 function installedFixture(t, { version = h2aManifest.version, bin = "dist/bin.mjs", body = "", escape = false } = {}) {
   const root = createPrivateTestDirectory("stp-install-");

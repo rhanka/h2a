@@ -33,6 +33,24 @@ const KNOWN_DOORS = {
 };
 /** Modules that take node:sqlite without an import: the Antigravity transcript reader, read only. */
 const KNOWN_BUILTIN_READERS = ["packages/h2a-runtime/dist/native-terminal/agy-transcript.js"];
+/**
+ * cluster-mesh 0.61.0 only: its Remote runner imports the whole local CLI, which loads the memory host
+ * on demand. The runner itself loads no SQLite. This one import is not followed to the SQLite engine.
+ * A later version splits that module: remove the exception then.
+ */
+const ON_DEMAND_EXCEPTION = { version: "0.61.0", from: `${mesh}workstation/local/cli.js`, to: `${mesh}memory-host/cli.js` };
+
+const isExcepted = (file, { path, kind }) =>
+  file === ON_DEMAND_EXCEPTION.from && path === ON_DEMAND_EXCEPTION.to && kind === "dynamic-import";
+
+/** The files the entry points reach without the excepted import. */
+function reachedFiles(inputs, entryPoints) {
+  const seen = new Set(entryPoints);
+  for (const file of seen) {
+    for (const edge of inputs[file]?.imports ?? []) if (!isExcepted(file, edge)) seen.add(edge.path);
+  }
+  return seen;
+}
 
 async function importGraph(extra = "") {
   const entryPoints = globSync(["packages/{h2a,h2a-runtime,h2a-cli}/dist/**/*.js", `${local}**/*.js`], { cwd: repo })
@@ -59,17 +77,23 @@ async function importGraph(extra = "") {
     if (owned(target)) continue;
     for (const { file, kind } of importers.get(target) ?? []) if (owned(file)) doors.push({ file, kind, target });
   }
-  return { files: Object.keys(metafile.inputs), eager, doors };
+  return { files: Object.keys(metafile.inputs), eager, doors, inputs: metafile.inputs, entryPoints };
 }
 
 test("h2a reaches node:sqlite only through the named doors", async () => {
-  const { files, eager, doors } = await importGraph();
+  const { files, eager, doors, inputs, entryPoints } = await importGraph();
+  const { version } = JSON.parse(readFileSync(join(repo, "node_modules/@sentropic/cluster-mesh/package.json"), "utf8"));
+  assert.equal(version, ON_DEMAND_EXCEPTION.version, "the memory host exception is for one cluster-mesh version only: remove it");
+  assert.ok(inputs[ON_DEMAND_EXCEPTION.from]?.imports.some((edge) => isExcepted(ON_DEMAND_EXCEPTION.from, edge)),
+    "the memory host exception is no longer needed");
+  const reached = reachedFiles(inputs, entryPoints);
   assert.deepEqual(doors.filter(({ target }) => target !== barrel), [], "no h2a module may import a SQLite module directly");
   assert.deepEqual(Object.fromEntries(doors.map(({ file, kind }) => [file, kind]).sort()), KNOWN_DOORS);
   // A static import of a door would load node:sqlite in every command that uses the importer.
   assert.deepEqual([...eager].filter(owned).sort(),
     Object.keys(KNOWN_DOORS).filter((file) => KNOWN_DOORS[file] === "import-statement").sort());
-  assert.deepEqual(files.filter((file) => file.startsWith(`${mesh}session-archive/`) || file === `${mesh}engram-memory/sqlite.js`), [],
+  assert.deepEqual(files.filter((file) => file.startsWith(`${mesh}session-archive/`) ||
+    (file === `${mesh}engram-memory/sqlite.js` && reached.has(file))), [],
     "the session archive and the SQLite memory engine belong to the mesh service");
   assert.deepEqual(files.filter((file) => owned(file) && /getBuiltinModule\(\s*["'](?:node:)?sqlite["']/.test(readFileSync(join(repo, file), "utf8"))),
     KNOWN_BUILTIN_READERS);

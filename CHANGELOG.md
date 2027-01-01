@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- **stp:** `h2a stp` starts `cluster-mesh-stp`, the terminal agent of the installed cluster-mesh.
+- **Removed from `@sentropic/cli`:** `stp chat`, `stp -p TEXT` and the bare terminal chat.
+  Use `h2a stp` to talk, and `h2a stp -p "TEXT"` to ask once (`--prompt TEXT` becomes `-p TEXT`;
+  there is no `--model` option any more).
+- **remote:** `h2a remote service run|stop|uninstall`, and `remote autostart` works without a saved pairing record (needs cluster-mesh 0.61.0).
+- **remote:** a confirmed `h2a remote on` asks for the same terminal as `h2a remote autostart`. The preview of `on --all` is unchanged.
+
 - **resume (#784):** `h2a resume --replace` is intentionally and temporarily disabled: it fails before any kill or session creation ("Resume replacement is disabled for safety. Stop the intended session explicitly, then resume."). An explicit `--remote-control <name>` is honoured verbatim or rejected, never substituted. Supersedes #786.
 
 ## 0.98.7 — 2026-10-17
