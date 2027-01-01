@@ -23,7 +23,7 @@ function fixture(t) {
     XDG_RUNTIME_DIR: join(home, "run"),
     XDG_STATE_HOME: join(home, "state"),
   };
-  const setting = join(env.XDG_STATE_HOME, "sentropic", "mesh", "remote.json");
+  const setting = join(env.XDG_STATE_HOME, "sentropic", "remote", "remote.json");
   const configDir = join(env.XDG_CONFIG_HOME, "sentropic", "h2a");
   return { env, setting, configDir };
 }
