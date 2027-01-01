@@ -58,12 +58,12 @@ test("autostart refuses an agent even when stdin and stdout look like terminals"
   assert.equal(existsSync(setting), false);
 });
 
-function ownerActivation(t) {
+function ownerActivation(t, { terminal = true } = {}) {
   const { env, configDir, setting } = fixture(t);
   // Simulate the terminal context and capture activation without contacting the service.
   const preload = `data:text/javascript,${encodeURIComponent(`
     import { registerHooks } from "node:module";
-    for (const stream of [process.stdin, process.stdout]) Object.defineProperty(stream, "isTTY", { value: true });
+    if (${terminal}) for (const stream of [process.stdin, process.stdout]) Object.defineProperty(stream, "isTTY", { value: true });
     registerHooks({
       load(url, context, next) {
         if (url.endsWith("/dist/bin-routing.js")) {
@@ -78,7 +78,7 @@ function ownerActivation(t) {
             'if (clusterId === "site-refused") throw new Error("h2a remote autostart: refused for an older agent"); ' +
             'return JSON.stringify({ root, configDir, clusterId, confirm, liveEnv: env === process.env }); }' +
             'export function runRemoteServiceCli(args) { process.stdout.write(JSON.stringify(args)); ' +
-            'return Promise.resolve(args[0] === "run" ? 3 : 0); }' };
+            'return Promise.resolve({ run: 3, uninstall: 2 }[args[0]] ?? 0); }' };
         }
         return next(url, context);
       }
@@ -100,10 +100,13 @@ function saveSite(configDir, name) {
 
 test("autostart passes the only saved ceremony and absolute store paths to cluster-mesh", (t) => {
   const { env, configDir, activate } = ownerActivation(t);
-  // No saved record: cluster-mesh is asked to write it, with no cluster id.
+  // No saved record, then no directory at all: cluster-mesh is asked to write it, with no cluster id.
+  assert.equal(activate().status, 0);
+  rmSync(configDir, { recursive: true });
   const missing = activate();
   assert.equal(missing.status, 0, missing.stderr);
   assert.deepEqual(JSON.parse(missing.stdout), { root: env.H2A_ROOT, configDir, confirm: "autostart", liveEnv: true });
+  mkdirSync(configDir, { recursive: true, mode: 0o700 });
 
   saveSite(configDir, "site-alpha");
   const result = activate();
@@ -118,12 +121,12 @@ test("autostart passes the only saved ceremony and absolute store paths to clust
   assert.equal(unknown.stdout, "");
 });
 
-test("remote service hands its words to cluster-mesh and keeps the exit code", (t) => {
-  const { service } = ownerActivation(t);
-  for (const [word, status] of [["run", 3], ["stop", 0], ["uninstall", 0]]) {
-    const result = service(word);
+test("remote service hands its words to cluster-mesh and keeps the exit code, without a terminal", (t) => {
+  const { service } = ownerActivation(t, { terminal: false });
+  for (const [words, status] of [[["run"], 3], [["stop"], 0], [["uninstall"], 2], [["stop", "extra"], 0]]) {
+    const result = service(...words);
     assert.equal(result.status, status, result.stderr);
-    assert.deepEqual(JSON.parse(result.stdout), [word]);
+    assert.deepEqual(JSON.parse(result.stdout), words);
   }
 });
 

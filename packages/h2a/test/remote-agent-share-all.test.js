@@ -54,6 +54,11 @@ test("a confirmed on needs the owner terminal, the preview does not", async t =>
     assert.equal(refused.calls.length, 0);
     assert.equal(refused.err, "h2a remote on: remote-terminal-required\n");
   }
+  // The in-process dispatcher has the same check.
+  const root = tempRoot(t), io = capture();
+  assert.equal(await runCli(["remote", "on", "sid", "--confirm", "on", "--root", root], io.streams,
+    { env: { H2A_REMOTE_CONTROL: "1", HOME: root }, ownerTerminal: () => false }), 1);
+  assert.equal(io.err(), "h2a remote on: remote-terminal-required\n");
   const preview = await run(t, "on", ["--all"], done, false);
   assert.equal(preview.code, 0);
   assert.equal(preview.calls.length, 1);
