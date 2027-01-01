@@ -1,6 +1,6 @@
 ---
 name: decision-dossier
-description: No new owner dossier with Focus; use the Design System decision-dossier module. Manual for existing Focus decision dossiers and informational reports, using MCP tools only. Defers effort sizing to present-decision, imports Focus writing rules byte-for-byte, and hands decision recording to the single Track writer.
+description: No new owner decision dossier with Focus; use the Design System decision-dossier module. Manual for Focus informational reports and existing Focus decision dossiers, using MCP tools only. Defers effort sizing to present-decision, imports Focus writing rules byte-for-byte, and hands decision recording to the single Track writer.
 ---
 
 # Decision Dossier
@@ -11,7 +11,9 @@ description: No new owner dossier with Focus; use the Design System decision-dos
 
 An architecture dossier opens on the current Sentropic governance map, folded and never redrawn, with the subject marked at its place.
 
-The rest of this manual applies to Focus documents that already exist.
+The publication guard takes only Focus builds as claude.ai artifacts: never publish a new dossier that way.
+
+The rest of this manual applies to informational reports, new or existing, and to Focus decision dossiers that already exist.
 
 ## When
 

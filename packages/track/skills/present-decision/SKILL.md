@@ -73,7 +73,7 @@ Analyst: run `assets/self-audit.md`, fix failures and re-check before handoff. C
 
 **No new Focus dossier:** Design System's module.
 **Existing ones: bound-surface Focus artifact or standalone portable Focus HTML, never a claude.ai artifact.**
-Analyst: author the `DecisionDossierDocument` JSON with its ecosystem diagram. Validate it against the Focus gate. Deliver it through the decision-dossier workflow.
+Existing: author the `DecisionDossierDocument` JSON with its ecosystem diagram. Validate it against the Focus gate. Deliver it through the decision-dossier workflow.
 Penalty rules R2–R7 bind it (`decision-dossier` skill):
 **R1** retired;
 **R2** selectable cards + copyable response line (static export reads only);
