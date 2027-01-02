@@ -121,6 +121,23 @@ test("autostart passes the only saved ceremony and absolute store paths to clust
   assert.equal(unknown.stdout, "");
 });
 
+test("autostart leaves the record kept by cluster enroll to cluster-mesh, next to older per-site records", (t) => {
+  const { env, configDir, activate } = ownerActivation(t);
+  writeFileSync(resolveEnrolmentRecordPath(configDir, ""), JSON.stringify({ version: 1, clusterId: "site-new" }), { mode: 0o600 });
+  for (const older of [false, true]) {
+    if (older) saveSite(configDir, "site-old");
+    const result = activate();
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(JSON.parse(result.stdout), { root: env.H2A_ROOT, configDir, confirm: "autostart", liveEnv: true });
+  }
+  const named = activate("--site", "site-new");
+  assert.equal(named.status, 0, named.stderr);
+  assert.equal(JSON.parse(named.stdout).clusterId, "site-new");
+  const replaced = activate("--site", "site-old");
+  assert.equal(replaced.status, 1);
+  assert.match(replaced.stderr, /remote-pairing-invalid/);
+});
+
 test("remote service hands its words to cluster-mesh and keeps the exit code, without a terminal", (t) => {
   const { service } = ownerActivation(t, { terminal: false });
   for (const [words, status] of [[["run"], 3], [["stop"], 0], [["uninstall"], 2]]) {

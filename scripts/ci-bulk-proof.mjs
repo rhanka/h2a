@@ -7,13 +7,17 @@ import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { BULK_FILES, bulkContext, bulkInventory, verifyBulkEnvelope } from './bulk-ci-evidence.mjs';
+import { BULK_FILES, BULK_PARTS, bulkContext, bulkInventory, verifyBulkEnvelope, verifyBulkPartEnvelope } from './bulk-ci-evidence.mjs';
 import { verifySandboxConfinement } from './test-sandbox-contract.mjs';
 
 process.umask(0o022);
 const receipt = verifySandboxConfinement(process.env);
 const root = fileURLToPath(new URL('..', import.meta.url)), context = bulkContext(root);
 assert.equal(process.env.MH_L6_CASE, undefined, 'partial bulk selectors are forbidden');
+// The only selector is one of the two fixed halves; ci-bulk-merge.mjs then requires both.
+const args = process.argv.slice(2), part = args.length ? /^--part=([12])$/.exec(args[0])?.[1] : null;
+assert.ok(args.length <= 1 && part !== undefined, 'unknown bulk argument');
+const files = part ? BULK_PARTS[part] : BULK_FILES;
 const output = process.env.H2A_TEST_CI_BULK_OUTPUT;
 assert.ok(output && resolve(output).startsWith(join(root, 'tmp') + '/'));
 assert.ok(!fs.existsSync(output), 'stale bulk output refused');
@@ -81,7 +85,7 @@ try {
       `--test-reporter=${join(root, 'scripts/node-evidence-reporter.mjs')}`,
       '--test-reporter-destination=stdout',
       `--test-reporter-destination=${reportPath}`,
-      ...BULK_FILES,
+      ...files,
     ],
     { cwd: root, env, stdio: 'inherit' },
   );
@@ -98,10 +102,10 @@ try {
   clearTimeout(timer);
   assert.deepEqual(result, { code: 0, signal: null });
   assert.equal(rows().filter(alive).length, 0, 'bulk left owned processes alive');
-  assert.ok(rows().length >= BULK_FILES.length, 'all file processes must be observed');
+  assert.ok(rows().length >= files.length, 'all file processes must be observed');
   report = JSON.parse(fs.readFileSync(reportPath, 'utf8'));
   for (const row of report.testResults) {
-    assert.ok(BULK_FILES.some((file) => row.name === join(root, file)), 'foreign producer file');
+    assert.ok(files.some((file) => row.name === join(root, file)), 'foreign producer file');
     row.name = row.name.slice(root.length);
   }
 } finally {
@@ -139,11 +143,13 @@ assert.deepEqual(bulkContext(root), context, 'source changed during qualificatio
 const envelope = {
   schema: 1,
   context,
+  ...(part && { part }),
   report,
   exit: { ...result, survivingOwnedProcesses: 0 },
   cleanup: { privateStateRemoved: true, fixturesRemoved: true },
 };
-verifyBulkEnvelope(envelope, context, inventory);
+if (part) verifyBulkPartEnvelope(envelope, part, context, inventory);
+else verifyBulkEnvelope(envelope, context, inventory);
 fs.writeFileSync(join(output, 'proof.json.tmp'), JSON.stringify(envelope) + '\n', { flag: 'wx', mode: 0o600 });
 fs.renameSync(join(output, 'proof.json.tmp'), join(output, 'proof.json'));
 console.log('Bulk same-run acceptance proof sealed after successful cleanup: ' + join(output, 'proof.json'));

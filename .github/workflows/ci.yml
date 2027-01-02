@@ -276,7 +276,7 @@ jobs:
           overwrite: true
           retention-days: 7
 
-  bulk-qualification:
+  bulk-part:
     runs-on: ubuntu-24.04
     # 35 min admits a first-time throttled fixture population (zig 49 MB at
     # ~70 KB/s needs ~650 s, worst observed ~1300 s); steady-state cache hits
@@ -286,6 +286,7 @@ jobs:
       fail-fast: false
       matrix:
         node: ["22", "24"]
+        part: ["1", "2"]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -318,9 +319,54 @@ jobs:
           H2A_TOOLCHAIN_CACHE_DIR: ~/.cache-tmp/h2a-test/toolchain-cache
       - name: Verify bulk acceptance independently of the aggregate runner
         run: node scripts/test-sandbox.mjs -- node --import ./packages/h2a/test/helpers/native-isolation.js --test packages/h2a/test/bulk-ci-evidence.test.js
-      - name: Execute every bulk packaging and corpus case
-        run: node scripts/test-sandbox.mjs -- node scripts/ci-bulk-proof.mjs
+      - name: Execute this half of the bulk packaging and corpus cases
+        run: node scripts/test-sandbox.mjs -- node scripts/ci-bulk-proof.mjs --part=${{ matrix.part }}
         env:
+          H2A_TEST_CI_BULK_OUTPUT: ${{ github.workspace }}/tmp/bulk-export
+      - uses: actions/upload-artifact@v4
+        with:
+          # Stable across attempts, same rerun contract as the M17 proof.
+          name: bulk-part-${{ github.run_id }}-node${{ matrix.node }}-${{ matrix.part }}
+          path: tmp/bulk-export/proof.json
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+
+  # Assembles the two halves and verifies the whole: same job name and artifact the consumers require.
+  bulk-qualification:
+    needs: bulk-part
+    if: ${{ always() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ["22", "24"]
+    steps:
+      - name: Require both bulk halves
+        env:
+          BULK_PART_RESULT: ${{ needs.bulk-part.result }}
+        run: test "$BULK_PART_RESULT" = success
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node == '24' && env.PIN_NODE_24 || env.PIN_NODE_22 }}
+          cache: npm
+      - run: npm ci
+      - uses: actions/download-artifact@v4
+        with:
+          name: bulk-part-${{ github.run_id }}-node${{ matrix.node }}-1
+          path: tmp/bulk-parts/1
+      - uses: actions/download-artifact@v4
+        with:
+          name: bulk-part-${{ github.run_id }}-node${{ matrix.node }}-2
+          path: tmp/bulk-parts/2
+      - name: Seal the bulk proof from both halves
+        run: node scripts/ci-bulk-merge.mjs
+        env:
+          H2A_TEST_CI_BULK_PARTS: ${{ github.workspace }}/tmp/bulk-parts
           H2A_TEST_CI_BULK_OUTPUT: ${{ github.workspace }}/tmp/bulk-export
       - uses: actions/upload-artifact@v4
         with:

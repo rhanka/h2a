@@ -3182,10 +3182,12 @@ export async function runRemoteAutoStart(args: readonly string[]): Promise<numbe
   const { resolveEnrolmentRecordPath } = await import("@sentropic/cluster-mesh/workstation/enrolment-client");
   let clusterId: string | undefined;
   try {
+    // The record `cluster-mesh cluster enroll` keeps has no site in its name; cluster-mesh reads it first.
+    const activeRecord = resolveEnrolmentRecordPath(configDir, "");
     if (site !== undefined) {
-      clusterId = readRemoteAutoStartSite(resolveEnrolmentRecordPath(configDir, site));
+      clusterId = readRemoteAutoStartSite(existsSync(activeRecord) ? activeRecord : resolveEnrolmentRecordPath(configDir, site));
       if (clusterId !== site) throw new Error("remote-pairing-invalid");
-    } else {
+    } else if (!existsSync(activeRecord)) {
       const records = (existsSync(configDir) ? readdirSync(configDir) : [])
         .filter((file) => /^enrolment-record(?:\..+)?\.json$/.test(file));
       if (records.length > 1) {
