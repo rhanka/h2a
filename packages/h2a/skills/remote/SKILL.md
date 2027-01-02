@@ -25,7 +25,7 @@ Enrolling, starting or switching the agent on, and revoking the node key, are te
 - `h2a remote on --all --confirm on --live-chat` — share every running session after one prompt; without `--live-chat`, terminals only. You may print this line for the owner; never answer the prompt.
 - `h2a remote revoke --confirm revoke` — revoke the node key on the site, then delete it locally.
 
-Each of those needs an interactive terminal and the typed `--confirm <verb>` word. Site-side approval is the human boundary.
+Each of those needs an interactive terminal, and each `h2a remote` one the typed `--confirm <verb>` word. Site-side approval is the human boundary.
 
 ## When to use this
 
