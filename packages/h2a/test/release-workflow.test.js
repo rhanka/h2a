@@ -772,7 +772,9 @@ test("a held candidate never takes the next dist-tag", () => {
   const bash = (script, value) => execFileSync("bash", ["-euo", "pipefail", "-c", script, "bash", value], { encoding: "utf8" });
   for (const [version, tag] of [["0.98.13-rc.28", "next"], ["0.98.13-rc.29", "hold"], ["0.98.13-rc.30", "next"], ["0.98.13-rc.32", "next"], ["0.98.13-rc.33", "next"], ["0.98.13-rc.34", "next"], ["0.98.13-rc.35", "next"], ["0.98.13-rc.36", "next"]]) {
     assert.equal(candidateTag(version), tag, "the attestation reads the same tag");
-    const packages = Object.entries(packageVersionsFor(version, base("focus"), base("cli")));
+    // The held candidate keeps the focus train it was published with.
+    const focus = version === "0.98.13-rc.29" ? "0.6.2" : base("focus");
+    const packages = Object.entries(packageVersionsFor(version, focus, base("cli")));
     assert.equal(packages.length, 6);
     for (const [name, packageVersion] of packages) {
       const run = String(steps.find((step) => step.name?.startsWith(`Publish ${name} `)).run);
