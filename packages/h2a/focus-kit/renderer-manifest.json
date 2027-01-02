@@ -16,7 +16,7 @@
   "validatorVersion": "0.6.2",
   "sources": {
     "package.json": "d2610e5f91da4df30df0984bd7b4544f1b0e27eb261af768c55a06f01123a44e",
-    "package-lock.json": "20ba4fb8a33bbb0fa4d724cb52e8e1dfae7edbd3996a2152e3037b7196703c16",
+    "package-lock.json": "0000e4e4f0540c02e0adebea44e2b267568ee3283f677ee6a49859f3e0017926",
     "dossier.template.json": "28469eaecf74d7ba58c372f3ff140f5e8b5386ad62705330a4faaf8501dd3719",
     "ecosystem.json": "f28ebf603131cbb0388dfb04f09db4991110af5e40c18873056aad9bd974f2df",
     "dossier.evidence.template.json": "bda30e862c176f1dfec7f56947248545bdb2bf258e10dbc8e5a0ff1be35dc282",

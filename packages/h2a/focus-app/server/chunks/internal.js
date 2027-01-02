@@ -1999,7 +1999,7 @@ function redirect_response(status, location) {
 * @param {Response} response
 */
 function with_version_header(response) {
-	response.headers.set("x-sveltekit-version", "h2a-focus-79b3be621ff00603");
+	response.headers.set("x-sveltekit-version", "h2a-focus-79ae9242758edffd");
 	return response;
 }
 /**
