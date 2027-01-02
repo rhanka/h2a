@@ -568,7 +568,7 @@ function assertC1aEventContract(source) {
   const pushGraph = scheduledGraph(workflow, pushMain);
   assert.equal(pushGraph.triggered, true);
   assert.deepEqual(pushGraph.jobs, EXPECTED_ALL_JOBS.filter((id) => id !== 'prod-lines'));
-  assert.equal(pushGraph.legs, 18);
+  assert.equal(pushGraph.legs, 22);
   assert.deepEqual([...pushGraph.names].sort(), EXPECTED_FULL_CONTEXTS.filter((n) => n !== 'prod-lines').sort());
   assert.equal(evaluateWorkflowField(workflow.concurrency.group, { github: pushMain }), 'ci-run-50439629726');
   assert.equal(evaluateWorkflowField(workflow.concurrency['cancel-in-progress'], { github: pushMain }), false);
