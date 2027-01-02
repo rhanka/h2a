@@ -193,7 +193,15 @@ jobs:
           name: bulk-part-${{ github.run_id }}-node${{ matrix.node }}-2
           path: tmp/bulk-parts/2
       - name: Seal the bulk proof from both halves
-        run: node scripts/ci-bulk-merge.mjs
+        # A backfill runs this workflow on an older tag tree: without the assembly script,
+        # each leg there ran the whole set, so its whole proof is kept for that tree's verifier.
+        run: |
+          if [ -f scripts/ci-bulk-merge.mjs ]; then
+            node scripts/ci-bulk-merge.mjs
+          else
+            mkdir -p tmp/bulk-export
+            cp tmp/bulk-parts/1/proof.json tmp/bulk-export/proof.json
+          fi
         env:
           H2A_TEST_CI_BULK_PARTS: ${{ github.workspace }}/tmp/bulk-parts
           H2A_TEST_CI_BULK_OUTPUT: ${{ github.workspace }}/tmp/bulk-export

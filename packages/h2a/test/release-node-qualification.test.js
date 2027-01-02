@@ -16,9 +16,10 @@
  * graph, the release.yml job that calls it, and the verify imports.
  */
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { execFileSync, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import YAML from "yaml";
@@ -170,7 +171,7 @@ test("node-qualification.yml reuses the ci producer graph at the gated release S
   assert.equal(merge.steps.find((step) => step.uses === "actions/checkout@v4").with.ref, sha);
   assert.equal(merge.steps.find((step) => String(step.uses ?? "").startsWith("actions/setup-node")).with["node-version"],
     "${{ matrix.node == '24' && inputs.pin-node-24 || inputs.pin-node-22 }}");
-  assert.ok(merge.steps.some((step) => step.run === "node scripts/ci-bulk-merge.mjs"));
+  assert.ok(merge.steps.some((step) => step.name === "Seal the bulk proof from both halves"));
   const shard = wf.jobs["node-shard"];
   assert.deepEqual(shard.needs, ["m17-qualification", "bulk-qualification"]);
   assert.equal(shard.if, "${{ always() }}",
@@ -358,4 +359,25 @@ test("release proof provenance rejects patch-level Node drift between producer a
     () => verifyProofContext({ ...bulk, node: "v22.23.4" }, { ...bulk, node: "v22.23.5" }, "bulk proof provenance/source inputs differ"),
     /bulk proof provenance\/source inputs differ/,
   );
+});
+
+test("the bulk seal step assembles a split tree and keeps the whole proof of an older backfilled tree", () => {
+  const seal = readWorkflow("node-qualification.yml").jobs["bulk-qualification"].steps
+    .find((step) => step.name === "Seal the bulk proof from both halves").run;
+  const root = mkdtempSync(join(tmpdir(), "bulk-seal-"));
+  const run = () => spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", seal], { cwd: root, encoding: "utf8" });
+  const sealed = join(root, "tmp/bulk-export/proof.json");
+  try {
+    mkdirSync(join(root, "tmp/bulk-parts/1"), { recursive: true });
+    writeFileSync(join(root, "tmp/bulk-parts/1/proof.json"), "whole proof of the older tree\n");
+    assert.equal(run().status, 0);
+    assert.equal(readFileSync(sealed, "utf8"), "whole proof of the older tree\n");
+    rmSync(join(root, "tmp/bulk-export"), { recursive: true });
+    mkdirSync(join(root, "scripts"));
+    writeFileSync(join(root, "scripts/ci-bulk-merge.mjs"), "process.exit(3);\n");
+    assert.equal(run().status, 3, "a split tree must assemble both halves, never copy one");
+    assert.equal(existsSync(sealed), false);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
