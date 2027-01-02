@@ -563,7 +563,7 @@ function assertC1aEventContract(source) {
     assert.equal(graph.legs, 0);
   }
 
-  // Push to main: full 18-leg push graph (prod-lines skipped), isolated run-ID group, no cancellation.
+  // Push to main: full 22-leg push graph (prod-lines skipped), isolated run-ID group, no cancellation.
   const pushMain = makePushContext({ refName: 'main', sha: SHA_PUSH, runId: '50439629726' });
   const pushGraph = scheduledGraph(workflow, pushMain);
   assert.equal(pushGraph.triggered, true);
