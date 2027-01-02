@@ -3,11 +3,11 @@ import fs from 'node:fs';
 import { createHash } from 'node:crypto';
 import { join, resolve } from 'node:path';
 import { m17Context, verifyProofContext } from './m17-ci-evidence.mjs';
-import { BULK_FILES } from './bulk-test-files.mjs';
+import { BULK_FILES, BULK_PARTS } from './bulk-test-files.mjs';
 import { verifyExecutionReport } from './test-execution-evidence.mjs';
 import { declaredTests } from './test-inventory.mjs';
 
-export { BULK_FILES };
+export { BULK_FILES, BULK_PARTS };
 export function bulkInventory(root) {
   const inventory = JSON.parse(fs.readFileSync(join(root, 'scripts/bulk-test-inventory.json'), 'utf8'));
   assert.deepEqual(Object.keys(inventory).sort(), [...BULK_FILES].sort());
@@ -23,15 +23,16 @@ export function bulkInventory(root) {
 export function bulkContext(root, env = process.env) {
   const context = m17Context(root, env);
   const files = [...BULK_FILES, 'scripts/bulk-test-files.mjs', 'scripts/bulk-test-inventory.json',
-    'scripts/bulk-ci-evidence.mjs', 'scripts/ci-bulk-proof.mjs', 'scripts/run-node-tests.mjs',
+    'scripts/bulk-ci-evidence.mjs', 'scripts/ci-bulk-proof.mjs', 'scripts/ci-bulk-merge.mjs', 'scripts/run-node-tests.mjs',
     'scripts/prepare-mh-test-fixtures.mjs', 'scripts/test-inventory.mjs', 'scripts/ci-owned-process.mjs',
     'packages/h2a/test/helpers/native-isolation.js', '.github/workflows/ci.yml',
     'packages/h2a/test/bulk-ci-evidence.test.js'];
   return { ...context, inputs: { ...context.inputs, ...Object.fromEntries(files.map(file =>
     [file, createHash('sha256').update(fs.readFileSync(join(root, file))).digest('hex')])) } };
 }
-export function verifyBulkEnvelope(envelope, expected, inventory) {
-  assert.deepEqual(Object.keys(envelope).sort(), ['schema', 'context', 'report', 'exit', 'cleanup'].sort());
+const ENVELOPE = ['schema', 'context', 'report', 'exit', 'cleanup'];
+// One sealed run of a fixed file list: all of BULK_FILES, or one of its halves.
+function verifyRun(envelope, expected, inventory, files) {
   assert.equal(envelope.schema, 1);
   verifyProofContext(envelope.context, expected, 'bulk proof provenance/source inputs differ');
   assert.deepEqual(envelope.exit, { code: 0, signal: null, survivingOwnedProcesses: 0 });
@@ -39,11 +40,41 @@ export function verifyBulkEnvelope(envelope, expected, inventory) {
   assert.deepEqual(Object.keys(inventory).sort(), [...BULK_FILES].sort());
   const report = envelope.report;
   assert.equal(report.success, true);
-  assert.deepEqual(report.testResults.map(r => r.name).sort(), [...BULK_FILES].sort(), 'exact relative bulk identities required');
+  assert.deepEqual(report.testResults.map(r => r.name).sort(), [...files].sort(), 'exact relative bulk identities required');
   for (const row of report.testResults) assert.deepEqual(row.assertionResults.map(a => a.fullName).sort(),
     [...inventory[row.name]].sort(), `complete bulk case identities required: ${row.name}`);
-  assert.deepEqual(verifyExecutionReport(report, BULK_FILES, { requiredTests: inventory }), []);
+  const requiredTests = Object.fromEntries(files.map(file => [file, inventory[file]]));
+  assert.deepEqual(verifyExecutionReport(report, files, { requiredTests }), []);
   return report;
+}
+export function verifyBulkEnvelope(envelope, expected, inventory) {
+  assert.deepEqual(Object.keys(envelope).sort(), [...ENVELOPE].sort());
+  return verifyRun(envelope, expected, inventory, BULK_FILES);
+}
+export function verifyBulkPartEnvelope(envelope, part, expected, inventory) {
+  assert.ok(Object.hasOwn(BULK_PARTS, part), 'unknown bulk half');
+  assert.deepEqual(Object.keys(envelope).sort(), [...ENVELOPE, 'part'].sort());
+  assert.equal(envelope.part, part, 'bulk half identity differs');
+  return verifyRun(envelope, expected, inventory, BULK_PARTS[part]);
+}
+/** The one proof the consumers import: both halves verified, then the whole verified as before. */
+export function mergeBulkParts(parts, expected, inventory) {
+  assert.deepEqual(Object.keys(parts).sort(), Object.keys(BULK_PARTS).sort(), 'both bulk halves are required');
+  const reports = Object.keys(BULK_PARTS).map(part => verifyBulkPartEnvelope(parts[part], part, expected, inventory));
+  const rows = reports.flatMap(report => report.testResults);
+  assert.equal(rows.length, BULK_FILES.length, 'bulk halves overlap or leave a hole');
+  const sum = key => reports.reduce((total, report) => total + report[key], 0);
+  const envelope = {
+    schema: 1,
+    context: expected,
+    report: { success: true, numTotalTests: sum('numTotalTests'), numPassedTests: sum('numPassedTests'),
+      numFailedTests: sum('numFailedTests'), numPendingTests: sum('numPendingTests'), numTodoTests: sum('numTodoTests'),
+      testResults: BULK_FILES.map(file => rows.find(row => row.name === file)) },
+    exit: { code: 0, signal: null, survivingOwnedProcesses: 0 },
+    cleanup: { privateStateRemoved: true, fixturesRemoved: true },
+  };
+  verifyBulkEnvelope(envelope, expected, inventory);
+  return envelope;
 }
 export function bulkPartition(files, envelope, context, root, inventory) {
   const full = files.map(file => resolve(root, file));

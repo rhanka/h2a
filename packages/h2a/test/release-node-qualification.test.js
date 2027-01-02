@@ -16,9 +16,10 @@
  * graph, the release.yml job that calls it, and the verify imports.
  */
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
-import { dirname, resolve } from "node:path";
+import { execFileSync, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import YAML from "yaml";
@@ -129,7 +130,7 @@ test("node-qualification.yml reuses the ci producer graph at the gated release S
   const sha = "${{ inputs.release-sha }}";
   for (const [id, timeout, extra] of [
     ["m17-qualification", 25, "m17"],
-    ["bulk-qualification", 35, "bulk"], // 0.98.11 lane: throttled first fixture population
+    ["bulk-part", 35, "bulk"], // 0.98.11 lane: throttled first fixture population
     ["node-shard", 20, "shard"],
   ]) {
     const job = wf.jobs[id];
@@ -155,12 +156,22 @@ test("node-qualification.yml reuses the ci producer graph at the gated release S
   assert.equal(m17.steps.find((step) => step.name === "Remove the private M17 data volume").if,
     "${{ always() && env.H2A_TEST_M17_TMPDIR != '' }}",
     "the M17 volume cleanup must stay unconditional-always; a success()-gated cleanup leaks the volume on red runs");
-  const bulk = wf.jobs["bulk-qualification"];
+  const bulk = wf.jobs["bulk-part"];
   assert.equal(bulk.needs, undefined);
   assert.ok(bulk.steps.some((step) => step.run === "node scripts/test-sandbox.mjs --prepare-ci"));
-  assert.ok(bulk.steps.some((step) => step.run === "node scripts/test-sandbox.mjs -- node scripts/ci-bulk-proof.mjs"));
+  assert.deepEqual(bulk.strategy.matrix.part, ["1", "2"]);
+  assert.ok(bulk.steps.some((step) => step.run === "node scripts/test-sandbox.mjs -- node scripts/ci-bulk-proof.mjs --part=${{ matrix.part }}"));
   assert.equal(bulk.steps.find((step) => String(step.run ?? "").includes("node scripts/ci-bulk-proof.mjs")).env.H2A_TEST_CI_BULK_OUTPUT,
     "${{ github.workspace }}/tmp/bulk-export");
+  const merge = wf.jobs["bulk-qualification"];
+  assert.equal(merge.needs, "bulk-part");
+  assert.equal(merge.if, "${{ always() }}");
+  assert.deepEqual(merge.strategy.matrix.node, ["22", "24"]);
+  assert.equal(merge.env.H2A_TEST_EXPECTED_SHA, sha, "the assembly must bind the gated release SHA");
+  assert.equal(merge.steps.find((step) => step.uses === "actions/checkout@v4").with.ref, sha);
+  assert.equal(merge.steps.find((step) => String(step.uses ?? "").startsWith("actions/setup-node")).with["node-version"],
+    "${{ matrix.node == '24' && inputs.pin-node-24 || inputs.pin-node-22 }}");
+  assert.ok(merge.steps.some((step) => step.name === "Seal the bulk proof from both halves"));
   const shard = wf.jobs["node-shard"];
   assert.deepEqual(shard.needs, ["m17-qualification", "bulk-qualification"]);
   assert.equal(shard.if, "${{ always() }}",
@@ -348,4 +359,25 @@ test("release proof provenance rejects patch-level Node drift between producer a
     () => verifyProofContext({ ...bulk, node: "v22.23.4" }, { ...bulk, node: "v22.23.5" }, "bulk proof provenance/source inputs differ"),
     /bulk proof provenance\/source inputs differ/,
   );
+});
+
+test("the bulk seal step assembles a split tree and keeps the whole proof of an older backfilled tree", () => {
+  const seal = readWorkflow("node-qualification.yml").jobs["bulk-qualification"].steps
+    .find((step) => step.name === "Seal the bulk proof from both halves").run;
+  const root = mkdtempSync(join(tmpdir(), "bulk-seal-"));
+  const run = () => spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", seal], { cwd: root, encoding: "utf8" });
+  const sealed = join(root, "tmp/bulk-export/proof.json");
+  try {
+    mkdirSync(join(root, "tmp/bulk-parts/1"), { recursive: true });
+    writeFileSync(join(root, "tmp/bulk-parts/1/proof.json"), "whole proof of the older tree\n");
+    assert.equal(run().status, 0);
+    assert.equal(readFileSync(sealed, "utf8"), "whole proof of the older tree\n");
+    rmSync(join(root, "tmp/bulk-export"), { recursive: true });
+    mkdirSync(join(root, "scripts"));
+    writeFileSync(join(root, "scripts/ci-bulk-merge.mjs"), "process.exit(3);\n");
+    assert.equal(run().status, 3, "a split tree must assemble both halves, never copy one");
+    assert.equal(existsSync(sealed), false);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });

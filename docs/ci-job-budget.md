@@ -214,3 +214,14 @@ lock content pays the download, so `bulk-qualification` (ci.yml and
 node-qualification.yml, the first fixture consumers in each workflow) moves
 25m to 35m with the fixture spawn caps at 1800 s; shard, trust-root and M17
 budgets are unchanged (shards restore the bulk-saved cache).
+
+## Bulk halves (rc.36 release)
+
+On the rc.36 release, `bulk-qualification (22)` hit the 1200 s runner backstop
+(1308 s) and passed on rerun in 756 s; `bulk-qualification (24)` took 1122 s.
+The nine bulk files now run as two fixed halves (`BULK_PARTS` in
+`scripts/bulk-test-files.mjs`) in `bulk-part (node, half)`, now the first
+fixture consumer, with the same 35-minute job budget and the same 1200 s
+backstop per half. `bulk-qualification (node)` keeps its name and its
+artifact: it requires both halves, verifies each one, then seals one proof
+that passes the unchanged check of all nine files and all 76 case identities.

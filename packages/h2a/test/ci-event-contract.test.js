@@ -4,7 +4,7 @@
 // C1b fallback (DESIGN-r2 §1): hosted evidence on PR #1180 showed that job-level
 // metadata suppression leaves a green PR BLOCKED (a no-edit control PR went CLEAN),
 // and that a skipped job publishes its raw unevaluated `name:` expression. So a
-// title/body-only edit keeps C1a's full CI, with the exact 19 contexts, in its
+// title/body-only edit keeps C1a's full CI, with the exact 23 contexts, in its
 // separate run-ID group.
 // r4 (DESIGN-r4-amendment.md, supersession): every PR run, not only a metadata edit, is
 // isolated at workflow entry in its own run-ID group with cancellation off and no job
@@ -29,19 +29,21 @@ const EXPECTED_ALL_JOBS = [
   'prod-lines',
   'host-oracle',
   'm17-qualification',
+  'bulk-part',
   'bulk-qualification',
   'node-shard',
   'build-and-test',
   'npm-test-trust-root',
 ];
 
-// The 19 PR check contexts; the matrix labels are part of the required names.
+// The 23 PR check contexts; the matrix labels are part of the required names.
 const EXPECTED_FULL_CONTEXTS = [
   'security-debt',
   'zero-python',
   'prod-lines',
   'host-oracle',
   'm17-qualification (22)', 'm17-qualification (24)',
+  ...['22', '24'].flatMap((node) => [1, 2].map((part) => `bulk-part (${node}, ${part})`)),
   'bulk-qualification (22)', 'bulk-qualification (24)',
   ...['22', '24'].flatMap((node) => [0, 1, 2, 3].map((shard) => `node-shard (${node}, ${shard})`)),
   'build-and-test (ubuntu-latest, 22)', 'build-and-test (ubuntu-latest, 24)',
@@ -436,8 +438,8 @@ function assertC1aEventContract(source) {
   for (const [label, github] of qualifyingPrCases) {
     const graph = scheduledGraph(workflow, github);
     assert.equal(graph.triggered, true, `${label}: must trigger ci.yml`);
-    assert.deepEqual(graph.jobs, EXPECTED_ALL_JOBS, `${label}: must schedule all 9 PR jobs`);
-    assert.equal(graph.legs, 19, `${label}: must schedule all 19 PR legs`);
+    assert.deepEqual(graph.jobs, EXPECTED_ALL_JOBS, `${label}: must schedule all 10 PR jobs`);
+    assert.equal(graph.legs, 23, `${label}: must schedule all 23 PR legs`);
     assert.deepEqual([...graph.names].sort(), [...EXPECTED_FULL_CONTEXTS].sort(),
       `${label}: FULL legs must resolve to the exact existing check contexts`);
 
@@ -469,7 +471,7 @@ function assertC1aEventContract(source) {
   ];
   const sameHeadGroups = sameHead.map((github) => {
     assert.equal(github.event.pull_request.head.sha, SHA_H1);
-    assert.equal(scheduledGraph(workflow, github).legs, 19, 'same-head event: C1b fallback keeps C1a full CI');
+    assert.equal(scheduledGraph(workflow, github).legs, 23, 'same-head event: C1b fallback keeps C1a full CI');
     assert.equal(evaluateWorkflowField(workflow.concurrency['cancel-in-progress'], { github }), false,
       'r4: same-head events never cancel each other');
     return evaluateWorkflowField(workflow.concurrency.group, { github });
@@ -505,7 +507,7 @@ function assertC1aEventContract(source) {
 
   // Metadata-only edits: isolated in their own run-ID group, cancel-in-progress false,
   // distinct run-name prefix (can never supply fresh base qualification in place of a retarget).
-  // C1b fallback: they keep C1a's full CI, with the exact 19 contexts, in that isolated group.
+  // C1b fallback: they keep C1a's full CI, with the exact 23 contexts, in that isolated group.
   const metaCases = [
     ['title-only', { title: { from: 'old title' } }],
     ['body-only', { body: { from: 'old body' } }],
@@ -517,9 +519,9 @@ function assertC1aEventContract(source) {
     const graph = scheduledGraph(workflow, github);
     assert.equal(graph.triggered, true, `meta ${label}: triggers in C1a`);
     assert.deepEqual(graph.jobs, EXPECTED_ALL_JOBS, `meta ${label}: C1b fallback keeps C1a full CI`);
-    assert.equal(graph.legs, 19);
+    assert.equal(graph.legs, 23);
     assert.deepEqual([...graph.names].sort(), [...EXPECTED_FULL_CONTEXTS].sort(),
-      `meta ${label}: the edit run republishes the exact 19 contexts, never a substitute name`);
+      `meta ${label}: the edit run republishes the exact 23 contexts, never a substitute name`);
 
     const group = evaluateWorkflowField(workflow.concurrency.group, { github });
     const cancel = evaluateWorkflowField(workflow.concurrency['cancel-in-progress'], { github });
@@ -561,12 +563,12 @@ function assertC1aEventContract(source) {
     assert.equal(graph.legs, 0);
   }
 
-  // Push to main: full 18-leg push graph (prod-lines skipped), isolated run-ID group, no cancellation.
+  // Push to main: full 22-leg push graph (prod-lines skipped), isolated run-ID group, no cancellation.
   const pushMain = makePushContext({ refName: 'main', sha: SHA_PUSH, runId: '50439629726' });
   const pushGraph = scheduledGraph(workflow, pushMain);
   assert.equal(pushGraph.triggered, true);
   assert.deepEqual(pushGraph.jobs, EXPECTED_ALL_JOBS.filter((id) => id !== 'prod-lines'));
-  assert.equal(pushGraph.legs, 18);
+  assert.equal(pushGraph.legs, 22);
   assert.deepEqual([...pushGraph.names].sort(), EXPECTED_FULL_CONTEXTS.filter((n) => n !== 'prod-lines').sort());
   assert.equal(evaluateWorkflowField(workflow.concurrency.group, { github: pushMain }), 'ci-run-50439629726');
   assert.equal(evaluateWorkflowField(workflow.concurrency['cancel-in-progress'], { github: pushMain }), false);
