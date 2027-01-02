@@ -505,7 +505,7 @@ export function registerClusterAuthVerbs(
         );
       }
       deps.err(
-        `${PREFIX} h2a does not run the enrollment: run \`cluster-mesh cluster enroll\` yourself (add \`--site <https-origin>\` for a site other than production).\n`,
+        `${PREFIX} h2a does not run the enrollment: run \`cluster-mesh cluster enroll\` yourself (add \`--site <https-origin>\` for a site other than production). If \`cluster-mesh\` is not found, install it globally yourself: \`npm i -g @sentropic/cluster-mesh@0.62.0\`.\n`,
       );
       deps.setExitCode(1);
     });

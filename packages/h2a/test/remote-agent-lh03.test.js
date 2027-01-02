@@ -155,6 +155,8 @@ test("a handler call for the gated verbs is refused as unknown by construction",
 test("the skill prints the terminal commands for the gated verbs instead of running them", () => {
   const text = readSkill();
   assert.match(text, /cluster-mesh cluster enroll/, "skill must print the terminal command for cluster enroll");
+  const mesh = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).dependencies["@sentropic/cluster-mesh"];
+  assert.ok(text.includes(`npm i -g @sentropic/cluster-mesh@${mesh}\``), "skill must name the cluster-mesh version h2a depends on");
   assert.equal(/h2a remote enrol\b/.test(text), false, "skill must not print removed h2a remote enrol");
   for (const verb of ["up", "on", "revoke"]) {
     assert.match(text, new RegExp(`h2a remote ${verb}`), `skill must print the terminal command for ${verb}`);

@@ -110,6 +110,8 @@ test("PR-H1: single cluster enroll verb routes args through cluster-mesh consent
   assert.match(valid.out, /view and control/i);
   assert.match(valid.out, /--preprod preprod-1 --profile https:\/\/remote\.example\/p\.json --sha256 a{64}/);
   assert.match(valid.err, /cluster-mesh cluster enroll/);
+  const mesh = JSON.parse(readFileSync(join(REPO_ROOT, "packages", "h2a", "package.json"), "utf8")).dependencies["@sentropic/cluster-mesh"];
+  assert.ok(valid.err.includes(`npm i -g @sentropic/cluster-mesh@${mesh}\``), "the message names the cluster-mesh version h2a depends on");
 });
 
 test("PR-H1 M2: H2A_REMOTE_OFF refuses non-status CLI verb dispatch while keeping status readable", async () => {
