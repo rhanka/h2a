@@ -19,13 +19,13 @@ Remote control is enabled by default (`H2A_REMOTE_CONTROL=0` disables it). When 
 
 Enrolling, starting or switching the agent on, and revoking the node key, are terminal-only verbs for the human at an interactive terminal. There is no MCP tool for them by construction. Never run them yourself from Bash and never ask the user to type them into this chat. Print the command and stop:
 
-- `h2a cluster enroll [--preprod <clusterId>] --profile <https-url> --sha256 <64-hex>` — enroll this workstation node on the remote-control site.
+- `cluster-mesh cluster enroll` — enroll this workstation node on the remote-control site; add `--site <https-origin>` for a site other than production. The command comes from `@sentropic/cluster-mesh`; `h2a cluster enroll` does not run the enrollment. If `cluster-mesh` is not found, the human installs it globally, at the version h2a depends on: `npm i -g @sentropic/cluster-mesh@0.62.0`.
 - `h2a remote up --confirm up` — start the per-account agent.
 - `h2a remote on <session> --confirm on` — share a session with the site.
 - `h2a remote on --all --confirm on --live-chat` — share every running session after one prompt; without `--live-chat`, terminals only. You may print this line for the owner; never answer the prompt.
 - `h2a remote revoke --confirm revoke` — revoke the node key on the site, then delete it locally.
 
-Each of those needs an interactive terminal and the typed `--confirm <verb>` word. Site-side approval is the human boundary.
+Each of those needs an interactive terminal, and each `h2a remote` one the typed `--confirm <verb>` word. Site-side approval is the human boundary.
 
 ## When to use this
 

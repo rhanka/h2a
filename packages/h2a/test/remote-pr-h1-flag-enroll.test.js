@@ -80,7 +80,7 @@ test("PR-H1: single cluster enroll verb routes args through cluster-mesh consent
 
   const help = await runEnroll(["--help"]);
   assert.equal(help.code, 0);
-  assert.match(help.out, /h2a cluster enroll/);
+  assert.match(help.out, /cluster-mesh cluster enroll/);
 
   const badProfile = await runEnroll(["--profile", "http://insecure.example/p.json", "--sha256", "a".repeat(64)]);
   assert.equal(badProfile.code, 1);
@@ -106,10 +106,12 @@ test("PR-H1: single cluster enroll verb routes args through cluster-mesh consent
     "A".repeat(64)
   ]);
   assert.equal(valid.code, 1);
-  assert.match(valid.out, /no QR code/i);
+  assert.doesNotMatch(valid.out, /approval URL|plain URL/i);
   assert.match(valid.out, /view and control/i);
   assert.match(valid.out, /--preprod preprod-1 --profile https:\/\/remote\.example\/p\.json --sha256 a{64}/);
-  assert.match(valid.err, /PR-H2/);
+  assert.match(valid.err, /cluster-mesh cluster enroll/);
+  const mesh = JSON.parse(readFileSync(join(REPO_ROOT, "packages", "h2a", "package.json"), "utf8")).dependencies["@sentropic/cluster-mesh"];
+  assert.ok(valid.err.includes(`npm i -g @sentropic/cluster-mesh@${mesh}\``), "the message names the cluster-mesh version h2a depends on");
 });
 
 test("PR-H1 M2: H2A_REMOTE_OFF refuses non-status CLI verb dispatch while keeping status readable", async () => {

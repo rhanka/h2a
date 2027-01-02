@@ -22,7 +22,7 @@ description: Request remote control of this session from the remote-control site
 ## What you never do
 
 - Only the human approves. Never answer, type or simulate the consent prompt, and never claim approval.
-- Never pass a session, a flag, a TTY or a consent value, and never run `h2a remote on`, `h2a remote up` or `h2a cluster enroll` yourself. For enrollment and other terminal-only verbs, follow the `remote` skill: print the command for the human and stop.
+- Never pass a session, a flag, a TTY or a consent value, and never run `h2a remote on`, `h2a remote up`, `h2a cluster enroll` or `cluster-mesh cluster enroll` yourself. For enrollment and other terminal-only verbs, follow the `remote` skill: print the command for the human and stop.
 - Never show login URLs, codes, tokens or nonces in the chat.
 
 ## Open gaps

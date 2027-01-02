@@ -471,7 +471,7 @@ export function registerClusterAuthVerbs(
     );
 
   cluster.command("enroll [args...]")
-    .description("Enroll this workstation node via the single cluster enroll verb (routes args through cluster-mesh consent/enroll-cli)")
+    .description("Point to `cluster-mesh cluster enroll`, which enrolls this workstation; h2a does not run it")
     .allowUnknownOption()
     .helpOption(false)
     .action((args: string[] = []) => {
@@ -490,8 +490,6 @@ export function registerClusterAuthVerbs(
         deps.setExitCode(1);
         return;
       }
-      deps.out(`${CLUSTER_ENROLL_MESSAGES.approvalPrompt}\n`);
-      deps.out(`${CLUSTER_ENROLL_MESSAGES.noQrNotice}\n`);
       deps.out(`${CLUSTER_ENROLL_MESSAGES.viewAndControlWarning}\n`);
       if (parsed.options.profileUrl && parsed.options.expectedSha256Hex) {
         deps.out(
@@ -505,7 +503,7 @@ export function registerClusterAuthVerbs(
         );
       }
       deps.err(
-        `${PREFIX} enroll ceremony wiring lands in PR-H2 (R2 verbatim client unit; C5 excludes R1 enrolment-client).\n`,
+        `${PREFIX} h2a does not run the enrollment: run \`cluster-mesh cluster enroll\` yourself (add \`--site <https-origin>\` for a site other than production). If \`cluster-mesh\` is not found, install it globally yourself: \`npm i -g @sentropic/cluster-mesh@0.62.0\`.\n`,
       );
       deps.setExitCode(1);
     });
