@@ -14,7 +14,7 @@
     "evidence-annexes"
   ],
   "rendererVersion": "0.98.13-rc.36",
-  "validatorVersion": "0.6.2",
+  "validatorVersion": "0.6.3",
   "sources": {
     "vue/package.json": "77cbc9e4c0d65dc2f0b74b2623296cfc10b52d80e0963a2ceb7e34476a836477",
     "vue/package-lock.json": "1f92a0ba23c09c4418fb732e70469c72cbed6f220ba6feee6d4a3740c5b7c3b6",

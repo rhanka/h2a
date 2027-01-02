@@ -87,7 +87,7 @@
     "@sentropic/contracts": "^0.3.0",
     "@sentropic/engram": "0.38.0",
     "@sentropic/events": "^0.2.0",
-    "@sentropic/focus": "0.6.2",
+    "@sentropic/focus": "0.6.3",
     "@sentropic/llm-gateway": "0.23.2",
     "@sentropic/llm-mesh": "0.38.18",
     "@sentropic/mcp-platform": "0.4.4",

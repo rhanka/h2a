@@ -90,7 +90,7 @@ function runSync(command, args, options = {}) {
 // focus train: h2a's exact focus dependency must resolve from the candidate
 // tarball, never the registry.
 const PINNED_RUNTIME_VERSION = '0.98.13-rc.37'
-const PINNED_FOCUS_VERSION = '0.6.2'
+const PINNED_FOCUS_VERSION = '0.6.3'
 const PINNED_CLI_VERSION = '0.6.0'
 const runtimeVersion = JSON.parse(
   readFileSync(join(REPO_ROOT, 'packages', 'h2a-runtime', 'package.json'), 'utf8'),

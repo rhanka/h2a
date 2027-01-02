@@ -13,7 +13,7 @@
     "evidence-annexes"
   ],
   "rendererVersion": "0.98.13-rc.36",
-  "validatorVersion": "0.6.2",
+  "validatorVersion": "0.6.3",
   "sources": {
     "package.json": "d2610e5f91da4df30df0984bd7b4544f1b0e27eb261af768c55a06f01123a44e",
     "package-lock.json": "0000e4e4f0540c02e0adebea44e2b267568ee3283f677ee6a49859f3e0017926",
