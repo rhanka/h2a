@@ -106,7 +106,7 @@ test("PR-H1: single cluster enroll verb routes args through cluster-mesh consent
     "A".repeat(64)
   ]);
   assert.equal(valid.code, 1);
-  assert.match(valid.out, /no QR code/i);
+  assert.doesNotMatch(valid.out, /approval URL|plain URL/i);
   assert.match(valid.out, /view and control/i);
   assert.match(valid.out, /--preprod preprod-1 --profile https:\/\/remote\.example\/p\.json --sha256 a{64}/);
   assert.match(valid.err, /cluster-mesh cluster enroll/);
