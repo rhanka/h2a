@@ -109,7 +109,7 @@ test("PR-H1: single cluster enroll verb routes args through cluster-mesh consent
   assert.match(valid.out, /no QR code/i);
   assert.match(valid.out, /view and control/i);
   assert.match(valid.out, /--preprod preprod-1 --profile https:\/\/remote\.example\/p\.json --sha256 a{64}/);
-  assert.match(valid.err, /PR-H2/);
+  assert.match(valid.err, /cluster-mesh cluster enroll/);
 });
 
 test("PR-H1 M2: H2A_REMOTE_OFF refuses non-status CLI verb dispatch while keeping status readable", async () => {
