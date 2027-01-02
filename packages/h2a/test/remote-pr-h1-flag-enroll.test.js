@@ -80,7 +80,7 @@ test("PR-H1: single cluster enroll verb routes args through cluster-mesh consent
 
   const help = await runEnroll(["--help"]);
   assert.equal(help.code, 0);
-  assert.match(help.out, /h2a cluster enroll/);
+  assert.match(help.out, /cluster-mesh cluster enroll/);
 
   const badProfile = await runEnroll(["--profile", "http://insecure.example/p.json", "--sha256", "a".repeat(64)]);
   assert.equal(badProfile.code, 1);
